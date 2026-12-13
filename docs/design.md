@@ -26,6 +26,7 @@ EDA 工程 / BOM 文件
 | `easybom.report` | 输出 Markdown / HTML / CSV 采购核对表 |
 | `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` |
 | `easybom.bridge` | 后续对接嘉立创 EDA CLI / `.eprj3` 工程读取 |
+| `easybom.ai` | 可选大模型解读适配器；未配置密钥时回退本地规则建议，不阻塞主流程 |
 
 ## 3. 内部归一字段
 

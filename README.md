@@ -55,11 +55,27 @@ docs/           设计方案、验收表
 output/         生成的报告与清单（默认不纳入版本库）
 ```
 
+## 可选大模型解读
+
+主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：
+
+```powershell
+$env:EASYBOM_AI_BASE_URL = "https://你的模型服务地址/v1"
+$env:EASYBOM_AI_API_KEY = "你的接口密钥"
+$env:EASYBOM_AI_MODEL = "模型名称"
+```
+
+模型只归纳审计结果，不自动选料、不推荐替代料、不修改电路或 PCB。密钥不写入仓库。
+
 ## 测试
 
 ```powershell
 pytest -q
 ```
+
+## 推进路线
+
+见 [docs/roadmap.md](docs/roadmap.md)：按 20、80、150、220、300 器件五块开源板案例分批推进，每轮进度写入 `DEV_LOG.md` 并推送 GitHub。
 
 ## 开发记录
 
