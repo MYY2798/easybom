@@ -1,0 +1,17 @@
+# 开发日记
+
+## 2026-12-13
+
+- 确定项目方向：EasyBOM · 硬件工程物料与改版审计助手，工具生态赛道。
+- 梳理功能边界：审计、多板汇总、改版对比、采购清单与报告；不做自动选料、布线与硬件修改。
+- 本机环境核查：Git 已安装；存在 Python 3.8 与 Python 3.14 Alpha，准备安装稳定 Python 3.12；嘉立创 EDA 当前为 2.2.40.8，需升级到 4.1.128。
+- 建立项目目录骨架、README、设计方案、验收表与初始依赖清单。
+- 本机已安装稳定 Python 3.12.10，项目虚拟环境 `.venv` 已创建，pytest 冒烟测试通过；依赖 openpyxl、pytest。
+- 已建立项目目录：`easybom/`、`tests/`、`cases/`、`docs/`、`output/`，并初始化本地 Git 仓库（身份信息待 GitHub 账号确认后配置）。
+- 核实旧 `.epro` 工程为 ZIP 包，内部含 `SHEET/*.esch`、`PCB/*.epcb`、`SYMBOL/*.esym`、`FOOTPRINT/*`；新版 EDA 安装后需另存为 `.eprj3`。
+- EDA 已升级到 4.1.128（package.json：`4.1.128.eafc08c8`）；安装包 SHA256 与官方响应头一致。
+- CLI 已跑通：`lceda-pro doctor` 返回 `ok:true`；`open --headless true` 可创建会话；`session list` 能看到 alive 会话；`invoke` 可在编辑器命令空间执行 JS。
+- 已核实 BOM 接口：`eda.sch_ManufactureData.getBomFile(fileName, fileType, ...)`，返回 File/undefined；接口为 beta。原理图器件读取前需先通过 `dmt_Schematic.getAllSchematicPagesInfo()` 取图页 UUID，再用 `dmt_EditorControl.openDocument(uuid)` 激活图页。
+- 旧工程格式：`.eprj` 为 SQLite 数据库；`.epro` 为 ZIP（内含 `SHEET/*.esch`、`PCB/*.epcb`、`SYMBOL/*.esym`）。新版 CLI 打开旧 `.eprj` 后文档树暂未取到图页，需要在 GUI 中打开并另存/迁移为 `.eprj3` 后再稳定读取。
+- 已在赛事活动页提交立项：赛道为工具生态赛道，项目名称为 `EasyBOM · 硬件工程物料与改版审计助手`；页面状态显示“审核中”。立项简述覆盖场景痛点、审计/汇总/对比功能边界、CLI 与 `.eprj3` 接入方案，以及三类真实工程验证计划。
+- 待办：在 GUI 中迁移三块旧工程为 `.eprj3`、导出真实 BOM 表头、创建 GitHub 公开仓库并配置 Git 身份。

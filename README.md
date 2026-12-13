@@ -1,0 +1,58 @@
+# EasyBOM · 硬件工程物料与改版审计助手
+
+面向嘉立创 EDA 专业版工程的本地 CLI 工具。读取工程 BOM 数据，完成物料审计、多板汇总、改版对比与采购核对报告生成。
+
+> 赛道：工具生态赛道。模型接入为可选增强；主流程离线可跑。
+
+## 功能边界
+
+### 本项目做
+- BOM 字段完整性与一致性审计：位号重复/跳号、缺参数、缺封装、缺料号、数量异常；
+- 多工程物料汇总归并；
+- 两版 BOM 改版对比；
+- 分类数量/金额统计与缺料预警；
+- 采购核对表、Markdown/HTML 中文报告；
+- 可复现 CLI 命令与测试案例。
+
+### 本项目不做
+- 自动选料、替代料推荐、自研取价引擎；
+- 自动画原理图、自动布线；
+- 自动修改电路或 PCB。
+
+## 快速开始
+
+```powershell
+# 建议先创建虚拟环境
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 审计单个工程 BOM
+python -m easybom audit cases/example_board_bom.csv
+
+# 多板汇总
+python -m easybom merge cases/board_a.csv cases/board_b.csv -o output/merged_bom.csv
+
+# 两版对比
+python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
+```
+
+## 目录
+
+```
+easybom/        主程序
+tests/          pytest 测试案例
+cases/          真实/样例工程 BOM
+docs/           设计方案、验收表
+output/         生成的报告与清单
+```
+
+## 测试
+
+```powershell
+pytest -q
+```
+
+## 开发记录
+
+见 [DEV_LOG.md](DEV_LOG.md)。
