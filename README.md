@@ -22,29 +22,37 @@
 ## 快速开始
 
 ```powershell
-# 建议先创建虚拟环境
+# 在项目目录中创建虚拟环境并安装依赖
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 审计单个工程 BOM
-python -m easybom audit cases/example_board_bom.csv
+# 审计单个 BOM
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
 
 # 多板汇总
-python -m easybom merge cases/board_a.csv cases/board_b.csv -o output/merged_bom.csv
+python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
 
 # 两版对比
 python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
 ```
 
+## 样例案例
+
+| 案例 | 文件 | 用途 |
+|---|---|---|
+| 干净最小系统板 | `cases/clean_minimal_board.csv` | 展示无明显问题时的审计报告 |
+| 问题板 | `cases/problem_board.csv` | 命中重复位号、缺封装、数量异常、缺参数值 |
+| 改版对比 | `cases/board_v1.csv` / `cases/board_v2.csv` | 展示新增、删除、改值和位号变化 |
+
 ## 目录
 
 ```
-easybom/        主程序
+easybom/        主程序：模型、读取、规则、汇总、对比、报告、CLI
 tests/          pytest 测试案例
-cases/          真实/样例工程 BOM
+cases/          样例 BOM；后续替换为真实 .eprj3 导出的 BOM
 docs/           设计方案、验收表
-output/         生成的报告与清单
+output/         生成的报告与清单（默认不纳入版本库）
 ```
 
 ## 测试

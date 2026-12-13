@@ -14,4 +14,7 @@
 - 已核实 BOM 接口：`eda.sch_ManufactureData.getBomFile(fileName, fileType, ...)`，返回 File/undefined；接口为 beta。原理图器件读取前需先通过 `dmt_Schematic.getAllSchematicPagesInfo()` 取图页 UUID，再用 `dmt_EditorControl.openDocument(uuid)` 激活图页。
 - 旧工程格式：`.eprj` 为 SQLite 数据库；`.epro` 为 ZIP（内含 `SHEET/*.esch`、`PCB/*.epcb`、`SYMBOL/*.esym`）。新版 CLI 打开旧 `.eprj` 后文档树暂未取到图页，需要在 GUI 中打开并另存/迁移为 `.eprj3` 后再稳定读取。
 - 已在赛事活动页提交立项：赛道为工具生态赛道，项目名称为 `EasyBOM · 硬件工程物料与改版审计助手`；页面状态显示“审核中”。立项简述覆盖场景痛点、审计/汇总/对比功能边界、CLI 与 `.eprj3` 接入方案，以及三类真实工程验证计划。
-- 待办：在 GUI 中迁移三块旧工程为 `.eprj3`、导出真实 BOM 表头、创建 GitHub 公开仓库并配置 Git 身份。
+- 已创建 GitHub 公开仓库 `MYY2798/easybom`；本地首次提交已完成。HTTPS 推送暂时受网络/凭据影响，后续需重试或改用可用认证方式。
+- 已完成离线核心骨架：BOM 模型、CSV/XLSX 表头归一、审计规则、多板归并、改版对比、Markdown 中文报告与 CLI（`audit` / `merge` / `diff`）。
+- 已补充 4 份样例 BOM：干净板、问题板、两版改版板；pytest 6 项通过。
+- 待办：在 GUI 中迁移三块旧工程为 `.eprj3`、导出真实 BOM 表头、补汇总 CSV/HTML 导出、完成演示视频并推送 GitHub。

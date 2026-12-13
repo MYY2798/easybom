@@ -1,0 +1,99 @@
+"""中文报告生成。"""
+from __future__ import annotations
+
+from typing import List
+
+from .diff import DiffResult
+from .model import BomItem
+from .rules import AuditIssue, summarize_issues
+from .summary import MergedItem, category_statistics
+
+
+def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: str = "") -> str:
+    counts = summarize_issues(issues)
+    lines = ["# EasyBOM 物料审计报告", ""]
+    if source_name:
+        lines.append(f"- 工程/BOM：`{source_name}`")
+    lines.extend([
+        f"- 物料行数：{len(items)}",
+        f"- Error：{counts['Error']}，Warning：{counts['Warning']}，Info：{counts['Info']}",
+        "",
+    ])
+
+    if not issues:
+        lines.append("## 审计结果")
+        lines.append("未发现规则命中的问题，仍建议人工复核关键料号与封装。")
+        return "\n".join(lines)
+
+    lines.append("## 问题清单")
+    for issue in issues:
+        refs = ", ".join(issue.designators) or "—"
+        location = f"；行号 {issue.row_number}" if issue.row_number else ""
+        lines.append(f"### [{issue.level}] {issue.rule}")
+        lines.append(f"- 位号：{refs}")
+        lines.append(f"- 问题：{issue.message}{location}")
+        lines.append(f"- 建议：{issue.suggestion}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def merge_report(merged: List[MergedItem], source_files: List[str]) -> str:
+    stats = category_statistics(merged)
+    lines = ["# EasyBOM 多板汇总报告", ""]
+    lines.append(f"- 来源工程：{', '.join(source_files) if source_files else '—'}")
+    lines.append(f"- 归并后物料种类：{len(merged)}")
+    lines.append("")
+    lines.append("## 分类统计")
+    for category, stat in stats.items():
+        cost = "—" if stat["cost"] == 0 else f"{stat['cost']:.2f}"
+        lines.append(f"- {category}：{int(stat['lines'])} 类，用量 {stat['quantity']:.0f}，估算金额 {cost}")
+    lines.append("")
+    lines.append("## 归并清单")
+    lines.append("| 分类 | 参数值 | 封装 | 料号 | 位号 | 数量 | 来源 |")
+    lines.append("|---|---|---|---|---|---:|---|")
+    for item in merged:
+        lines.append(
+            f"| {item.category or '—'} | {item.value or '—'} | {item.footprint or '—'} | "
+            f"{item.mpn or '—'} | {', '.join(item.designators) or '—'} | {item.quantity:.0f} | "
+            f"{', '.join(item.source_files) or '—'} |"
+        )
+    return "\n".join(lines)
+
+
+def diff_report(result: DiffResult, old_name: str, new_name: str) -> str:
+    lines = ["# EasyBOM 改版对比报告", "", f"- 旧版本：`{old_name}`", f"- 新版本：`{new_name}`", ""]
+    lines.append(f"- 新增物料：{len(result.added_items)}")
+    lines.append(f"- 删除物料：{len(result.removed_items)}")
+    lines.append(f"- 变更物料：{len(result.changed_items)}")
+    lines.append("")
+
+    lines.append("## 新增")
+    if result.added_items:
+        for item in result.added_items:
+            lines.append(f"- {', '.join(item.designators) or '—'}：{item.value} / {item.footprint or '无封装'} / {item.mpn or '无料号'}")
+    else:
+        lines.append("- 无")
+
+    lines.append("")
+    lines.append("## 删除")
+    if result.removed_items:
+        for item in result.removed_items:
+            lines.append(f"- {', '.join(item.designators) or '—'}：{item.value} / {item.footprint or '无封装'} / {item.mpn or '无料号'}")
+    else:
+        lines.append("- 无")
+
+    lines.append("")
+    lines.append("## 变更")
+    if result.changed_items:
+        for change in result.changed_items:
+            refs = ", ".join(change["designators"]) or "—"
+            lines.append(f"### {refs}")
+            for text in change["changes"]:
+                lines.append(f"- {text}")
+            if change["added_designators"]:
+                lines.append(f"- 新增位号：{', '.join(change['added_designators'])}")
+            if change["removed_designators"]:
+                lines.append(f"- 删除位号：{', '.join(change['removed_designators'])}")
+    else:
+        lines.append("- 无")
+    return "\n".join(lines)

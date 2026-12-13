@@ -1,0 +1,75 @@
+"""EasyBOM 命令行入口。"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import List, Sequence
+
+from .diff import diff_items
+from .io import load_bom
+from .report import audit_report, diff_report, merge_report
+from .rules import audit_items
+from .summary import merge_items
+
+
+def _write_output(content: str, output: str | None) -> None:
+    if output:
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_text(content, encoding="utf-8")
+    else:
+        print(content)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="easybom", description="硬件工程物料与改版审计助手")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    audit = subparsers.add_parser("audit", help="审计单个 BOM 文件")
+    audit.add_argument("bom", help="BOM CSV/XLSX 文件")
+    audit.add_argument("-o", "--output", help="报告输出路径，默认打印到终端")
+
+    merge = subparsers.add_parser("merge", help="多板 BOM 归并汇总")
+    merge.add_argument("boms", nargs="+", help="多个 BOM CSV/XLSX 文件")
+    merge.add_argument("-o", "--output", help="报告输出路径")
+
+    diff = subparsers.add_parser("diff", help="两版 BOM 对比")
+    diff.add_argument("old", help="旧版 BOM")
+    diff.add_argument("new", help="新版 BOM")
+    diff.add_argument("-o", "--output", help="报告输出路径")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "audit":
+        items = load_bom(args.bom)
+        issues = audit_items(items)
+        _write_output(audit_report(items, issues, Path(args.bom).name), args.output)
+        return 0
+
+    if args.command == "merge":
+        items: List = []
+        source_files: List[str] = []
+        for bom in args.boms:
+            loaded = load_bom(bom)
+            items.extend(loaded)
+            source_files.append(Path(bom).name)
+        merged = merge_items(items)
+        _write_output(merge_report(merged, source_files), args.output)
+        return 0
+
+    if args.command == "diff":
+        old_items = load_bom(args.old)
+        new_items = load_bom(args.new)
+        result = diff_items(old_items, new_items)
+        _write_output(diff_report(result, Path(args.old).name, Path(args.new).name), args.output)
+        return 0
+
+    parser.error("未知命令")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,135 @@
+"""BOM 审计规则。"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Tuple
+
+from .model import BomItem
+
+DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+
+
+@dataclass
+class AuditIssue:
+    level: str
+    rule: str
+    designators: List[str]
+    message: str
+    suggestion: str
+    source_file: str = ""
+    row_number: int = 0
+
+
+def _designator_prefix(designator: str) -> Tuple[str, int] | None:
+    match = DESIGNATOR_RE.match(designator)
+    if not match:
+        return None
+    return match.group(1).upper(), int(match.group(2))
+
+
+def audit_items(items: List[BomItem]) -> List[AuditIssue]:
+    """对 BOM 行执行规则审计，返回问题列表。"""
+    issues: List[AuditIssue] = []
+    seen_designators: Dict[str, BomItem] = {}
+    prefix_numbers: Dict[str, List[int]] = {}
+
+    for item in items:
+        if item.quantity is not None and item.quantity <= 0:
+            issues.append(AuditIssue(
+                level="Error",
+                rule="quantity_invalid",
+                designators=item.designators,
+                message=f"数量为空或非正数：{item.quantity}",
+                suggestion="检查 BOM 数量列，确认器件用量。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if not item.mpn and not item.value:
+            issues.append(AuditIssue(
+                level="Error",
+                rule="missing_purchase_info",
+                designators=item.designators,
+                message="缺少料号和参数值，可能无法采购核对。",
+                suggestion="补充制造商料号或清晰参数值。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if not item.footprint:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="missing_footprint",
+                designators=item.designators,
+                message="缺少封装信息。",
+                suggestion="补充封装，避免贴片焊接或装配核对出错。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if not item.value:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="missing_value",
+                designators=item.designators,
+                message="参数值为空。",
+                suggestion="补充阻值、容值、型号或其他可识别参数。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if not item.category:
+            issues.append(AuditIssue(
+                level="Info",
+                rule="missing_category",
+                designators=item.designators,
+                message="未识别到器件分类。",
+                suggestion="可补充分类，便于多板汇总统计。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        for designator in item.designators:
+            if designator in seen_designators:
+                previous = seen_designators[designator]
+                issues.append(AuditIssue(
+                    level="Error",
+                    rule="duplicate_designator",
+                    designators=[designator],
+                    message=f"位号 {designator} 重复出现。",
+                    suggestion="合并重复行或修正位号，避免贴片重复投料。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+            else:
+                seen_designators[designator] = item
+
+            parsed = _designator_prefix(designator)
+            if parsed:
+                prefix, number = parsed
+                prefix_numbers.setdefault(prefix, []).append(number)
+
+    for prefix, numbers in prefix_numbers.items():
+        if len(numbers) < 3:
+            continue
+        missing = sorted(set(range(min(numbers), max(numbers) + 1)) - set(numbers))
+        if missing:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="designator_gap",
+                designators=[f"{prefix}{n}" for n in missing[:10]],
+                message=f"{prefix} 系列位号存在跳号：{', '.join(f'{prefix}{n}' for n in missing[:10])}。",
+                suggestion="确认是删除器件后未改位号，还是 BOM 漏料。",
+            ))
+
+    issues.sort(key=lambda issue: ({"Error": 0, "Warning": 1, "Info": 2}.get(issue.level, 3), issue.rule))
+    return issues
+
+
+def summarize_issues(issues: List[AuditIssue]) -> Dict[str, int]:
+    return {
+        "Error": sum(i.level == "Error" for i in issues),
+        "Warning": sum(i.level == "Warning" for i in issues),
+        "Info": sum(i.level == "Info" for i in issues),
+    }
