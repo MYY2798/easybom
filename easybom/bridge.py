@@ -405,3 +405,56 @@ def load_project_bom(
                 evidence["closed"] = False
 
     return items, evidence
+
+
+# ---------------------------------------------------------------------------
+# 多工程串行编排：逐个加载、单工程失败隔离、证据按工程聚合
+# ---------------------------------------------------------------------------
+
+def load_projects_bom(
+    project_paths: List[str | Path],
+    output_dir: str | Path | None = None,
+    loader=None,
+) -> Tuple[Dict[str, List[Any]], List[Dict[str, Any]]]:
+    """串行加载多个工程的 BOM；单个工程失败只记录证据，不阻断其余工程。
+
+    会话切换由 :func:`load_project_bom` 内部保证：本次新建的 CLI 会话在导出后
+    关闭回收，复用的用户会话保持不动；本函数只负责按顺序逐个进入与退出工程，
+    避免多开 renderer 堆积。
+
+    参数:
+        project_paths: 多个 ``.eprj3`` 工程路径。
+        output_dir: 各工程临时 BOM CSV 目录；默认 ``output/.bridge``。
+        loader: 可注入回调 ``loader(project_path, out_csv) -> (items, evidence)``；
+            默认用 :func:`load_project_bom`。离线测试时传入假回调即可验证编排顺序、
+            失败隔离与证据聚合，无需启动 EDA。
+
+    返回:
+        results: ``{工程路径: 物料清单}``，仅包含成功工程；
+        evidences: 逐工程证据列表，含 ``projectPath`` / ``ok`` / ``itemCount`` /
+            ``evidence`` / ``error``，便于汇总报告与复盘。
+    """
+    loader = loader or load_project_bom
+    base = Path(output_dir) if output_dir else DEFAULT_BRIDGE_DIR
+    results: Dict[str, List[Any]] = {}
+    evidences: List[Dict[str, Any]] = []
+
+    for project in project_paths:
+        path = Path(project)
+        out_csv = base / path.stem / f"{path.stem}_bom.csv"
+        record: Dict[str, Any] = {
+            "projectPath": str(project),
+            "ok": False,
+            "itemCount": 0,
+            "evidence": None,
+            "error": "",
+        }
+        try:
+            items, evidence = loader(path, out_csv)
+            results[str(project)] = items
+            record.update({"ok": True, "itemCount": len(items), "evidence": evidence})
+        except Exception as error:  # 单工程失败不阻断其余工程
+            record["error"] = f"{type(error).__name__}: {error}"
+        evidences.append(record)
+
+    return results, evidences

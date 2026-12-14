@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 43 passed
+# 跑离线回归测试，预期 45 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -68,12 +68,16 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 桥接层通过本机 Node 调用 EDA 安装目录内的 CLI Node 入口，读取 `.eprj3` 工程并导出 BOM CSV；JS 脚本只读工程，不回写原理图或 PCB。
 
 ```python
-from easybom.bridge import load_project_bom
+from easybom.bridge import load_project_bom, load_projects_bom
 
+# 单个工程
 items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
+
+# 多个工程串行加载：逐个进入/退出，单工程失败只记录证据，不阻断其余工程
+results, evidences = load_projects_bom(["甲.eprj3", "乙.eprj3"])
 ```
 
-桥接会遍历工程内全部图页逐页导出，再按位号集合去重、跨页同料号归并；同路径已有会话会被复用，本次新建的 CLI 会话在导出后自动关闭回收。极端多开场景仍建议先清理残留 render 会话。BOM 接口仍为 beta，网络与封装一致性核对、多工程串行汇总继续补充。
+桥接会遍历工程内全部图页逐页导出，再按位号集合去重、跨页同料号归并；同路径已有会话会被复用，本次新建的 CLI 会话在导出后自动关闭回收。多工程串行编排由 `load_projects_bom` 负责，各工程独立导出目录、证据按工程聚合。同料号跨页/跨工程封装族不一致由审计规则 `mpn_conflict` 报出。极端多开场景仍建议先清理残留 render 会话；原理图网络（net）级一致性核对需 EDA 开放网络数据，列入后续补充。
 
 ## 样例案例
 
@@ -123,7 +127,7 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 pytest -q
 ```
 
-预期结果：`43 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`45 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -135,7 +139,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 43 passed
+pytest -q                      # 预期 45 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

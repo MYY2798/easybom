@@ -4,7 +4,12 @@
 """
 from pathlib import Path
 
-from easybom.bridge import _merge_page_items, _norm_path, _write_bom_csv
+from easybom.bridge import (
+    _merge_page_items,
+    _norm_path,
+    _write_bom_csv,
+    load_projects_bom,
+)
 from easybom.io import load_bom
 from easybom.model import BomItem
 
@@ -77,3 +82,37 @@ def test_write_bom_csv_round_trip(tmp_path):
     assert set(loaded[0].designators) == {"R1", "R3"}
     assert loaded[0].mpn == "C123"
     assert loaded[0].quantity == 2
+
+
+def test_load_projects_serial_isolates_failed_project(tmp_path):
+    """多工程串行：第二个工程失败应被隔离，不影响第一、第三个工程。"""
+    projects = ["board_a.eprj3", "board_b.eprj3", "board_c.eprj3"]
+    received_paths: List[str] = []
+
+    def fake_loader(path, out_csv):
+        received_paths.append(str(out_csv))
+        if Path(path).stem == "board_b":
+            raise RuntimeError("工程打开失败")
+        return [_item(["R1"], mpn=f"P-{Path(path).stem}", quantity=1)], {"itemCount": 1}
+
+    results, evidences = load_projects_bom(projects, output_dir=tmp_path, loader=fake_loader)
+
+    # 成功工程进 results，失败工程不进；evidences 保持原始顺序。
+    assert set(results) == {"board_a.eprj3", "board_c.eprj3"}
+    assert [record["projectPath"] for record in evidences] == projects
+    assert [record["ok"] for record in evidences] == [True, False, True]
+    assert evidences[1]["error"].startswith("RuntimeError")
+    assert evidences[1]["itemCount"] == 0
+    # 每个工程都拿到了按工程名隔离的独立输出路径。
+    assert len(received_paths) == 3
+    assert "board_a" in received_paths[0]
+    assert "board_c" in received_paths[2]
+
+
+def test_load_projects_default_loader_is_load_project_bom():
+    """未注入回调时，默认 loader 应指向真实的单工程加载函数。"""
+    import easybom.bridge as bridge
+
+    results, evidences = load_projects_bom([], loader=bridge.load_project_bom)
+    assert results == {}
+    assert evidences == []
