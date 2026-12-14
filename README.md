@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 45 passed
+# 跑离线回归测试，预期 46 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -127,7 +127,7 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 pytest -q
 ```
 
-预期结果：`45 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`46 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -139,7 +139,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 45 passed
+pytest -q                      # 预期 46 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

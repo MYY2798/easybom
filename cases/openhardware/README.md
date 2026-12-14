@@ -46,4 +46,15 @@ python -m easybom audit cases/openhardware/board1_16_bluetooth_ai_robot.xlsx
 
 # 多板汇总
 python -m easybom merge cases/openhardware/board1_16_bluetooth_ai_robot.xlsx cases/openhardware/board2_76_taishan1f_core.xlsx
+
+# 批量导出五板产物：原始板/缺陷副本审计报告与核对表、五板归并 CSV、index.json/index.md 清单
+# 产物落在 output/openhardware/（不入库）
+python tools/export_openhardware.py
 ```
+
+批量产物目录结构：
+
+- `raw/`：每块原始板的审计报告 `.md` 与采购核对表 `.csv`；
+- `defects/`：缺陷副本 `.xlsx`、注入清单 `.manifest.json`、副本审计报告 `.md` 与核对表 `.csv`；
+- `merged_all.csv`：五板原始归并清单；
+- `index.json` / `index.md`：逐板来源链接、器件数、审计分级计数、命中规则与产物路径。
