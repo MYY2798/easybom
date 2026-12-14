@@ -65,4 +65,7 @@
 - 技术进度：模型解读输出加固——`max_tokens` 由 800 提到 1600；prompt 改为 Error/Warning 按位号逐条给可执行动作，Info 类合并成一段归纳，避免问题较多时逐条建议在中途被截断。
 - 测试结果：重跑 v1 演示板报告，AI 段风险优先级、待确认器件、Error/Warning 逐条建议与 Info 归纳完整收尾，无截断；离线 pytest 仍为 `25 passed`。
 - 关键决策：录屏分镜脚本仅作本地录制辅助，不纳入版本库；两份脚本移至被忽略的 `output/` 目录，README 去掉脚本路径引用，仓库只保留可复现的代码、案例与交付文档。
+- 技术进度：新增 `easybom/report_docx.py` Word（.docx）报告导出；`audit` / `merge` / `diff` 三类报告均支持，CLI 按 `-o` 后缀分派——后缀为 `.docx` 生成 Word 文档，其余仍写 Markdown 文本，未指定路径时打印终端文本。
+- 关键决策：原 Markdown 报告函数保持不动作为离线文本归档；Word 明细表与归并清单用 `Table Grid` 网格表格，标题微软雅黑、正文宋体，并显式设置 `w:eastAsia` 中文字体，避免默认西文字体下中文排版发虚；模型不可用时同样回退本地规则摘要。
+- 测试结果：`requirements.txt` 新增 `python-docx>=1.1`；新增两条 docx 导出回归（audit 文档保留明细表与规则、diff 文档生成对比段落）；pytest 增至 `27 passed`。真实生成 v1/v2/diff 三份 `.docx` 核对：v1 明细表 18 行、Error 3 / Warning 11 / Info 6、AI 段完整收尾；v2 清零无问题；diff 新增 3 / 删除 3 / 变更 11。
 - 遗留问题：演示视频尚未录制；多板汇总 CSV、HTML 报告模板待补；`missing_category` 大板误报偏多；多工程串行切换、跨页网络/封装一致性核对仍未覆盖；备选模型厂商未接入；模型凭据仅保存在本地 `.env`。

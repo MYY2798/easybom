@@ -9,16 +9,31 @@ from .checklist import build_checklist_csv
 from .diff import diff_items
 from .io import load_bom
 from .report import audit_report, diff_report, merge_report
+from . import report_docx
 from .rules import audit_items
 from .summary import merge_items
 
 
 def _write_output(content: str, output: str | None) -> None:
+    """把纯文本报告写出；未指定路径时打印到终端。"""
     if output:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
         Path(output).write_text(content, encoding="utf-8")
     else:
         print(content)
+
+
+def _write_report(md_text: str, doc_builder, output: str | None) -> None:
+    """按输出路径扩展名分派：.docx 生成 Word，其余写 Markdown 文本。
+
+    ``doc_builder`` 是无参可调用对象，返回组装好的 Document；仅在输出为
+    .docx 时才调用，避免无 Word 输出时额外构造文档。
+    """
+    if output and Path(output).suffix.lower() == ".docx":
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        doc_builder().save(output)
+    else:
+        _write_output(md_text, output)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,7 +66,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "audit":
         items = load_bom(args.bom)
         issues = audit_items(items)
-        _write_output(audit_report(items, issues, Path(args.bom).name), args.output)
+        source_name = Path(args.bom).name
+        _write_report(
+            audit_report(items, issues, source_name),
+            lambda: report_docx.build_audit_docx(items, issues, source_name),
+            args.output,
+        )
         return 0
 
     if args.command == "merge":
@@ -62,14 +82,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             items.extend(loaded)
             source_files.append(Path(bom).name)
         merged = merge_items(items)
-        _write_output(merge_report(merged, source_files), args.output)
+        _write_report(
+            merge_report(merged, source_files),
+            lambda: report_docx.build_merge_docx(merged, source_files),
+            args.output,
+        )
         return 0
 
     if args.command == "diff":
         old_items = load_bom(args.old)
         new_items = load_bom(args.new)
         result = diff_items(old_items, new_items)
-        _write_output(diff_report(result, Path(args.old).name, Path(args.new).name), args.output)
+        old_name, new_name = Path(args.old).name, Path(args.new).name
+        _write_report(
+            diff_report(result, old_name, new_name),
+            lambda: report_docx.build_diff_docx(result, old_name, new_name),
+            args.output,
+        )
         return 0
 
     if args.command == "checklist":
