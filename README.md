@@ -40,6 +40,18 @@ python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
 python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ```
 
+## 真实工程接入
+
+桥接层通过本机 Node 调用 EDA 安装目录内的 CLI Node 入口，读取 `.eprj3` 工程并导出 BOM CSV；JS 脚本只读工程，不回写原理图或 PCB。
+
+```python
+from easybom.bridge import load_project_bom
+
+items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
+```
+
+当前稳定前提：先关闭多余 EDA 窗口和残留会话，只保留一个由桥接打开的工程；多开实例可能导致图页不就绪、BOM 空返回或 CLI 超时。BOM 接口仍为 beta，跨页汇总、网络与封装一致性核对继续补充。
+
 ## 样例案例
 
 | 案例 | 文件 | 用途 |

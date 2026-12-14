@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -16,6 +18,7 @@ from .io import load_bom
 
 # 默认使用本机安装路径；允许通过环境变量覆盖，便于更换 EDA 安装目录。
 DEFAULT_EDA_EXE = r"C:\Program Files\lceda-pro\lceda-pro.exe"
+DEFAULT_CLI_NODE = Path(r"C:\Program Files\lceda-pro\resources\app\cli-node.js")
 TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
 
 
@@ -23,15 +26,81 @@ def _eda_exe() -> str:
     return os.environ.get("EASYBOM_EDA_EXE", DEFAULT_EDA_EXE)
 
 
+def _cli_node_script() -> Path:
+    """定位随 EDA 安装包一起发布的 CLI Node 入口。"""
+    override = os.environ.get("EASYBOM_EDA_CLI_NODE")
+    if override:
+        return Path(override)
+    return DEFAULT_CLI_NODE
+
+
+def _node_exe() -> str:
+    """优先使用 PATH 中的 Node；CLI Node 脚本不能用 Python 解释器执行。"""
+    override = os.environ.get("EASYBOM_NODE")
+    if override:
+        return override
+    found = shutil.which("node")
+    if found:
+        return found
+    raise RuntimeError("未找到 Node 可执行文件；请安装 Node 或将 node 加入 PATH")
+
+
+def _detect_endpoint() -> str:
+    """读取本机 EDA 本地桥接命名管道，返回 CLI 需要的 endpointName。"""
+    if sys.platform != "win32":
+        return os.environ.get("EASYBOM_EDA_ENDPOINT", "")
+    pipe_root = r"\\.\pipe"
+    try:
+        pipes = os.listdir(pipe_root)
+    except OSError as exc:
+        raise RuntimeError(f"无法读取 EDA 管道目录：{exc}") from exc
+    for pipe in pipes:
+        if pipe.startswith(("JLCEDAPro", "easyeda", "lceda")):
+            return pipe
+    return os.environ.get("EASYBOM_EDA_ENDPOINT", "")
+
+
+def _cli_context() -> Dict[str, str]:
+    endpoint = _detect_endpoint()
+    if not endpoint:
+        raise RuntimeError("未发现运行中的 EDA 桥接管道；请先打开嘉立创 EDA 专业版")
+    package = Path(_eda_exe()).parent / "resources" / "app" / "package.json"
+    version = "0.0.0"
+    if package.exists():
+        try:
+            version = json.loads(package.read_text(encoding="utf-8")).get("version", version)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {
+        "endpointName": endpoint,
+        "version": version,
+        "identity": {"name": "JLCEDA_Pro", "version": version, "binName": "lceda-pro"},
+        "onlineService": "",
+        "userDataDir": os.environ.get("EASYBOM_EDA_USER_DATA", ""),
+        "entryArgs": [],
+        "logPath": "",
+    }
+
+
 def _run_cli(args: List[str], timeout: int = 120) -> Dict[str, Any]:
-    """执行 lceda-pro CLI，并从最后一行 JSON 读取返回值。"""
+    """通过本机 Node 执行 EDA CLI 入口，并从最后一行 JSON 读取返回值。"""
+    script = _cli_node_script()
+    if not script.exists():
+        raise RuntimeError(f"EDA CLI 入口不存在：{script}")
+
+    env = os.environ.copy()
+    env["LCEDA_CLI_CTX"] = json.dumps(_cli_context(), ensure_ascii=False)
+    for node_mode_var in ("ELECTRON_RUN_AS_NODE", "LCEDA_RUN_AS_NODE"):
+        env.pop(node_mode_var, None)
+
     completed = subprocess.run(
-        [_eda_exe(), *args],
+        [_node_exe(), str(script), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=env,
     )
     output = completed.stdout or ""
     for line in reversed(output.splitlines()):
@@ -72,11 +141,11 @@ def wait_ready(session_id: str, project_path: str | Path) -> Dict[str, Any]:
 
 
 def list_pages(session_id: str) -> List[Dict[str, Any]]:
-    """读取工程内原理图图页、器件数量和 BOM 导出名；工程树异步加载时短暂重试。"""
+    """只读取工程树中的图页元数据；图页打开和器件读取放到导出阶段，避免 CLI 超时。"""
     last_error: Optional[RuntimeError] = None
     for _ in range(3):
         try:
-            value = invoke_script(session_id, "probe_eda_pages.js")
+            value = invoke_script(session_id, "probe_eda_meta.js")
             return value.get("pages", [])
         except RuntimeError as error:
             last_error = error
@@ -95,10 +164,14 @@ def export_page_bom(session_id: str, page_uuid: str, output_csv: str | Path) -> 
 
 
 def choose_main_page(pages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """选择器件数最多的图页；普通单页工程通常就是主原理图。"""
+    """选择主图页：优先保留主原理图命名，跳过类似 P1/P2 的空白分页。"""
     if not pages:
         raise RuntimeError("工程内没有可读的原理图图页")
-    return max(pages, key=lambda page: page.get("componentCount") or 0)
+    for page in pages:
+        name = str(page.get("name") or "").strip().lower()
+        if name and not (len(name) <= 3 and name.startswith("p") and name[1:].isdigit()):
+            return page
+    return pages[0]
 
 
 def load_project_bom(

@@ -1,17 +1,31 @@
 // EasyBOM EDA CLI 图页探活：从工程树取图页，逐页打开并读取器件；只读，不写回工程。
-const project = await eda.dmt_Project.getCurrentProjectInfo();
-const pages = [];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-for (const board of (project.data || [])) {
-  const schematic = board.schematic;
-  if (schematic && Array.isArray(schematic.page)) {
-    for (const page of schematic.page) {
-      pages.push({ ...page, boardName: board.name });
+let project = null;
+let pages = [];
+const diagnostics = { attempts: 0, projectKeys: [], pageCount: 0 };
+
+for (let attempt = 1; attempt <= 15; attempt++) {
+  diagnostics.attempts = attempt;
+  project = await eda.dmt_Project.getCurrentProjectInfo();
+  diagnostics.projectKeys = project ? Object.keys(project) : [];
+  pages = [];
+
+  for (const board of (project?.data || [])) {
+    const schematic = board.schematic;
+    if (schematic && Array.isArray(schematic.page)) {
+      for (const page of schematic.page) {
+        pages.push({ ...page, boardName: board.name });
+      }
     }
   }
+
+  diagnostics.pageCount = pages.length;
+  if (pages.length > 0) break;
+  await sleep(1000);
 }
 
-const result = { pageCount: pages.length, pages: [] };
+const result = { pageCount: pages.length, diagnostics, pages: [] };
 
 for (const page of pages) {
   const pageResult = {
@@ -26,8 +40,14 @@ for (const page of pages) {
   };
 
   try {
-    pageResult.tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
-    pageResult.ready = await eda.dmt_EditorControl.waitForDocumentReady(page.uuid, 10000);
+    for (let attempt = 1; attempt <= 10 && !pageResult.ready; attempt++) {
+      pageResult.tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+      if (pageResult.tabId) {
+        await eda.dmt_EditorControl.activateDocument(pageResult.tabId);
+        pageResult.ready = await eda.dmt_EditorControl.waitForDocumentReady(pageResult.tabId, 10000);
+      }
+      if (!pageResult.ready) await sleep(1000);
+    }
     const ids = await eda.sch_PrimitiveComponent.getAllPrimitiveId();
     const comps = await eda.sch_PrimitiveComponent.getAll();
     const list = Array.isArray(comps) ? comps : [];

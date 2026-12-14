@@ -33,4 +33,7 @@
 - 测试结果：新增占位料号、Comment/Value 不一致和采购表测试；真实浇花板 BOM 重新生成审计报告与核对表，当前 `10 passed`。
 - 关键决策：接入层拆成 `easybom/bridge.py` + `tools/*.js`：Python 只负责调用本机 CLI、收集会话/图页/导出结果，JS 在 EDA 命令空间内只读工程并导出 BOM，业务审计仍复用现有解析与规则模块。
 - 真实工程观察：浇花板 BOM 中 Q1/Q2 仍带 `{Manufacturer Part!}` 占位文本；部分电阻 Comment 与 Value 不一致；多行器件缺少制造商/供应商料号；后续规则需要区分占位料号、Comment/Value 一致性和料号缺失。
-- 遗留问题：新建 CLI 会话中工程树可读到，但 `getBomFile` 偶发返回 `undefined`，逐页打开时还出现 60 秒 invoke 超时；Python 自动桥接尚未稳定跑通，需要继续核对会话就绪状态、图页激活顺序和 BOM 接口 beta 返回条件。当前真实 BOM 证据来自已打开工程会话成功导出的 CSV。
+- 技术进度：清理多开残留会话后，Python 桥接在干净 EDA 实例中完成一次端到端导出：打开浇花 `.eprj3`、读取工程树元数据、选择主图页“浇花”、导出 BOM，EasyBOM 解析到 18 行物料。
+- 关键决策：CLI 调用改为经本机 Node 执行 `resources/app/cli-node.js`，并通过本机 `JLCEDAPro*` 命名管道识别桥接 endpoint；图页元数据读取与图页打开/器件读取分阶段调用，避免单条 invoke 占用 60 秒预算。
+- 测试结果：桥接导出的 `jiaohua_python_bridge.csv` 重新生成审计报告和采购核对表；离线 pytest 仍为 `10 passed`。
+- 遗留问题：多开 EDA 窗口/残留 render 会话会导致图页不就绪、BOM 空返回或 invoke 超时；当前稳定路径要求先关闭多余 EDA 实例，再由桥接打开单个工程。`getBomFile` 仍为 beta 接口，跨页汇总、网络/封装一致性核对和五块分级案例尚未覆盖。
