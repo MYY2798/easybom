@@ -25,7 +25,7 @@ EDA 工程 / BOM 文件
 | `easybom.diff` | 两版 BOM 差异：新增、删除、改值、改封装、改料号、数量变化 |
 | `easybom.report` | 输出 Markdown / HTML / CSV 采购核对表 |
 | `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` / `checklist` |
-| `easybom.bridge` | 后续对接嘉立创 EDA CLI / `.eprj3` 工程读取 |
+| `easybom.bridge` | EDA CLI / `.eprj3` 接入：会话复用与回收、跨页遍历导出、跨页去重合并 |
 | `easybom.ai` | 可选大模型解读适配器；未配置密钥时回退本地规则建议，不阻塞主流程 |
 
 ## 3. 内部归一字段

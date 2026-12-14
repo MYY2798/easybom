@@ -2,9 +2,16 @@
 
 本模块只负责通过本机已安装的 lceda-pro CLI 打开工程、读取图页信息并导出 BOM，
 不绕过 EDA 工程数据，也不把预设样例结果当作真实工程输出。
+
+稳定性约定：
+- 打开工程前先按路径匹配已有 alive 会话，能复用就不重复开窗口；
+- 本次新建的 CLI 会话在导出完成后关闭并销毁 renderer，避免窗口/渲染进程堆积；
+- 跨页逐页导出，单页失败只记录到证据，不阻断其余图页；
+- 跨页 BOM 先按位号集合去重，再按料号/参数归并，避免同一物料被重复计数。
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 import shutil
@@ -12,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .io import load_bom
 
@@ -20,6 +27,9 @@ from .io import load_bom
 DEFAULT_EDA_EXE = r"C:\Program Files\lceda-pro\lceda-pro.exe"
 DEFAULT_CLI_NODE = Path(r"C:\Program Files\lceda-pro\resources\app\cli-node.js")
 TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
+
+# 跨页导出时每页 CSV 的临时存放目录（位于 output 下，默认不入库）。
+DEFAULT_BRIDGE_DIR = Path(__file__).resolve().parent.parent / "output" / ".bridge"
 
 
 def _eda_exe() -> str:
@@ -60,7 +70,7 @@ def _detect_endpoint() -> str:
     return os.environ.get("EASYBOM_EDA_ENDPOINT", "")
 
 
-def _cli_context() -> Dict[str, str]:
+def _cli_context() -> Dict[str, Any]:
     endpoint = _detect_endpoint()
     if not endpoint:
         raise RuntimeError("未发现运行中的 EDA 桥接管道；请先打开嘉立创 EDA 专业版")
@@ -114,16 +124,68 @@ def _run_cli(args: List[str], timeout: int = 120) -> Dict[str, Any]:
     raise RuntimeError(f"无法解析 EDA CLI 返回：{output}\n{completed.stderr}")
 
 
+def _norm_path(path: str | Path) -> str:
+    """规范化工程路径，用于跨会话匹配；统一斜杠并转小写。"""
+    try:
+        return Path(path).resolve().as_posix().lower()
+    except OSError:
+        return str(path).replace("\\", "/").lower()
+
+
+# ---------------------------------------------------------------------------
+# 会话管理：复用已有工程会话，用完回收本次新建的 CLI 会话
+# ---------------------------------------------------------------------------
+
+def list_sessions() -> List[Dict[str, Any]]:
+    """列出当前桥接下的所有会话（origin、path、title、状态）。"""
+    value = _run_cli(["session", "list"], timeout=30)
+    return list(value) if isinstance(value, list) else []
+
+
+def find_session_for_project(project_path: str | Path) -> Optional[Dict[str, Any]]:
+    """按工程路径匹配仍存活的会话；命中返回会话信息，否则返回 None。"""
+    target = _norm_path(project_path)
+    for session in list_sessions():
+        if session.get("status") != "alive":
+            continue
+        session_path = session.get("path") or ""
+        if session_path and _norm_path(session_path) == target:
+            return session
+    return None
+
+
+def close_session(session_id: str, destroy: bool = True) -> Dict[str, Any]:
+    """关闭指定会话；destroy=True 时连同窗口 renderer 一并销毁。"""
+    return _run_cli(
+        ["session", "close", "--session", session_id, "--destroy", str(destroy).lower()],
+        timeout=30,
+    )
+
+
 def open_project(project_path: str | Path, headless: bool = False) -> Dict[str, Any]:
-    """打开 .eprj3 工程并返回会话信息。"""
+    """打开 .eprj3 工程；若已有同路径 alive 会话则直接复用。
+
+    返回值在原 CLI 结果上补充：
+    - ``reused``：是否复用了已有会话；
+    - ``created_here``：是否由本次调用新建（决定导出后是否回收）。
+    """
+    existing = find_session_for_project(project_path)
+    if existing:
+        existing["reused"] = True
+        existing["created_here"] = False
+        return existing
+
     project = Path(project_path)
-    return _run_cli([
+    session = _run_cli([
         "open",
         "--path",
         str(project),
         "--headless",
         str(headless).lower(),
     ])
+    session["reused"] = False
+    session["created_here"] = True
+    return session
 
 
 def invoke_script(session_id: str, script_name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -153,45 +215,193 @@ def list_pages(session_id: str) -> List[Dict[str, Any]]:
     raise last_error or RuntimeError("读取工程图页失败")
 
 
-def export_page_bom(session_id: str, page_uuid: str, output_csv: str | Path) -> Dict[str, Any]:
-    """把指定图页的 BOM 导出为 CSV 文件。"""
+# ---------------------------------------------------------------------------
+# 跨页导出与合并
+# ---------------------------------------------------------------------------
+
+def _page_csv_path(work_dir: Path, page: Dict[str, Any]) -> Path:
+    """按图页 UUID 生成单页临时 CSV 路径，避免跨页文件名冲突。"""
+    uuid = str(page.get("uuid") or "page")
+    return work_dir / "pages" / f"{uuid[:8]}.csv"
+
+
+def _designator_fingerprint(item: Any) -> str:
+    """位号集合指纹：位号完全相同的两行视为同一物料，用于跨页去重。"""
+    return "|".join(sorted(item.designators))
+
+
+def _merge_page_items(per_page_items: List[Tuple[Dict[str, Any], List[Any]]]) -> List[Any]:
+    """合并多个图页的 BOM 行。
+
+    规则：
+    1. 位号集合相同 -> 视为 EDA 重复导出的同一行，保留信息更全的一条，不叠加数量；
+    2. 同一图页内的各行互不合并（EDA 导出时已按料号/参数归并好）；
+    3. 跨图页且料号/参数+封装相同 -> 归并位号并集，数量相加；
+    4. 其余按独立物料保留。
+    """
+    from collections import defaultdict
+
+    by_fingerprint: Dict[str, Any] = {}
+    by_key: Dict[str, List[Any]] = {}
+
+    for _page_meta, items in per_page_items:
+        for item in items:
+            fingerprint = _designator_fingerprint(item)
+            if fingerprint and fingerprint in by_fingerprint:
+                # 重复行：保留非空字段更多的那条，避免覆盖已有料号/封装信息。
+                kept = by_fingerprint[fingerprint]
+                if _filled_count(item) > _filled_count(kept):
+                    by_fingerprint[fingerprint] = item
+                continue
+            if fingerprint:
+                by_fingerprint[fingerprint] = item
+            by_key.setdefault(item.line_key, []).append(item)
+
+    merged: List[Any] = []
+    for group in by_key.values():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+
+        # 按来源图页分桶：同页多条保留原样，不强行归并；只有跨页同物料才合并。
+        per_source: Dict[str, List[Any]] = defaultdict(list)
+        for item in group:
+            per_source[item.source_file].append(item)
+
+        if len(per_source) == 1:
+            merged.extend(group)
+            continue
+
+        first = group[0]
+        designators: List[str] = []
+        quantity = 0.0
+        for item in group:
+            designators.extend(item.designators)
+            if item.quantity is not None:
+                quantity += item.quantity
+        first.designators = sorted(set(designators))
+        first.quantity = quantity or first.quantity
+        merged.append(first)
+
+    merged.sort(key=lambda x: (x.category, x.mpn, x.value, x.designator_text))
+    return merged
+
+
+def _filled_count(item: Any) -> int:
+    """统计一行物料中非空关键字段数量，用于重复行取舍。"""
+    fields = (item.comment, item.value, item.footprint, item.manufacturer, item.mpn, item.supplier_pn)
+    return sum(1 for field in fields if field)
+
+
+def _write_bom_csv(items: List[Any], output_csv: str | Path) -> None:
+    """把合并后的物料行写成 EDA 同结构的 Tab 分隔 CSV（UTF-8 BOM，便于 Excel 打开）。"""
     output = Path(output_csv)
     output.parent.mkdir(parents=True, exist_ok=True)
-    return invoke_script(session_id, "export_bom.js", {
-        "pageUuid": page_uuid,
-        "path": str(output),
-    })
+    headers = ["No.", "Quantity", "Comment", "Designator", "Footprint", "Value",
+                "Manufacturer Part", "Manufacturer", "Supplier Part", "Supplier"]
+    with output.open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t")
+        writer.writerow(headers)
+        for index, item in enumerate(items, start=1):
+            writer.writerow([
+                index,
+                "" if item.quantity is None else int(item.quantity) if float(item.quantity).is_integer() else item.quantity,
+                item.comment,
+                item.designator_text,
+                item.footprint,
+                item.value,
+                item.mpn,
+                item.manufacturer,
+                item.supplier_pn,
+                "LCSC" if item.supplier_pn else "",
+            ])
 
 
-def choose_main_page(pages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """选择主图页：优先保留主原理图命名，跳过类似 P1/P2 的空白分页。"""
-    if not pages:
-        raise RuntimeError("工程内没有可读的原理图图页")
+def export_all_pages_bom(
+    session_id: str,
+    pages: List[Dict[str, Any]],
+    work_dir: str | Path,
+) -> Tuple[List[Tuple[Dict[str, Any], List[Any]]], List[Dict[str, Any]]]:
+    """逐页导出 BOM 并解析；返回 ``(每页物料, 每页证据)``，单页失败不阻断其余页。"""
+    work = Path(work_dir)
+    pages_dir = work / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    per_page_items: List[Tuple[Dict[str, Any], List[Any]]] = []
+    page_evidence: List[Dict[str, Any]] = []
+
     for page in pages:
-        name = str(page.get("name") or "").strip().lower()
-        if name and not (len(name) <= 3 and name.startswith("p") and name[1:].isdigit()):
-            return page
-    return pages[0]
+        page_meta = {
+            "name": page.get("name", ""),
+            "uuid": page.get("uuid", ""),
+            "boardName": page.get("boardName", ""),
+        }
+        csv_path = _page_csv_path(work, page)
+        record: Dict[str, Any] = {**page_meta, "status": "pending", "csv": str(csv_path)}
+        try:
+            result = invoke_script(session_id, "export_bom.js", {
+                "pageUuid": page["uuid"],
+                "path": str(csv_path),
+                "fileName": f"easybom-{page.get('name', 'page')}",
+            })
+            items = load_bom(csv_path) if csv_path.exists() else []
+            record.update({
+                "status": "ok",
+                "itemCount": len(items),
+                "size": result.get("size"),
+                "textLength": result.get("textLength"),
+            })
+            per_page_items.append((page_meta, items))
+        except RuntimeError as error:
+            record.update({"status": "error", "error": str(error)})
+        page_evidence.append(record)
+
+    return per_page_items, page_evidence
 
 
 def load_project_bom(
     project_path: str | Path,
     output_csv: str | Path,
     headless: bool = False,
-) -> tuple[List, Dict[str, Any]]:
-    """从 .eprj3 工程导出 BOM，并交给 EasyBOM 现有解析流程。"""
+    close_after: bool = True,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """从 .eprj3 工程遍历全部图页导出 BOM，合并后交给 EasyBOM 解析流程。
+
+    参数:
+        close_after: 仅关闭本次新建的 CLI 会话；复用的用户会话保持打开。
+    """
     session = open_project(project_path, headless=headless)
     session_id = session["sessionId"]
-    wait_ready(session_id, project_path)
-    pages = list_pages(session_id)
-    main_page = choose_main_page(pages)
-    export_result = export_page_bom(session_id, main_page["uuid"], output_csv)
-    items = load_bom(output_csv)
-    evidence = {
+    evidence: Dict[str, Any] = {
         "sessionId": session_id,
+        "reused": session.get("reused", False),
+        "origin": session.get("origin", ""),
         "projectPath": str(project_path),
-        "page": main_page,
-        "export": export_result,
-        "itemCount": len(items),
+        "pages": [],
+        "itemCount": 0,
+        "closed": False,
     }
+
+    try:
+        wait_ready(session_id, project_path)
+        pages = list_pages(session_id)
+        if not pages:
+            raise RuntimeError("工程内没有可读的原理图图页")
+
+        work_dir = DEFAULT_BRIDGE_DIR / Path(project_path).stem
+        per_page_items, page_evidence = export_all_pages_bom(session_id, pages, work_dir)
+        evidence["pages"] = page_evidence
+
+        merged = _merge_page_items(per_page_items)
+        _write_bom_csv(merged, output_csv)
+        items = load_bom(output_csv)
+        evidence["itemCount"] = len(items)
+    finally:
+        # 只回收本次新建的 CLI 会话；用户在 GUI 打开的会话保持不动。
+        if close_after and session.get("created_here"):
+            try:
+                close_session(session_id, destroy=True)
+                evidence["closed"] = True
+            except RuntimeError:
+                evidence["closed"] = False
+
     return items, evidence

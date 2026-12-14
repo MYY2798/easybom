@@ -50,7 +50,7 @@ from easybom.bridge import load_project_bom
 items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
 ```
 
-当前稳定前提：先关闭多余 EDA 窗口和残留会话，只保留一个由桥接打开的工程；多开实例可能导致图页不就绪、BOM 空返回或 CLI 超时。BOM 接口仍为 beta，跨页汇总、网络与封装一致性核对继续补充。
+桥接会遍历工程内全部图页逐页导出，再按位号集合去重、跨页同料号归并；同路径已有会话会被复用，本次新建的 CLI 会话在导出后自动关闭回收。极端多开场景仍建议先清理残留 render 会话。BOM 接口仍为 beta，网络与封装一致性核对、多工程串行汇总继续补充。
 
 ## 样例案例
 
