@@ -3,6 +3,10 @@
 面向嘉立创 EDA 专业版工程的本地 CLI 工具。读取工程 BOM 数据，完成物料审计、多板汇总、改版对比与采购核对报告生成。
 
 > 赛道：工具生态赛道。模型接入为可选增强；主流程离线可跑。
+>
+> 参赛话题：`#嘉立创EDA AI生态热身赛`
+> 仓库：`https://github.com/MYY2798/easybom`
+> 演示视频：待录制（脚本见 `docs/demo_script.md`）
 
 ## 功能边界
 
@@ -21,24 +25,31 @@
 
 ## 快速开始
 
+环境：Python 3.12，依赖 `openpyxl`、`pytest`（见 `requirements.txt`）。
+
 ```powershell
 # 在项目目录中创建虚拟环境并安装依赖
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 审计单个 BOM
+# 跑离线回归测试，预期 21 passed
+pytest -q
+
+# 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
 
-# 多板汇总
+# 多板汇总：按料号/参数归并数量，输出分类统计与归并清单
 python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
 
-# 两版对比
+# 两版对比：列出新增、删除、变更与位号差异
 python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
 
-# 导出采购核对表
+# 导出采购核对表 CSV（UTF-8 BOM，可直接用 Excel 打开）
 python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ```
+
+> 不接入大模型时，报告末尾使用本地规则摘要，主流程完全离线可跑。
 
 ## 真实工程接入
 
@@ -59,6 +70,14 @@ items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
 | 干净最小系统板 | `cases/clean_minimal_board.csv` | 展示无明显问题时的审计报告 |
 | 问题板 | `cases/problem_board.csv` | 命中重复位号、缺封装、数量异常、缺参数值 |
 | 改版对比 | `cases/board_v1.csv` / `cases/board_v2.csv` | 展示新增、删除、改值和位号变化 |
+| 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
+
+缺陷演示在副本上注入，不改原始 BOM：
+
+```powershell
+# 生成小板缺陷副本与注入清单（产物落在 output/，不入库）
+python tools/inject_defects.py cases/openhardware/board1_16_bluetooth_ai_robot.xlsx output/defects
+```
 
 ## 目录
 
@@ -67,7 +86,7 @@ easybom/        主程序：模型、读取、规则、汇总、对比、报告�
 tools/          EDA CLI 只读探活/导出 JS 脚本；`inject_defects.py` 在副本上注入可控缺陷用于演示
 tests/          pytest 测试案例
 cases/          样例 BOM；`cases/openhardware/` 为五块开源平台分级案例（16/76/132/193/317 种）
-docs/           设计方案、验收表
+docs/           设计方案、验收表、路线、合规对照与演示脚本
 output/         生成的报告与清单（默认不纳入版本库）
 ```
 
@@ -90,6 +109,46 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 ```powershell
 pytest -q
 ```
+
+预期结果：`21 passed`。用例覆盖 BOM 解析、重复位号、缺字段、汇总、改版对比、采购表、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器，以及模型离线回退。
+
+## 复现说明
+
+### 1. 离线主流程（不依赖 EDA、不依赖模型）
+
+```powershell
+git clone https://github.com/MYY2798/easybom.git
+cd easybom
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pytest -q                      # 预期 21 passed
+
+# 审计样例问题板，生成 Markdown 报告
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
+
+# 两块板归并汇总
+python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
+
+# 两版改版对比
+python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
+
+# 采购核对表
+python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
+```
+
+`cases/openhardware/` 下五块真实开源板 XLSX 可直接用 `audit` 审计；缺陷副本由 `tools/inject_defects.py` 在副本上生成，原始板不被改动。
+
+### 2. EDA 工程接入（可选前置）
+
+- 需安装最新版嘉立创 EDA 专业版；桥接通过本机 Node 调用其 CLI 入口，读取 `.eprj3` 工程并导出 BOM CSV。
+- 不装 EDA 也能复现离线审计、汇总、对比与核对表；桥接证据与限制见 `DEV_LOG.md` 和 `docs/acceptance.md` 的 A9 项。
+
+### 3. 模型解读（可选）
+
+- 适配器走 OpenAI 兼容 `/chat/completions`；已验证一家厂商：DeepSeek `deepseek-flash`。
+- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=800`，超时 20 秒；未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
+- 密钥只放本地 `.env` 或环境变量，不写入仓库、日记与报告。
 
 ## 推进路线
 
