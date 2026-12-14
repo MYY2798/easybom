@@ -9,6 +9,15 @@ from .rules import AuditIssue, summarize_issues
 from .summary import MergedItem, category_statistics
 
 
+def _format_quantity(quantity: object) -> str:
+    if quantity is None:
+        return "—"
+    try:
+        return f"{quantity:g}"
+    except (TypeError, ValueError):
+        return str(quantity)
+
+
 def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: str = "") -> str:
     counts = summarize_issues(issues)
     lines = ["# EasyBOM 物料审计报告", ""]
@@ -24,6 +33,18 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
         lines.append("## 审计结果")
         lines.append("未发现规则命中的问题，仍建议人工复核关键料号与封装。")
         return "\n".join(lines)
+
+    lines.append("## 物料明细")
+    lines.append("| 位号 | 分类 | 备注/型号 | 参数值 | 封装 | 制造商料号 | 供应商料号 | 数量 |")
+    lines.append("|---|---|---|---|---|---|---|---:|")
+    for item in items:
+        lines.append(
+            f"| {item.designator_text or '—'} | {item.category or '—'} | "
+            f"{(item.comment or '—').replace('|', '/')} | {(item.value or '—').replace('|', '/')} | "
+            f"{(item.footprint or '—').replace('|', '/')} | {item.mpn or '—'} | "
+            f"{item.supplier_pn or '—'} | {_format_quantity(item.quantity)} |"
+        )
+    lines.append("")
 
     lines.append("## 问题清单")
     for issue in issues:

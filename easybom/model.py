@@ -1,6 +1,7 @@
 """BOM 数据模型与字段归一。"""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -37,15 +38,60 @@ def parse_quantity(value: Any) -> Optional[float]:
         return None
 
 
+PREFIX_CATEGORY = {
+    "R": "电阻",
+    "C": "电容",
+    "L": "电感",
+    "D": "二极管",
+    "Q": "三极管",
+    "U": "集成电路/模块",
+    "LED": "发光二极管",
+    "SW": "按键/开关",
+    "S": "按键/开关",
+    "H": "连接器/排针",
+    "J": "连接器",
+    "X": "晶振",
+    "Y": "晶振",
+    "P": "电源接口",
+    "F": "保险丝",
+    "K": "继电器",
+    "BUZZER": "蜂鸣器",
+}
+
+
+def infer_category(designators: List[str], comment: str = "", value: str = "") -> str:
+    """根据位号前缀和常见关键词推断器件分类；推断不出时返回空字符串。"""
+    text = f"{comment} {value}".lower()
+    if "buzzer" in text or "蜂鸣" in text:
+        return "蜂鸣器"
+    if "led" in text or "发光" in text:
+        return "发光二极管"
+    if "switch" in text or "按键" in text or "开关" in text:
+        return "按键/开关"
+    if "connector" in text or "排针" in text or "母" in text or "header" in text:
+        return "连接器/排针"
+
+    for designator in designators:
+        match = re.match(r"^([A-Za-z]+)", designator)
+        if not match:
+            continue
+        prefix = match.group(1).upper()
+        if prefix in PREFIX_CATEGORY:
+            return PREFIX_CATEGORY[prefix]
+    return ""
+
+
 @dataclass
 class BomItem:
     """一行 BOM 物料。"""
 
     designators: List[str] = field(default_factory=list)
+    comment: str = ""
     value: str = ""
     footprint: str = ""
     manufacturer: str = ""
     mpn: str = ""
+    supplier_pn: str = ""
     quantity: Optional[float] = None
     category: str = ""
     unit_price: Optional[float] = None
@@ -67,10 +113,12 @@ class BomItem:
     def normalized_copy(self) -> "BomItem":
         return BomItem(
             designators=list(self.designators),
+            comment=self.comment,
             value=self.value,
             footprint=self.footprint,
             manufacturer=self.manufacturer,
             mpn=self.mpn,
+            supplier_pn=self.supplier_pn,
             quantity=self.quantity,
             category=self.category,
             unit_price=self.unit_price,

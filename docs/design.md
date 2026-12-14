@@ -19,12 +19,12 @@ EDA 工程 / BOM 文件
 | 模块 | 职责 |
 |---|---|
 | `easybom.io` | 读取 CSV / XLSX，识别常见表头，归一为内部字段 |
-| `easybom.model` | `BomItem` 数据模型：位号、值、封装、料号、制造商、数量、分类、单价 |
-| `easybom.rules` | 审计规则：缺字段、重复位号、位号跳号、数量异常、值/封装格式问题 |
+| `easybom.model` | `BomItem` 数据模型：位号、备注/型号、值、封装、制造商、制造商料号、供应商料号、数量、分类、单价 |
+| `easybom.rules` | 审计规则：缺字段、重复位号、位号跳号、数量异常、占位料号、Comment/Value 不一致、料号缺失 |
 | `easybom.summary` | 多板归并、分类统计、成本汇总、缺料预警 |
 | `easybom.diff` | 两版 BOM 差异：新增、删除、改值、改封装、改料号、数量变化 |
 | `easybom.report` | 输出 Markdown / HTML / CSV 采购核对表 |
-| `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` |
+| `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` / `checklist` |
 | `easybom.bridge` | 后续对接嘉立创 EDA CLI / `.eprj3` 工程读取 |
 | `easybom.ai` | 可选大模型解读适配器；未配置密钥时回退本地规则建议，不阻塞主流程 |
 
@@ -33,19 +33,21 @@ EDA 工程 / BOM 文件
 | 内部字段 | 说明 | 常见原生表头 |
 |---|---|---|
 | `designator` | 位号 | 位号、Designator、Comment 旁位号 |
-| `value` | 参数值 | 值、Comment、Value、型号 |
+| `comment` | 备注/型号 | Comment、备注、注释 |
+| `value` | 参数值 | 值、Value、型号 |
 | `footprint` | 封装 | 封装、Footprint、Package |
 | `manufacturer` | 制造商 | 制造商、Manufacturer |
-| `mpn` | 制造商料号 | 料号、型号、MPN、Part Number |
+| `mpn` | 制造商料号 | 料号、Manufacturer Part、MPN、Part Number |
+| `supplier_pn` | 供应商料号 | Supplier Part、供应商料号、LCSC |
 | `quantity` | 数量 | 数量、Quantity、Qty |
 | `category` | 分类 | 分类、Category |
 | `unit_price` | 单价 | 单价、Price |
 
 ## 4. 审计规则分级
 
-- **Error（必须处理）**：位号重复、数量为空或非正数、关键料号缺失导致无法采购；
-- **Warning（建议确认）**：封装缺失、参数单位不清、值与封装不匹配、同类器件命名不一致；
-- **Info（提示）**：未识别分类、可补充制造商信息。
+- **Error（必须处理）**：位号重复、数量为空或非正数、料号/供应商料号/参数全部缺失导致无法采购；
+- **Warning（建议确认）**：封装缺失、参数为空、占位料号未回填、Comment 与 Value 不一致、缺制造商料号；
+- **Info（提示）**：未识别分类、缺供应商料号、可补充制造商信息。
 
 每条问题记录：级别、规则名、涉及位号/行号、问题描述、建议。
 

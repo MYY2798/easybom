@@ -15,6 +15,7 @@ class MergedItem:
     footprint: str
     manufacturer: str
     mpn: str
+    supplier_pn: str
     category: str
     designators: List[str] = field(default_factory=list)
     quantity: float = 0.0
@@ -53,6 +54,7 @@ def merge_items(items: List[BomItem]) -> List[MergedItem]:
             footprint=first.footprint,
             manufacturer=first.manufacturer,
             mpn=first.mpn,
+            supplier_pn=first.supplier_pn,
             category=first.category,
             designators=sorted(set(designators)),
             quantity=quantity,

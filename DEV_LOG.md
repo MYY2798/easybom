@@ -13,7 +13,6 @@
 - CLI 已跑通：`lceda-pro doctor` 返回 `ok:true`；`open --headless true` 可创建会话；`session list` 能看到 alive 会话；`invoke` 可在编辑器命令空间执行 JS。
 - 已核实 BOM 接口：`eda.sch_ManufactureData.getBomFile(fileName, fileType, ...)`，返回 File/undefined；接口为 beta。原理图器件读取前需先通过 `dmt_Schematic.getAllSchematicPagesInfo()` 取图页 UUID，再用 `dmt_EditorControl.openDocument(uuid)` 激活图页。
 - 旧工程格式：`.eprj` 为 SQLite 数据库；`.epro` 为 ZIP（内含 `SHEET/*.esch`、`PCB/*.epcb`、`SYMBOL/*.esym`）。新版 CLI 打开旧 `.eprj` 后文档树暂未取到图页，需要在 GUI 中打开并另存/迁移为 `.eprj3` 后再稳定读取。
-- 已在赛事活动页提交立项：赛道为工具生态赛道，项目名称为 `EasyBOM · 硬件工程物料与改版审计助手`；页面状态显示“审核中”。立项简述覆盖场景痛点、审计/汇总/对比功能边界、CLI 与 `.eprj3` 接入方案，以及三类真实工程验证计划。
 - 已创建 GitHub 公开仓库 `MYY2798/easybom`；本地提交已推送到 `origin/master`，包含项目骨架、核心功能与样例案例。
 - 已完成离线核心骨架：BOM 模型、CSV/XLSX 表头归一、审计规则、多板归并、改版对比、Markdown 中文报告与 CLI（`audit` / `merge` / `diff`）。
 - 已补充 4 份样例 BOM：干净板、问题板、两版改版板；pytest 7 项通过。
@@ -22,6 +21,16 @@
 - 大模型定位为可选增强：只做审计结果中文解读和建议归纳，不做自动选料、替代料推荐或硬件修改；未配置密钥时主流程离线可跑。
 - 已完成 `easybom.ai` 适配器骨架：支持 OpenAI 兼容环境变量配置；未配置密钥或调用失败时回退本地规则摘要；新增回退测试，当前 7 项测试通过。
 - 大模型接入暂定首选 DeepSeek；密钥不必在第一阶段获取，先完成离线审计和小/中规模板子案例，演示视频前完成一次真实模型调用验证即可。
-- 立项状态复查：仍为“审核中”；赛道与项目名称回显正确。
 - 参考赛事群交流后确定取舍：采纳“CLI 读取原生工程、连续 Git 记录、建议由人工确认”的做法；不跟进自动摆器件/自动绕线等高风险链路，也不依赖多模型订阅或非官方中转渠道。
 - 待办：下一轮先收集约 20 器件开源板，整理真实 BOM 与缺陷副本；随后依次推进 80、150、220、300 器件板；同时补汇总 CSV/HTML 导出、演示视频和最终提交材料。
+
+## 2026-12-14
+
+- 技术进度：在新版 EDA 中把旧 `.epro` 浇花工程迁移为 `.eprj3` 工程，目录为 `Desktop\嘉立创\浇花_EasyBOM样例`；CLI `open` 可返回 `sessionId`、`renderId` 和工程路径。
+- 测试结果：CLI 工程树读取到 2 个图页；主图页“浇花”遍历到 66 个图元（含网络标识和标题栏符号），BOM 接口导出 18 行采购物料 CSV；EasyBOM 解析该真实导出文件并生成审计报告。
+- 测试结果：为 EDA 导出的 UTF-16 BOM、Tab 分隔和制造商料号表头补充兼容；新增对应离线测试。
+- 技术进度：补充位号前缀/关键词分类推断；识别 `{Manufacturer Part!}` 类占位料号；检查 Comment 与 Value 不一致；区分制造商料号、供应商料号缺失；新增采购核对表 CSV 导出。
+- 测试结果：新增占位料号、Comment/Value 不一致和采购表测试；真实浇花板 BOM 重新生成审计报告与核对表，当前 `10 passed`。
+- 关键决策：接入层拆成 `easybom/bridge.py` + `tools/*.js`：Python 只负责调用本机 CLI、收集会话/图页/导出结果，JS 在 EDA 命令空间内只读工程并导出 BOM，业务审计仍复用现有解析与规则模块。
+- 真实工程观察：浇花板 BOM 中 Q1/Q2 仍带 `{Manufacturer Part!}` 占位文本；部分电阻 Comment 与 Value 不一致；多行器件缺少制造商/供应商料号；后续规则需要区分占位料号、Comment/Value 一致性和料号缺失。
+- 遗留问题：新建 CLI 会话中工程树可读到，但 `getBomFile` 偶发返回 `undefined`，逐页打开时还出现 60 秒 invoke 超时；Python 自动桥接尚未稳定跑通，需要继续核对会话就绪状态、图页激活顺序和 BOM 接口 beta 返回条件。当前真实 BOM 证据来自已打开工程会话成功导出的 CSV。

@@ -38,7 +38,9 @@ def diff_items(old_items: List[BomItem], new_items: List[BomItem]) -> DiffResult
         if old_item.footprint != new_item.footprint:
             changes.append(f"封装：{old_item.footprint or '空'} -> {new_item.footprint or '空'}")
         if old_item.mpn != new_item.mpn:
-            changes.append(f"料号：{old_item.mpn or '空'} -> {new_item.mpn or '空'}")
+            changes.append(f"制造商料号：{old_item.mpn or '空'} -> {new_item.mpn or '空'}")
+        if old_item.supplier_pn != new_item.supplier_pn:
+            changes.append(f"供应商料号：{old_item.supplier_pn or '空'} -> {new_item.supplier_pn or '空'}")
         if old_item.quantity != new_item.quantity:
             changes.append(f"数量：{old_item.quantity} -> {new_item.quantity}")
 

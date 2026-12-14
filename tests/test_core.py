@@ -1,8 +1,10 @@
 from pathlib import Path
 
+from easybom.checklist import build_checklist_csv
 from easybom.cli import main
 from easybom.diff import diff_items
 from easybom.io import load_bom
+from easybom.model import BomItem
 from easybom.rules import audit_items, summarize_issues
 from easybom.summary import merge_items
 
@@ -46,6 +48,68 @@ def test_diff_board_versions():
     assert any(item.value == "GD32F103CBT6" for item in result.added_items)
     assert any(item.value == "STM32F103C8T6" for item in result.removed_items)
     assert result.changed_items
+
+
+def test_load_utf16_tab_bom(tmp_path):
+    # 兼容 EDA 客户端导出的 UTF-16 BOM + Tab 分隔 BOM 文件。
+    bom = tmp_path / "eda_export.csv"
+    text = (
+        "No.\tQuantity\tComment\tDesignator\tFootprint\tValue\t"
+        "Manufacturer Part\tManufacturer\tSupplier Part\tSupplier\n"
+        "1\t1\t10kΩ\tR1\t0603\t10kΩ\tRC0603-10K\tACME\tC123\tLCSC\n"
+    )
+    bom.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+    items = load_bom(bom)
+    assert len(items) == 1
+    assert items[0].designators == ["R1"]
+    assert items[0].mpn == "RC0603-10K"
+
+
+def test_real_bom_rules_catch_placeholder_and_mismatch():
+    items = [
+        BomItem(
+            designators=["Q1", "Q2"],
+            comment="{Manufacturer Part!}",
+            value="",
+            footprint="S8550P_TO-92",
+            category="三极管",
+            quantity=2,
+        ),
+        BomItem(
+            designators=["R1"],
+            comment="1K",
+            value="10kΩ",
+            footprint="Res_1/4W",
+            mpn="",
+            category="电阻",
+            quantity=3,
+        ),
+    ]
+    issues = audit_items(items)
+    rules = {issue.rule for issue in issues}
+    assert "unresolved_placeholder" in rules
+    assert "comment_value_mismatch" in rules
+    assert "missing_manufacturer_pn" in rules
+
+
+def test_checklist_csv_contains_basic_fields():
+    items = [
+        BomItem(
+            designators=["R1"],
+            comment="10k",
+            value="10kΩ",
+            footprint="0603",
+            mpn="RES-0603-10K",
+            supplier_pn="C123",
+            category="电阻",
+            quantity=1,
+        )
+    ]
+    csv_text = build_checklist_csv(items)
+    assert "位号" in csv_text
+    assert "供应商料号" in csv_text
+    assert "R1" in csv_text
+    assert "C123" in csv_text
 
 
 def test_cli_audit_writes_report(tmp_path):

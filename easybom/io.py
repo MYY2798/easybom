@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import csv
+from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .model import BomItem, _clean_text, parse_quantity, split_designators
+from .model import BomItem, _clean_text, infer_category, parse_quantity, split_designators
 
 HEADER_ALIASES: Dict[str, List[str]] = {
     "designator": ["位号", "位号标识", "designator", "designators", "reference", "refs", "comment 旁位号"],
-    "value": ["值", "参数", "型号", "comment", "value", "part value", "description"],
+    "comment": ["comment", "备注", "注释"],
+    "value": ["值", "参数", "型号", "value", "part value", "description"],
     "footprint": ["封装", "footprint", "package", "pcb footprint"],
     "manufacturer": ["制造商", "品牌", "manufacturer", "brand", "vendor"],
-    "mpn": ["料号", "物料编号", "制造商料号", "mpn", "part number", "partnumber", "sku", "lcsc"],
+    "mpn": ["料号", "物料编号", "制造商料号", "manufacturer part", "manufacturer part number", "mpn", "part number", "partnumber", "sku"],
+    "supplier_pn": ["供应商料号", "采购料号", "supplier part", "supplier part number", "supplier pn", "lcsc", "sku"],
     "quantity": ["数量", "用量", "quantity", "qty", "qty."],
     "category": ["分类", "类别", "category", "type"],
     "unit_price": ["单价", "unit price", "price", "unit_price"],
@@ -41,16 +44,22 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
         header = mapping.get(field_name)
         return row.get(header, "") if header else ""
 
+    designators = split_designators(get("designator"))
+    comment = _clean_text(get("comment"))
+    value = _clean_text(get("value"))
     quantity = parse_quantity(get("quantity"))
     unit_price = parse_quantity(get("unit_price"))
+    category = _clean_text(get("category")) or infer_category(designators, comment, value)
     return BomItem(
-        designators=split_designators(get("designator")),
-        value=_clean_text(get("value")),
+        designators=designators,
+        comment=comment,
+        value=value,
         footprint=_clean_text(get("footprint")),
         manufacturer=_clean_text(get("manufacturer")),
         mpn=_clean_text(get("mpn")),
+        supplier_pn=_clean_text(get("supplier_pn")),
         quantity=quantity,
-        category=_clean_text(get("category")),
+        category=category,
         unit_price=unit_price,
         source_file=source_file,
         row_number=row_number,
@@ -58,16 +67,29 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
     )
 
 
+def _read_csv_text(path: Path) -> str:
+    """兼容 EDA 导出的 UTF-16/UTF-8 BOM 文件。"""
+    data = path.read_bytes()
+    if data.startswith(b"\xff\xfe"):
+        return data.decode("utf-16-le").lstrip("\ufeff")
+    if data.startswith(b"\xfe\xff"):
+        return data.decode("utf-16-be").lstrip("\ufeff")
+    return data.decode("utf-8-sig")
+
+
 def load_csv(path: Path) -> List[BomItem]:
-    """读取 CSV BOM。"""
-    with path.open("r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        mapping = map_headers(reader.fieldnames or [])
-        return [
-            _row_to_item(row, mapping, path.name, idx)
-            for idx, row in enumerate(reader, start=2)
-            if any(_clean_text(v) for v in row.values())
-        ]
+    """读取 CSV BOM；自动识别逗号、Tab 分隔和常见 BOM 编码。"""
+    text = _read_csv_text(path)
+    sample = text.splitlines()[0] if text.splitlines() else ""
+    delimiter = "\t" if "\t" in sample else ","
+
+    reader = csv.DictReader(StringIO(text), delimiter=delimiter)
+    mapping = map_headers(reader.fieldnames or [])
+    return [
+        _row_to_item(row, mapping, path.name, idx)
+        for idx, row in enumerate(reader, start=2)
+        if any(_clean_text(v) for v in row.values())
+    ]
 
 
 def load_xlsx(path: Path) -> List[BomItem]:

@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 from typing import List, Sequence
 
+from .checklist import build_checklist_csv
 from .diff import diff_items
 from .io import load_bom
 from .report import audit_report, diff_report, merge_report
@@ -36,6 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("old", help="旧版 BOM")
     diff.add_argument("new", help="新版 BOM")
     diff.add_argument("-o", "--output", help="报告输出路径")
+
+    checklist = subparsers.add_parser("checklist", help="导出采购核对表 CSV")
+    checklist.add_argument("bom", help="BOM CSV/XLSX 文件")
+    checklist.add_argument("-o", "--output", help="CSV 输出路径")
     return parser
 
 
@@ -65,6 +70,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         new_items = load_bom(args.new)
         result = diff_items(old_items, new_items)
         _write_output(diff_report(result, Path(args.old).name, Path(args.new).name), args.output)
+        return 0
+
+    if args.command == "checklist":
+        items = load_bom(args.bom)
+        _write_output(build_checklist_csv(items), args.output)
         return 0
 
     parser.error("未知命令")

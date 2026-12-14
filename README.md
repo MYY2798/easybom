@@ -11,7 +11,7 @@
 - 多工程物料汇总归并；
 - 两版 BOM 改版对比；
 - 分类数量/金额统计与缺料预警；
-- 采购核对表、Markdown/HTML 中文报告；
+- 采购核对表 CSV、Markdown/HTML 中文报告；
 - 可复现 CLI 命令与测试案例。
 
 ### 本项目不做
@@ -35,6 +35,9 @@ python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o
 
 # 两版对比
 python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
+
+# 导出采购核对表
+python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ```
 
 ## 样例案例
@@ -48,7 +51,8 @@ python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
 ## 目录
 
 ```
-easybom/        主程序：模型、读取、规则、汇总、对比、报告、CLI
+easybom/        主程序：模型、读取、规则、汇总、对比、报告、CLI、EDA 桥接层
+tools/          EDA CLI 调用的只读探活与 BOM 导出 JS 脚本
 tests/          pytest 测试案例
 cases/          样例 BOM；后续替换为真实 .eprj3 导出的 BOM
 docs/           设计方案、验收表
