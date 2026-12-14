@@ -15,7 +15,7 @@
 - 多工程物料汇总归并；
 - 两版 BOM 改版对比；
 - 分类数量/金额统计与缺料预警；
-- 单行采购核对表 CSV 与多板归并清单 CSV（UTF-8 BOM，可直接用 Excel 打开），以及 Markdown 文本与 Word（.docx）排版报告；
+- 单行采购核对表 CSV 与多板归并清单 CSV（UTF-8 BOM，可直接用 Excel 打开），以及 Markdown 文本、Word（.docx）与自包含 HTML（.html）排版报告；
 - 可复现 CLI 命令与测试案例。
 
 ### 本项目不做
@@ -33,14 +33,15 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 40 passed
+# 跑离线回归测试，预期 43 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
 
-# 输出路径后缀为 .docx 时生成 Word 表格报告；.md（或无后缀）仍输出 Markdown 文本
+# 输出路径后缀为 .docx 生成 Word 表格、.html 生成自包含网页；.md（或无后缀）仍输出 Markdown 文本
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.html
 
 # 全规则演示板：v1 埋入全部 16 类问题，修订后 v2 清零，再做改版对比
 python -m easybom audit cases/demo_all_v1.csv -o output/demo_all_v1_audit.docx
@@ -122,7 +123,7 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 pytest -q
 ```
 
-预期结果：`40 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`43 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -134,7 +135,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 40 passed
+pytest -q                      # 预期 43 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

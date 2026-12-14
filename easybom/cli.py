@@ -9,7 +9,7 @@ from .checklist import build_checklist_csv
 from .diff import diff_items
 from .io import load_bom
 from .report import audit_report, diff_report, merge_report
-from . import report_docx
+from . import report_docx, report_html
 from .rules import audit_items
 from .summary import build_merge_csv, merge_items
 
@@ -23,17 +23,23 @@ def _write_output(content: str, output: str | None) -> None:
         print(content)
 
 
-def _write_report(md_text: str, doc_builder, output: str | None) -> None:
-    """按输出路径扩展名分派：.docx 生成 Word，其余写 Markdown 文本。
+def _write_report(md_text: str, doc_builder, output: str | None, html_builder=None) -> None:
+    """按输出路径扩展名分派：.docx 生成 Word，.html 生成 HTML，其余写 Markdown 文本。
 
-    ``doc_builder`` 是无参可调用对象，返回组装好的 Document；仅在输出为
-    .docx 时才调用，避免无 Word 输出时额外构造文档。
+    ``doc_builder`` 是无参可调用对象，返回组装好的 Document；``html_builder``
+    返回完整 HTML 字符串；二者仅在对应后缀时才调用，避免无该输出时额外构造。
     """
-    if output and Path(output).suffix.lower() == ".docx":
-        Path(output).parent.mkdir(parents=True, exist_ok=True)
-        doc_builder().save(output)
-    else:
-        _write_output(md_text, output)
+    if output:
+        suffix = Path(output).suffix.lower()
+        if suffix == ".docx":
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            doc_builder().save(output)
+            return
+        if suffix == ".html" and html_builder is not None:
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            Path(output).write_text(html_builder(), encoding="utf-8")
+            return
+    _write_output(md_text, output)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             audit_report(items, issues, source_name),
             lambda: report_docx.build_audit_docx(items, issues, source_name),
             args.output,
+            html_builder=lambda: report_html.build_audit_html(items, issues, source_name),
         )
         return 0
 
@@ -90,6 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 merge_report(merged, source_files),
                 lambda: report_docx.build_merge_docx(merged, source_files),
                 args.output,
+                html_builder=lambda: report_html.build_merge_html(merged, source_files),
             )
         return 0
 
@@ -102,6 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             diff_report(result, old_name, new_name),
             lambda: report_docx.build_diff_docx(result, old_name, new_name),
             args.output,
+            html_builder=lambda: report_html.build_diff_html(result, old_name, new_name),
         )
         return 0
 
