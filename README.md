@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 52 passed
+# 跑离线回归测试，预期 57 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -112,12 +112,20 @@ output/         生成的报告与清单（默认不纳入版本库）
 主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：可在项目根放本地 `.env`（样例见 `.env.example`，已被忽略），或直接设环境变量：
 
 ```powershell
+# 主用：DeepSeek
 $env:EASYBOM_AI_BASE_URL = "https://api.deepseek.com"
 $env:EASYBOM_AI_API_KEY = "你的接口密钥"
 $env:EASYBOM_AI_MODEL = "deepseek-flash"
+
+# 备用：智谱 GLM（可留空；留空则只走主用）
+$env:EASYBOM_AI_BACKUP_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+$env:EASYBOM_AI_BACKUP_API_KEY = "另一家的接口密钥"
+$env:EASYBOM_AI_BACKUP_MODEL = "glm-4.7-flash"
 ```
 
-- 模型名填平台提供的模型标识（如 `deepseek-flash`），不要填成项目名称。
+- 模型名填平台提供的模型标识（如 `deepseek-flash`、`glm-4.7-flash`），不要填成项目名称。
+- **主备自动切换**：按 主用 → 备选 顺序尝试，主用超时/报错/额度用尽时自动切备选，两家都失败才回退本地规则摘要。报告「AI 整改建议」段会写明这段文字出自哪家模型；发生切换时附一句切换原因。
+- 两家都走 OpenAI 兼容的 `/chat/completions`，换厂商只需改地址/密钥/模型名，不改代码。DeepSeek 专有的 `thinking` 参数只对 deepseek 端点下发，避免别家按未知字段报错。
 - 本工具只对规则结果做中文归纳，请求已关闭深度思考，避免推理令牌挤占正文额度。
 - 每条问题先保留规则兜底建议；接入模型后，报告末尾「AI 整改建议」由大模型按位号逐条归纳可执行动作。模型只归纳审计结果，不自动选料、不推荐替代料、不修改电路或 PCB。密钥只放环境变量或本地 `.env`，不写入仓库。
 
@@ -127,7 +135,7 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 pytest -q
 ```
 
-预期结果：`52 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、问题清单分组聚合、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`57 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -139,7 +147,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 52 passed
+pytest -q                      # 预期 57 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
@@ -174,4 +182,6 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ## 开发记录
 
 见 [DEV_LOG.md](DEV_LOG.md)。
+
+
 

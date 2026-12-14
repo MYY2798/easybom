@@ -3,16 +3,18 @@
 设计原则：
 - 规则审计始终离线运行；模型只负责把规则结果整理成中文解读；
 - 未配置环境变量时自动回退，不阻塞 CLI；
+- 支持主用 + 备选两家候选，按顺序尝试：主用失败自动切备选，都失败再回退本地规则摘要；
+- 两家都走 OpenAI 兼容的 `/chat/completions`，因此换厂商只需改环境变量，不改代码；
 - 密钥只从环境变量读取，不写入仓库、日记或报告。
 """
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from urllib.error import URLError
+from typing import Any, Dict, List
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .rules import AuditIssue, summarize_issues as count_issues
@@ -42,18 +44,71 @@ _load_dotenv()
 
 @dataclass
 class AIResult:
+    """一次解读的结果；note 用于说明主备切换，error 只表示硬失败。"""
+
     available: bool
     summary: str
     provider: str
     error: str = ""
+    note: str = ""
+    attempts: List[str] = field(default_factory=list)
 
 
-def _config() -> Dict[str, str]:
-    return {
-        "base_url": os.getenv("EASYBOM_AI_BASE_URL", "").rstrip("/"),
-        "api_key": os.getenv("EASYBOM_AI_API_KEY", ""),
-        "model": os.getenv("EASYBOM_AI_MODEL", ""),
-    }
+@dataclass
+class _Provider:
+    """一个 OpenAI 兼容的模型候选（主用或备选）。"""
+
+    label: str
+    base_url: str
+    api_key: str
+    model: str
+
+    @property
+    def display(self) -> str:
+        # 报告里显示“厂商/模型”，便于一眼看出这段建议是哪家模型写的。
+        return f"{self.label}/{self.model}" if self.label else self.model
+
+    @property
+    def ready(self) -> bool:
+        """三项配置齐全才算可用，缺一项直接跳过该候选。"""
+        return bool(self.base_url and self.api_key and self.model)
+
+
+def _timeout() -> int:
+    """单次请求超时秒数，允许用环境变量覆盖。"""
+    try:
+        return max(5, int(os.getenv("EASYBOM_AI_TIMEOUT", "20")))
+    except ValueError:
+        return 20
+
+
+def _providers() -> List[_Provider]:
+    """按 主用 → 备选 的顺序返回可用候选；同族重复配置只保留一次，避免重复计费。"""
+    candidates = [
+        _Provider(
+            label=os.getenv("EASYBOM_AI_PROVIDER", "deepseek").strip() or "deepseek",
+            base_url=os.getenv("EASYBOM_AI_BASE_URL", "").rstrip("/"),
+            api_key=os.getenv("EASYBOM_AI_API_KEY", ""),
+            model=os.getenv("EASYBOM_AI_MODEL", ""),
+        ),
+        _Provider(
+            label=os.getenv("EASYBOM_AI_BACKUP_PROVIDER", "backup").strip() or "backup",
+            base_url=os.getenv("EASYBOM_AI_BACKUP_BASE_URL", "").rstrip("/"),
+            api_key=os.getenv("EASYBOM_AI_BACKUP_API_KEY", ""),
+            model=os.getenv("EASYBOM_AI_BACKUP_MODEL", ""),
+        ),
+    ]
+    providers: List[_Provider] = []
+    seen = set()
+    for provider in candidates:
+        if not provider.ready:
+            continue
+        key = (provider.base_url, provider.model, provider.api_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        providers.append(provider)
+    return providers
 
 
 def fallback_summary(issues: List[AuditIssue]) -> str:
@@ -84,43 +139,88 @@ def _build_prompt(issues: List[AuditIssue], context: str = "") -> str:
     return "\n".join(lines)
 
 
-def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
-    """调用兼容 OpenAI Chat Completions 接口的模型；失败或未配置时回退本地摘要。"""
-    config = _config()
-    if not (config["api_key"] and config["base_url"] and config["model"]):
-        return AIResult(available=False, summary=fallback_summary(issues), provider="offline-rules")
-
+def _payload(provider: _Provider, issues: List[AuditIssue], context: str) -> Dict[str, Any]:
+    """构造 Chat Completions 请求体；厂商专有参数只在对应端点上加。"""
     payload: Dict[str, Any] = {
-        "model": config["model"],
+        "model": provider.model,
         "messages": [
             {"role": "system", "content": "你是严谨的硬件工程物料审计助手，表达简洁、保守。"},
             {"role": "user", "content": _build_prompt(issues, context)},
         ],
         "temperature": 0.2,
-        # 本任务只对既有规则结果做归纳，关闭深度思考，避免推理令牌挤占正文额度。
-        "thinking": {"type": "disabled"},
         # 大板问题较多时逐条建议需要更大额度，避免正文在中途被截断。
         "max_tokens": 1600,
     }
+    # `thinking` 是 DeepSeek 专有字段；对别家下发可能被当成未知参数报 400，故按端点判断。
+    if "deepseek" in provider.base_url:
+        payload["thinking"] = {"type": "disabled"}
+    return payload
+
+
+def _request_chat(provider: _Provider, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """向单个候选发一次请求，返回解析后的响应体；失败时抛异常由上层捕获。"""
     request = Request(
-        url=f"{config['base_url']}/chat/completions",
+        url=f"{provider.base_url}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {config['api_key']}",
+            "Authorization": f"Bearer {provider.api_key}",
         },
         method="POST",
     )
+    with urlopen(request, timeout=_timeout()) as response:
+        return json.loads(response.read().decode("utf-8"))
 
-    try:
-        with urlopen(request, timeout=20) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        summary = body["choices"][0]["message"]["content"].strip()
-        return AIResult(available=True, summary=summary, provider=config["model"])
-    except (URLError, TimeoutError, KeyError, ValueError, json.JSONDecodeError) as exc:
+
+def _exc_text(exc: BaseException) -> str:
+    """把异常压成一句可读原因，用于报告里的切换说明。"""
+    # HTTPError 是 URLError 的子类，必须先判，才能拿到状态码。
+    if isinstance(exc, HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, TimeoutError):
+        return "请求超时"
+    if isinstance(exc, URLError):
+        reason = str(exc.reason)
+        # 系统级报错可能很长（含 WinError 全句），截断避免报告里挤成一整行。
+        if len(reason) > 60:
+            reason = reason[:60] + "…"
+        return f"网络不可达（{reason}）"
+    if isinstance(exc, (KeyError, IndexError, ValueError)):
+        return "响应格式异常"
+    return type(exc).__name__
+
+
+def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
+    """依次尝试主用与备选候选，首个成功即返回；全部失败回退本地摘要。"""
+    providers = _providers()
+    if not providers:
+        return AIResult(available=False, summary=fallback_summary(issues), provider="offline-rules")
+
+    attempts: List[str] = []
+    for index, provider in enumerate(providers):
+        try:
+            body = _request_chat(provider, _payload(provider, issues, context))
+            summary = body["choices"][0]["message"]["content"].strip()
+        except (URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
+            # json.JSONDecodeError 是 ValueError 子类，已被一并覆盖。
+            attempts.append(f"{provider.display}：{_exc_text(exc)}")
+            continue
+
+        note = ""
+        if index > 0:
+            note = f"主用候选不可用（{'；'.join(attempts)}），已自动切换到备选 {provider.display}。"
         return AIResult(
-            available=False,
-            summary=fallback_summary(issues),
-            provider=config["model"],
-            error=f"模型调用失败，已回退本地规则摘要：{type(exc).__name__}",
+            available=True,
+            summary=summary,
+            provider=provider.display,
+            note=note,
+            attempts=attempts,
         )
+
+    return AIResult(
+        available=False,
+        summary=fallback_summary(issues),
+        provider=providers[0].display,
+        error="模型调用失败，已回退本地规则摘要。" + "；".join(attempts),
+        attempts=attempts,
+    )

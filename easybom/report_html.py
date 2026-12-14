@@ -98,6 +98,9 @@ def _ai_section(issues: List[AuditIssue], source_name: str) -> str:
         heading = "本地规则摘要（模型未接入或调用失败）"
         meta = f"状态：{_esc(ai_result.provider)}"
     parts = [f"<h2>{_esc(heading)}</h2>", f"<p>{meta}</p>"]
+    if ai_result.available and ai_result.note:
+        # 主备切换说明：只在成功且发生切换时出现。
+        parts.append(f"<p>说明：{_esc(ai_result.note)}</p>")
     if ai_result.error:
         parts.append(f"<p>说明：{_esc(ai_result.error)}</p>")
     # 模型返回的多行文本按换行拆成独立段落，避免挤成一大段。

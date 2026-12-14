@@ -105,6 +105,9 @@ def _add_ai_section(doc: Document, issues: List[AuditIssue], source_name: str) -
     if ai_result.available:
         _add_heading(doc, "AI 整改建议")
         _add_paragraph(doc, f"模型：{ai_result.provider}")
+        # 主用失败切到备选时，把切换原因留在报告里，便于判断这段文字出自哪家模型。
+        if ai_result.note:
+            _add_paragraph(doc, f"说明：{ai_result.note}")
     else:
         _add_heading(doc, "本地规则摘要（模型未接入或调用失败）")
         _add_paragraph(doc, f"状态：{ai_result.provider}")

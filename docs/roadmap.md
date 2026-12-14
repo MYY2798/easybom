@@ -22,10 +22,13 @@
 
 ### 计划接口
 
-- `EASYBOM_AI_BASE_URL`：模型服务地址；
-- `EASYBOM_AI_API_KEY`：接口密钥；
-- `EASYBOM_AI_MODEL`：模型名称；
-- `easybom.ai.summarize_issues(issues, context)`：返回中文解读；未配置时返回空解读并回退规则建议。
+- `EASYBOM_AI_BASE_URL`：主用模型服务地址；
+- `EASYBOM_AI_API_KEY`：主用接口密钥；
+- `EASYBOM_AI_MODEL`：主用模型名称；
+- `EASYBOM_AI_PROVIDER`：主用厂商显示名（仅用于报告标注）；
+- `EASYBOM_AI_BACKUP_BASE_URL` / `_API_KEY` / `_MODEL` / `_PROVIDER`：备选厂商同名字段，留空则不启用备选；
+- `EASYBOM_AI_TIMEOUT`：单次请求超时秒数，默认 20；
+- `easybom.ai.summarize_issues(issues, context)`：返回中文解读；按 主用 → 备选 顺序尝试，全部失败时回退本地规则摘要。
 
 ## 3. 五块测试板规划
 

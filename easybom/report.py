@@ -65,6 +65,9 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
     if ai_result.available:
         lines.append("## AI 整改建议")
         lines.append(f"- 模型：{ai_result.provider}")
+        # 主用失败切到备选时，把切换原因留在报告里，便于判断这段文字出自哪家模型。
+        if ai_result.note:
+            lines.append(f"- 说明：{ai_result.note}")
         lines.append(ai_result.summary)
     else:
         lines.append("## 本地规则摘要（模型未接入或调用失败）")
