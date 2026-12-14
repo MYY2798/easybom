@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import List
 
+from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
 from .rules import AuditIssue, summarize_issues
@@ -55,6 +56,18 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
         lines.append(f"- 问题：{issue.message}{location}")
         lines.append(f"- 建议：{issue.suggestion}")
         lines.append("")
+
+    # 可选模型解读：未配置或调用失败时回退本地规则摘要，不阻断报告。
+    ai_result = ai_adapter.summarize_issues(issues, source_name)
+    lines.append("## 模型解读")
+    if ai_result.available:
+        lines.append(f"- 模型：{ai_result.provider}")
+        lines.append(ai_result.summary)
+    else:
+        lines.append(f"- 状态：{ai_result.provider}（未接入或调用失败，使用本地规则摘要）")
+        if ai_result.error:
+            lines.append(f"- 说明：{ai_result.error}")
+        lines.append(ai_result.summary)
     return "\n".join(lines)
 
 

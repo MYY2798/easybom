@@ -10,11 +10,34 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from .rules import AuditIssue, summarize_issues as count_issues
+
+
+def _load_dotenv() -> None:
+    """启动时从项目根 `.env` 补入未设置的环境变量（不覆盖已有值）。
+
+    `.env` 仅存在于本地并被 .gitignore 忽略；解析只在模块导入时执行一次，
+    离线测试通过删除环境变量即可回到回退路径，不会被本地 `.env` 重新注入。
+    """
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    if not env_file.is_file():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv()
 
 
 @dataclass
@@ -68,7 +91,9 @@ def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
             {"role": "user", "content": _build_prompt(issues, context)},
         ],
         "temperature": 0.2,
-        "max_tokens": 600,
+        # 本任务只对既有规则结果做归纳，关闭深度思考，避免推理令牌挤占正文额度。
+        "thinking": {"type": "disabled"},
+        "max_tokens": 800,
     }
     request = Request(
         url=f"{config['base_url']}/chat/completions",

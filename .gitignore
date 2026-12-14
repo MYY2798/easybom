@@ -4,5 +4,6 @@ __pycache__/
 .pytest_cache/
 output/*
 !output/.gitkeep
+.env
 .DS_Store
 *.log

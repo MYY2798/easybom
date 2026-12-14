@@ -73,15 +73,17 @@ output/         生成的报告与清单（默认不纳入版本库）
 
 ## 可选大模型解读
 
-主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：
+主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：可在项目根放本地 `.env`（样例见 `.env.example`，已被忽略），或直接设环境变量：
 
 ```powershell
-$env:EASYBOM_AI_BASE_URL = "https://你的模型服务地址/v1"
+$env:EASYBOM_AI_BASE_URL = "https://api.deepseek.com"
 $env:EASYBOM_AI_API_KEY = "你的接口密钥"
-$env:EASYBOM_AI_MODEL = "模型名称"
+$env:EASYBOM_AI_MODEL = "deepseek-flash"
 ```
 
-模型只归纳审计结果，不自动选料、不推荐替代料、不修改电路或 PCB。密钥不写入仓库。
+- 模型名填平台提供的模型标识（如 `deepseek-flash`），不要填成项目名称。
+- 本工具只对规则结果做中文归纳，请求已关闭深度思考，避免推理令牌挤占正文额度。
+- 模型只归纳审计结果，不自动选料、不推荐替代料、不修改电路或 PCB。密钥只放环境变量或本地 `.env`，不写入仓库。
 
 ## 测试
 
