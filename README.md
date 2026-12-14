@@ -6,7 +6,7 @@
 >
 > 参赛话题：`#嘉立创EDA AI生态热身赛`
 > 仓库：`https://github.com/MYY2798/easybom`
-> 演示视频：待录制（脚本见 `docs/demo_script.md`）
+> 演示视频：待录制
 
 ## 功能边界
 
@@ -92,7 +92,7 @@ easybom/        主程序：模型、读取、规则、汇总、对比、报告�
 tools/          EDA CLI 只读探活/导出 JS 脚本；`inject_defects.py` 在副本上注入可控缺陷用于演示
 tests/          pytest 测试案例
 cases/          样例 BOM；`cases/openhardware/` 为五块开源平台分级案例（16/76/132/193/317 种）
-docs/           设计方案、验收表、路线、合规对照与演示脚本
+docs/           设计方案、验收表、路线、合规对照
 output/         生成的报告与清单（默认不纳入版本库）
 ```
 
