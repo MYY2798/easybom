@@ -25,6 +25,19 @@
 - EDA-Pager 寻呼机：32 行
 - Moji 2.0 小智 AI 桌面机器人：38 行
 
+## 缺陷副本注入
+
+原始工程 BOM 保持不变；演示用缺陷在副本上由 `tools/inject_defects.py` 注入，清单逐条记录规则、目标位号、改动前后与原因。
+
+```powershell
+# 为第 1 轮小板生成缺陷副本与 manifest（产物在 output/defects/，不入库）
+python tools/inject_defects.py cases/openhardware/board1_16_bluetooth_ai_robot.xlsx output/defects
+
+# 审计缺陷副本并导出采购核对表
+python -m easybom audit output/defects/board1_16_bluetooth_ai_robot__defects.xlsx -o output/defects/board1_audit.md
+python -m easybom checklist output/defects/board1_16_bluetooth_ai_robot__defects.xlsx -o output/defects/board1_checklist.csv
+```
+
 ## 复现命令
 
 ```powershell

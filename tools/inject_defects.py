@@ -1,0 +1,259 @@
+"""可控缺陷注入器（演示用，可复现）。
+
+用途
+----
+真实开源工程本身不一定带缺陷。为保证审计案例可复现，**原始 BOM 保持不变**，
+本脚本读取原始 XLSX，在副本上按既定方案注入少量可控缺陷，并生成一份注入清单
+（manifest），逐条记录命中规则、目标位号、改动前后内容和注入原因。
+
+边界
+----
+- 注入只发生在脚本生成的副本上，不回写原始 `cases/openhardware/*.xlsx`；
+- 缺陷类型一一对应 `easybom/rules.py` 中已有的离线规则，不引入规则外的“预设结果”；
+- 生成的副本与清单默认落在 `output/defects/`（已被 .gitignore 忽略），仓库只保留
+  可复现脚本与原始案例。
+
+用法
+----
+    python tools/inject_defects.py cases/openhardware/board1_16_xxx.xlsx output/defects
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from openpyxl import load_workbook
+
+# 平台 BOM 表头（与 cases/openhardware/README.md 记录一致）
+COL_ID = "ID"
+COL_NAME = "Name"
+COL_DESIGNATOR = "Designator"
+COL_FOOTPRINT = "Footprint"
+COL_QUANTITY = "Quantity"
+COL_MPN = "Manufacturer Part"
+COL_MANUFACTURER = "Manufacturer"
+COL_SUPPLIER = "Supplier"
+COL_SUPPLIER_PN = "Supplier Part"
+COL_VALUE = "Value"  # 平台原表没有，需要演示参数不一致时由脚本补列
+
+# 规则级别映射，与 easybom/rules.py 的分级保持一致，仅用于清单标注
+RULE_LEVEL: Dict[str, str] = {
+    "duplicate_designator": "Error",
+    "quantity_invalid": "Error",
+    "missing_purchase_info": "Error",
+    "unresolved_placeholder": "Warning",
+    "missing_manufacturer_pn": "Warning",
+    "missing_footprint": "Warning",
+    "missing_value": "Warning",
+    "comment_value_mismatch": "Warning",
+    "designator_gap": "Warning",
+    "missing_supplier_pn": "Info",
+    "missing_category": "Info",
+}
+
+
+def _split_refs(text: Any) -> List[str]:
+    """拆分位号单元格，兼容逗号/空格分隔。"""
+    if text is None:
+        return []
+    return [part.strip() for part in str(text).replace(" ", ",").split(",") if part.strip()]
+
+
+def _join_refs(refs: List[str]) -> str:
+    return ", ".join(refs)
+
+
+# ---------------------------------------------------------------------------
+# 缺陷注入方案
+# ---------------------------------------------------------------------------
+# 每条方案：
+#   target  该行任意一个位号，用于定位行；
+#   rule    对应 rules.py 中的规则名（清单标注级别）；
+#   action  append_ref / remove_ref / clear_field / set_field / set_value；
+#   field   操作的列名；
+#   value   写入值（append/set/set_value 时使用）；
+#   reason  注入原因，写进 manifest，便于在日记中逐条对照。
+PLANS: Dict[str, List[Dict[str, Any]]] = {
+    "board1": [
+        {
+            "target": "U5",
+            "rule": "duplicate_designator",
+            "action": "append_ref",
+            "field": COL_DESIGNATOR,
+            "value": "U1",
+            "reason": "U5 行并入已存在的 U1，演示重复位号，模拟贴片重复投料。",
+        },
+        {
+            "target": "C4",
+            "rule": "quantity_invalid",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": 0,
+            "reason": "把用量改为 0，演示非正数数量被 Error 命中。",
+        },
+        {
+            "target": "U6",
+            "rule": "unresolved_placeholder",
+            "action": "set_field",
+            "field": COL_MPN,
+            "value": "{Manufacturer Part!}",
+            "reason": "制造商料号保留 EDA 未回填的占位标记，演示占位料号识别。",
+        },
+        {
+            "target": "BAT1",
+            "rule": "missing_manufacturer_pn",
+            "action": "clear_field",
+            "field": COL_MPN,
+            "reason": "清空制造商料号（保留型号与供应商料号），演示缺制造商料号告警。",
+        },
+        {
+            "target": "H1",
+            "rule": "missing_footprint",
+            "action": "clear_field",
+            "field": COL_FOOTPRINT,
+            "reason": "清空封装，演示缺封装告警，避免装配核对出错。",
+        },
+        {
+            "target": "R1",
+            "rule": "comment_value_mismatch",
+            "action": "set_value",
+            "field": COL_VALUE,
+            "value": "4.7kΩ",
+            "reason": "新增 Value 列并填 4.7kΩ，与 Name(10kΩ) 不一致，演示参数填写错位。",
+        },
+        {
+            "target": "SW1",
+            "rule": "missing_supplier_pn",
+            "action": "clear_field",
+            "field": COL_SUPPLIER_PN,
+            "reason": "该行保留制造商料号，仅清空供应商料号，演示下单前仍需人工核对商城编号的 Info 提示。",
+        },
+        {
+            "target": "R1",
+            "rule": "designator_gap",
+            "action": "remove_ref",
+            "field": COL_DESIGNATOR,
+            "value": "R3",
+            "reason": "从电阻行移除中间编号 R3（而非最大编号），制造 R 系列跳号，演示删除器件后未改位号/漏料告警。",
+        },
+        {
+            "target": "U4",
+            "rule": "missing_value",
+            "action": "clear_field",
+            "field": COL_NAME,
+            "reason": "该行保留制造商料号，仅清空名称/型号，演示参数值为空告警且不触发无法采购的 Error。",
+        },
+    ]
+}
+
+
+def _select_plan(source_name: str) -> List[Dict[str, Any]]:
+    """按文件名选择注入方案；未匹配到专用方案时返回空方案（仅复制不注入）。"""
+    for key, plan in PLANS.items():
+        if key in source_name:
+            return plan
+    return []
+
+
+def inject(source: Path, out_dir: Path, plan_name: Optional[str] = None) -> Dict[str, Any]:
+    """读取原始 BOM，生成缺陷副本与注入清单，返回 manifest 字典。"""
+    wb = load_workbook(source, data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    headers = [str(h) if h is not None else "" for h in rows[0]]
+
+    def col_index(name: str) -> int:
+        return headers.index(name) if name in headers else -1
+
+    # Value 列按需补到表尾，供参数不一致演示使用
+    if COL_VALUE not in headers:
+        headers.append(COL_VALUE)
+        ws.cell(row=1, column=len(headers), value=COL_VALUE)
+
+    # 位号 -> 数据行号（Excel 行号，含表头），用于按位号定位
+    ref_to_row: Dict[str, int] = {}
+    for r_idx, raw in enumerate(rows[1:], start=2):
+        refs = _split_refs(raw[col_index(COL_DESIGNATOR)])
+        for ref in refs:
+            ref_to_row.setdefault(ref, r_idx)
+
+    plan = PLANS[plan_name] if plan_name else _select_plan(source.name)
+
+    manifest: Dict[str, Any] = {
+        "source": source.name,
+        "plan": plan_name or source.stem,
+        "items": [],
+    }
+
+    for entry in plan:
+        row_no = ref_to_row.get(entry["target"])
+        if row_no is None:
+            raise ValueError(f"方案目标位号 {entry['target']} 在 {source.name} 中未找到")
+
+        field = entry["field"]
+        f_idx = col_index(field)
+        if f_idx < 0:
+            raise ValueError(f"列 {field} 在表头中不存在")
+
+        before = ws.cell(row=row_no, column=f_idx + 1).value
+        action = entry["action"]
+
+        if action == "append_ref":
+            refs = _split_refs(before)
+            refs.append(entry["value"])
+            after = _join_refs(refs)
+        elif action == "remove_ref":
+            refs = [r for r in _split_refs(before) if r != entry["value"]]
+            after = _join_refs(refs)
+        elif action == "clear_field":
+            # openpyxl 的 cell(value=None) 不会清空已有值，必须直接写 .value 为空串
+            after = ""
+        elif action in {"set_field", "set_value"}:
+            after = entry["value"]
+        else:
+            raise ValueError(f"未知注入动作：{action}")
+
+        ws.cell(row=row_no, column=f_idx + 1).value = after
+        manifest["items"].append({
+            "level": RULE_LEVEL.get(entry["rule"], "Warning"),
+            "rule": entry["rule"],
+            "target": entry["target"],
+            "row": row_no,
+            "field": field,
+            "before": before,
+            "after": after,
+            "reason": entry["reason"],
+        })
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = source.stem + "__defects"
+    xlsx_out = out_dir / f"{stem}.xlsx"
+    manifest_out = out_dir / f"{stem}.manifest.json"
+
+    wb.save(xlsx_out)
+    manifest["output_xlsx"] = xlsx_out.name
+    manifest_out.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return manifest
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="在 BOM 副本上注入可控缺陷")
+    parser.add_argument("source", help="原始 BOM XLSX")
+    parser.add_argument("out_dir", help="副本与清单输出目录")
+    parser.add_argument("--plan", help="指定方案名（默认按文件名匹配）")
+    args = parser.parse_args(argv)
+
+    manifest = inject(Path(args.source), Path(args.out_dir), args.plan)
+    print(f"已生成缺陷副本：{manifest['output_xlsx']}")
+    print(f"注入缺陷 {len(manifest['items'])} 条：")
+    for item in manifest["items"]:
+        print(f"  [{item['level']}] {item['rule']} <- {item['target']}（行 {item['row']}）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
