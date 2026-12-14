@@ -153,7 +153,7 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ### 3. 模型解读（可选）
 
 - 适配器走 OpenAI 兼容 `/chat/completions`；已验证一家厂商：DeepSeek `deepseek-flash`。
-- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=800`，超时 20 秒；未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
+- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=1600`，超时 20 秒；Error/Warning 逐条给整改动作、Info 合并归纳，避免大板输出超长截断。未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
 - 密钥只放本地 `.env` 或环境变量，不写入仓库、日记与报告。
 
 ## 推进路线

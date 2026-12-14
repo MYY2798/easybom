@@ -77,7 +77,8 @@ def _build_prompt(issues: List[AuditIssue], context: str = "") -> str:
     lines.append(
         "请输出：1) 风险优先级（按 Error → Warning → Info 排序，说明先处理哪些）；"
         "2) 需要人工确认的器件及原因；"
-        "3) 逐条整改建议：按位号对应到上面的问题，动作要可执行（如补料号、核对数量、合并相同料号行、更正位号前缀或格式等），"
+        "3) 整改建议：Error 与 Warning 按位号逐条给出可执行动作（如补料号、核对数量、合并相同料号行、更正位号前缀或格式等）；"
+        "Info 类为规范提示，合并成一段归纳即可，不必逐条展开，控制整体篇幅。"
         "不要推荐替代料，不要修改电路或 PCB。"
     )
     return "\n".join(lines)
@@ -98,7 +99,8 @@ def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
         "temperature": 0.2,
         # 本任务只对既有规则结果做归纳，关闭深度思考，避免推理令牌挤占正文额度。
         "thinking": {"type": "disabled"},
-        "max_tokens": 800,
+        # 大板问题较多时逐条建议需要更大额度，避免正文在中途被截断。
+        "max_tokens": 1600,
     }
     request = Request(
         url=f"{config['base_url']}/chat/completions",
