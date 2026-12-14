@@ -49,8 +49,13 @@ RULE_LEVEL: Dict[str, str] = {
     "missing_value": "Warning",
     "comment_value_mismatch": "Warning",
     "designator_gap": "Warning",
+    "quantity_ref_mismatch": "Warning",
+    "mpn_conflict": "Warning",
+    "invalid_designator": "Warning",
     "missing_supplier_pn": "Info",
     "missing_category": "Info",
+    "designator_prefix_mismatch": "Info",
+    "duplicate_part_row": "Info",
 }
 
 
@@ -145,7 +150,150 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "field": COL_NAME,
             "reason": "该行保留制造商料号，仅清空名称/型号，演示参数值为空告警且不触发无法采购的 Error。",
         },
-    ]
+        {
+            "target": "U3",
+            "rule": "missing_purchase_info",
+            "action": "clear_field",
+            "field": COL_SUPPLIER_PN,
+            "reason": "配合下一条清空名称，使该行料号/供应商料号/参数/名称四者全空，演示无法采购核对的 Error。",
+        },
+        {
+            "target": "U3",
+            "rule": "missing_purchase_info",
+            "action": "clear_field",
+            "field": COL_NAME,
+            "reason": "清空名称/型号后，该行采购信息四字段全空，命中 missing_purchase_info。",
+        },
+        {
+            "target": "SCREW1",
+            "rule": "missing_category",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "Z9",
+            "reason": "改用未登记前缀 Z 且名称不含可识别关键词，演示分类推断失败的 Info 提示。",
+        },
+    ],
+    "board2": [
+        {
+            "target": "R7",
+            "rule": "quantity_ref_mismatch",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": 3,
+            "reason": "该行有 4 个位号，把数量改为 3，演示采购数量与位号个数不一致。",
+        },
+        {
+            "target": "C3",
+            "rule": "duplicate_part_row",
+            "action": "copy_row",
+            "field": COL_DESIGNATOR,
+            "value": "C70",
+            "reason": "复制一行同料号、同封装，位号改为 C70，演示相同物料可合并为一行。",
+        },
+        {
+            "target": "R1",
+            "rule": "mpn_conflict",
+            "action": "copy_row",
+            "field": COL_DESIGNATOR,
+            "value": "R80",
+            "footprint": "C0603",
+            "reason": "复制电阻行却把封装改成电容封装族，演示同一料号挂到不同封装的冲突。",
+        },
+        {
+            "target": "C4",
+            "rule": "designator_prefix_mismatch",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "U9",
+            "reason": "电容参数却改用 U（集成电路）前缀，演示位号前缀与器件类别不符。",
+        },
+        {
+            "target": "U5",
+            "rule": "invalid_designator",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "U-5",
+            "reason": "位号含连字符，不符合字母前缀加数字的规范，演示非法位号告警。",
+        },
+    ],
+    "board3": [
+        {
+            "target": "R1",
+            "rule": "duplicate_part_row",
+            "action": "copy_row",
+            "field": COL_DESIGNATOR,
+            "value": "R200",
+            "reason": "复制一行同料号、同封装，位号改为 R200，演示相同物料可合并。",
+        },
+        {
+            "target": "R3",
+            "rule": "quantity_ref_mismatch",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": 2,
+            "reason": "该行有 3 个位号，数量改为 2，演示数量与位号个数不一致。",
+        },
+        {
+            "target": "TP2",
+            "rule": "missing_purchase_info",
+            "action": "clear_field",
+            "field": COL_NAME,
+            "reason": "该行料号与供应商料号本就为空，清空名称后四字段全空，演示无法采购核对。",
+        },
+    ],
+    "board4": [
+        {
+            "target": "X1",
+            "rule": "invalid_designator",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "X-1",
+            "reason": "位号含连字符，演示非法位号告警。",
+        },
+        {
+            "target": "C3",
+            "rule": "mpn_conflict",
+            "action": "copy_row",
+            "field": COL_DESIGNATOR,
+            "value": "C70",
+            "footprint": "R0603",
+            "reason": "复制电容行却把封装改成电阻封装族，演示同料号不同封装的冲突。",
+        },
+        {
+            "target": "R2",
+            "rule": "designator_prefix_mismatch",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "U9",
+            "reason": "电阻参数却改用 U 前缀，演示位号前缀与器件类别不符。",
+        },
+    ],
+    "board5": [
+        {
+            "target": "R12",
+            "rule": "duplicate_part_row",
+            "action": "copy_row",
+            "field": COL_DESIGNATOR,
+            "value": "R80",
+            "reason": "复制一行同料号、同封装，位号改为 R80，演示相同物料可合并。",
+        },
+        {
+            "target": "R14",
+            "rule": "quantity_ref_mismatch",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": 7,
+            "reason": "该行有 8 个位号，数量改为 7，演示数量与位号个数不一致。",
+        },
+        {
+            "target": "CPU1",
+            "rule": "missing_category",
+            "action": "set_ref",
+            "field": COL_DESIGNATOR,
+            "value": "Z1",
+            "reason": "改用未登记前缀 Z，演示分类推断失败的 Info 提示。",
+        },
+    ],
 }
 
 
@@ -188,34 +336,55 @@ def inject(source: Path, out_dir: Path, plan_name: Optional[str] = None) -> Dict
     }
 
     for entry in plan:
-        row_no = ref_to_row.get(entry["target"])
-        if row_no is None:
+        src_row = ref_to_row.get(entry["target"])
+        if src_row is None:
             raise ValueError(f"方案目标位号 {entry['target']} 在 {source.name} 中未找到")
 
         field = entry["field"]
-        f_idx = col_index(field)
-        if f_idx < 0:
-            raise ValueError(f"列 {field} 在表头中不存在")
-
-        before = ws.cell(row=row_no, column=f_idx + 1).value
         action = entry["action"]
 
-        if action == "append_ref":
-            refs = _split_refs(before)
-            refs.append(entry["value"])
-            after = _join_refs(refs)
-        elif action == "remove_ref":
-            refs = [r for r in _split_refs(before) if r != entry["value"]]
-            after = _join_refs(refs)
-        elif action == "clear_field":
-            # openpyxl 的 cell(value=None) 不会清空已有值，必须直接写 .value 为空串
-            after = ""
-        elif action in {"set_field", "set_value"}:
+        if action == "copy_row":
+            # 复制源行到表尾，覆盖位号；可选覆盖封装，用于演示重复行/料号冲突。
+            d_idx = col_index(COL_DESIGNATOR)
+            new_row = ws.max_row + 1
+            for c in range(1, len(headers) + 1):
+                ws.cell(row=new_row, column=c).value = ws.cell(row=src_row, column=c).value
+            ws.cell(row=new_row, column=d_idx + 1).value = entry["value"]
+            # 新行只挂一个位号，数量置 1，避免沿用源行数量连带触发数量与位号数不符。
+            q_idx = col_index(COL_QUANTITY)
+            if q_idx >= 0:
+                ws.cell(row=new_row, column=q_idx + 1).value = 1
+            if entry.get("footprint"):
+                fp_idx = col_index(COL_FOOTPRINT)
+                ws.cell(row=new_row, column=fp_idx + 1).value = entry["footprint"]
+            ref_to_row[entry["value"]] = new_row
+            row_no = new_row
+            before = ", ".join(_split_refs(ws.cell(row=src_row, column=d_idx + 1).value))
             after = entry["value"]
         else:
-            raise ValueError(f"未知注入动作：{action}")
+            row_no = src_row
+            f_idx = col_index(field)
+            if f_idx < 0:
+                raise ValueError(f"列 {field} 在表头中不存在")
+            before = ws.cell(row=row_no, column=f_idx + 1).value
 
-        ws.cell(row=row_no, column=f_idx + 1).value = after
+            if action == "append_ref":
+                refs = _split_refs(before)
+                refs.append(entry["value"])
+                after = _join_refs(refs)
+            elif action == "remove_ref":
+                refs = [r for r in _split_refs(before) if r != entry["value"]]
+                after = _join_refs(refs)
+            elif action == "clear_field":
+                # openpyxl 的 cell(value=None) 不会清空已有值，必须直接写 .value 为空串
+                after = ""
+            elif action in {"set_field", "set_value", "set_ref"}:
+                after = entry["value"]
+            else:
+                raise ValueError(f"未知注入动作：{action}")
+
+            ws.cell(row=row_no, column=f_idx + 1).value = after
+
         manifest["items"].append({
             "level": RULE_LEVEL.get(entry["rule"], "Warning"),
             "rule": entry["rule"],

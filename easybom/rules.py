@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from .model import BomItem
+from .model import PREFIX_CATEGORY, BomItem
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECASE)
@@ -39,14 +40,60 @@ def _normalize_value(text: str) -> str:
     return re.sub(r"\s+", "", text.lower().replace("Ω", "ohm"))
 
 
+def _prefix_category(designator: str) -> str:
+    """按位号字母前缀推断分类；前缀未登记时返回空串。"""
+    match = re.match(r"^([A-Za-z]+)", designator)
+    if not match:
+        return ""
+    return PREFIX_CATEGORY.get(match.group(1).upper(), "")
+
+
+def _normalize_footprint(footprint: str) -> str:
+    """封装归一化：去空白小写，并去掉平台给同封装追加的 `_序号` 后缀。"""
+    base = _normalize_value(footprint)
+    return re.sub(r"_\d+$", "", base)
+
+
+def _footprint_family(footprint: str) -> str:
+    """取封装主类型（按 -/_ 切分的首段），忽略长宽尺寸与平台序号后缀。"""
+    base = _normalize_footprint(footprint)
+    return re.split(r"[-_]", base)[0]
+
+
+def _keyword_category(comment: str, value: str) -> str:
+    """按名称/参数里的关键词和单位推断分类；推断不出返回空串。"""
+    text = f"{comment} {value}".lower()
+    # 先剔除频率单位（MHz/kHz/GHz），避免 MHz 里的 mH 被误判为电感。
+    text = re.sub(r"\d\s*(m|k|g)\s*hz", " ", text)
+    if "buzzer" in text or "蜂鸣" in text:
+        return "蜂鸣器"
+    if "led" in text or "发光" in text:
+        return "发光二极管"
+    if "switch" in text or "按键" in text or "开关" in text:
+        return "按键/开关"
+    if "connector" in text or "排针" in text or "header" in text:
+        return "连接器/排针"
+    if re.search(r"\d\s*(k|m|u|µ)?\s*Ω", text) or "电阻" in text:
+        return "电阻"
+    if re.search(r"\d\s*(u|µ|n|p)\s*f", text) or "电容" in text:
+        return "电容"
+    if re.search(r"\d\s*(u|n|m)\s*h", text) or "电感" in text:
+        return "电感"
+    return ""
+
+
 def audit_items(items: List[BomItem]) -> List[AuditIssue]:
     """对 BOM 行执行规则审计，返回问题列表。"""
     issues: List[AuditIssue] = []
     seen_designators: Dict[str, BomItem] = {}
     prefix_numbers: Dict[str, List[int]] = {}
+    mpn_groups: Dict[str, List[BomItem]] = defaultdict(list)
 
     for item in items:
         refs = item.designators
+
+        if item.mpn:
+            mpn_groups[item.mpn.strip().upper()].append(item)
 
         if item.quantity is not None and item.quantity <= 0:
             issues.append(AuditIssue(
@@ -147,6 +194,45 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
                 row_number=item.row_number,
             ))
 
+        if (item.quantity is not None and refs
+                and float(item.quantity).is_integer()
+                and int(item.quantity) != len(refs)):
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="quantity_ref_mismatch",
+                designators=list(refs),
+                message=f"数量 {int(item.quantity)} 与位号个数 {len(refs)} 不一致。",
+                suggestion="核对采购数量与位号清单：补齐遗漏位号或修正数量；多位号物料的数量应等于位号数。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if refs:
+            prefix_cat = _prefix_category(refs[0])
+            keyword_cat = _keyword_category(item.comment, item.value)
+            if prefix_cat and keyword_cat and prefix_cat != keyword_cat:
+                issues.append(AuditIssue(
+                    level="Info",
+                    rule="designator_prefix_mismatch",
+                    designators=list(refs),
+                    message=f"位号前缀归入「{prefix_cat}」，但参数/名称指向「{keyword_cat}」。",
+                    suggestion="核对器件类别与位号前缀是否用错（例如电感误用 U 前缀），必要时在 EDA 中改位号。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+
+        for designator in refs:
+            if designator and (designator.isdigit() or re.search(r"[^A-Za-z0-9_]", designator)):
+                issues.append(AuditIssue(
+                    level="Warning",
+                    rule="invalid_designator",
+                    designators=[designator],
+                    message=f"位号 `{designator}` 格式不规范（应为字母前缀加数字，如 R1；允许下划线接口标识）。",
+                    suggestion="按位号规范重命名器件，避免导出后无法与位号清单匹配。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+
         for designator in refs:
             if designator in seen_designators:
                 previous = seen_designators[designator]
@@ -178,6 +264,32 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
                 designators=[f"{prefix}{n}" for n in missing[:10]],
                 message=f"{prefix} 系列位号存在跳号：{', '.join(f'{prefix}{n}' for n in missing[:10])}。",
                 suggestion="确认是删除器件后未改位号，还是 BOM 漏料。",
+            ))
+
+    for mpn, group in mpn_groups.items():
+        if len(group) < 2:
+            continue
+        designators = sorted({d for g in group for d in g.designators})
+        families = {_footprint_family(g.footprint) for g in group}
+        if len(families) == 1:
+            issues.append(AuditIssue(
+                level="Info",
+                rule="duplicate_part_row",
+                designators=designators,
+                message=f"料号 {mpn} 拆成 {len(group)} 行，参数与封装相同，可合并。",
+                suggestion="将相同料号、参数、封装的多行位号合并到一行，便于多板汇总与采购。",
+                source_file=group[0].source_file,
+                row_number=group[0].row_number,
+            ))
+        else:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="mpn_conflict",
+                designators=designators,
+                message=f"料号 {mpn} 出现在参数或封装不同的多行中，存在料号/参数冲突。",
+                suggestion="逐行核对该料号对应的参数与封装，排除料号填错或重复挂料。",
+                source_file=group[0].source_file,
+                row_number=group[0].row_number,
             ))
 
     issues.sort(key=lambda issue: ({"Error": 0, "Warning": 1, "Info": 2}.get(issue.level, 3), issue.rule))

@@ -92,6 +92,36 @@ def test_real_bom_rules_catch_placeholder_and_mismatch():
     assert "missing_manufacturer_pn" in rules
 
 
+def test_new_rules_catch_part_and_designator_issues():
+    items = [
+        # 数量 2 与 3 个位号不一致
+        BomItem(designators=["R1", "R2", "R3"], comment="10kΩ", footprint="R0402",
+                mpn="RES-A", category="电阻", quantity=2),
+        # 同料号、同封装族拆成两行，可合并
+        BomItem(designators=["C1"], comment="100nF", footprint="C0402",
+                mpn="CAP-A", category="电容", quantity=1),
+        BomItem(designators=["C2"], comment="100nF", footprint="C0402_2",
+                mpn="CAP-A", category="电容", quantity=1),
+        # 前缀 U（集成电路）却挂电容参数
+        BomItem(designators=["U1"], comment="10nF", footprint="CAP-TH",
+                mpn="CAP-B", quantity=1),
+        # 同料号出现在不同封装族
+        BomItem(designators=["D1"], comment="SS34", footprint="SOD-123",
+                mpn="DIO-X", category="二极管", quantity=1),
+        BomItem(designators=["D2"], comment="SS34", footprint="DO-214",
+                mpn="DIO-X", category="二极管", quantity=1),
+        # 非法位号：含连字符
+        BomItem(designators=["R-1"], comment="10kΩ", footprint="R0402",
+                mpn="RES-B", category="电阻", quantity=1),
+    ]
+    rules = {issue.rule for issue in audit_items(items)}
+    assert "quantity_ref_mismatch" in rules
+    assert "duplicate_part_row" in rules
+    assert "designator_prefix_mismatch" in rules
+    assert "mpn_conflict" in rules
+    assert "invalid_designator" in rules
+
+
 def test_checklist_csv_contains_basic_fields():
     items = [
         BomItem(

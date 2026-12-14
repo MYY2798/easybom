@@ -27,10 +27,10 @@
 
 ## 缺陷副本注入
 
-原始工程 BOM 保持不变；演示用缺陷在副本上由 `tools/inject_defects.py` 注入，清单逐条记录规则、目标位号、改动前后与原因。
+原始工程 BOM 保持不变；演示用缺陷在副本上由 `tools/inject_defects.py` 注入，清单逐条记录规则、目标位号、改动前后与原因。五块板方案分散覆盖全部 16 类离线规则，同一份脚本可逐板复现。
 
 ```powershell
-# 为第 1 轮小板生成缺陷副本与 manifest（产物在 output/defects/，不入库）
+# 为指定板生成缺陷副本与 manifest（产物在 output/defects/，不入库）
 python tools/inject_defects.py cases/openhardware/board1_16_bluetooth_ai_robot.xlsx output/defects
 
 # 审计缺陷副本并导出采购核对表

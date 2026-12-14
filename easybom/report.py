@@ -54,17 +54,18 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
         lines.append(f"### [{issue.level}] {issue.rule}")
         lines.append(f"- 位号：{refs}")
         lines.append(f"- 问题：{issue.message}{location}")
-        lines.append(f"- 建议：{issue.suggestion}")
+        lines.append(f"- 规则兜底建议：{issue.suggestion}")
         lines.append("")
 
-    # 可选模型解读：未配置或调用失败时回退本地规则摘要，不阻断报告。
+    # 可选模型解读：整改建议由接入的大模型（DeepSeek）归纳；未配置或调用失败时回退本地规则摘要，不阻断报告。
     ai_result = ai_adapter.summarize_issues(issues, source_name)
-    lines.append("## 模型解读")
     if ai_result.available:
+        lines.append("## AI 整改建议")
         lines.append(f"- 模型：{ai_result.provider}")
         lines.append(ai_result.summary)
     else:
-        lines.append(f"- 状态：{ai_result.provider}（未接入或调用失败，使用本地规则摘要）")
+        lines.append("## 本地规则摘要（模型未接入或调用失败）")
+        lines.append(f"- 状态：{ai_result.provider}")
         if ai_result.error:
             lines.append(f"- 说明：{ai_result.error}")
         lines.append(ai_result.summary)

@@ -20,7 +20,7 @@ EDA 工程 / BOM 文件
 |---|---|
 | `easybom.io` | 读取 CSV / XLSX，识别常见表头，归一为内部字段 |
 | `easybom.model` | `BomItem` 数据模型：位号、备注/型号、值、封装、制造商、制造商料号、供应商料号、数量、分类、单价 |
-| `easybom.rules` | 审计规则：缺字段、重复位号、位号跳号、数量异常、占位料号、Comment/Value 不一致、料号缺失 |
+| `easybom.rules` | 审计规则：缺字段、重复位号、位号跳号/前缀不符/格式非法、数量异常、数量与位号数不一致、占位料号、Comment/Value 不一致、料号缺失、同料号重复行与封装族冲突 |
 | `easybom.summary` | 多板归并、分类统计、成本汇总、缺料预警 |
 | `easybom.diff` | 两版 BOM 差异：新增、删除、改值、改封装、改料号、数量变化 |
 | `easybom.report` | 输出 Markdown / HTML / CSV 采购核对表 |
@@ -45,11 +45,11 @@ EDA 工程 / BOM 文件
 
 ## 4. 审计规则分级
 
-- **Error（必须处理）**：位号重复、数量为空或非正数、料号/供应商料号/参数全部缺失导致无法采购；
-- **Warning（建议确认）**：封装缺失、参数为空、占位料号未回填、Comment 与 Value 不一致、缺制造商料号；
-- **Info（提示）**：未识别分类、缺供应商料号、可补充制造商信息。
+- **Error（必须处理）**：位号重复（`duplicate_designator`）、数量为空或非正数（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
+- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、同料号挂到不同封装族（`mpn_conflict`）、位号格式非法（`invalid_designator`）；
+- **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）。
 
-每条问题记录：级别、规则名、涉及位号/行号、问题描述、建议。
+每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾逐条归纳整改建议，未接入时回退本地规则摘要。
 
 ## 5. 案例规划
 

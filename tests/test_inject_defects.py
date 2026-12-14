@@ -23,6 +23,7 @@ _spec.loader.exec_module(inject_defects)
 STRONG_RULES = {
     "duplicate_designator",
     "quantity_invalid",
+    "missing_purchase_info",
     "unresolved_placeholder",
     "missing_footprint",
     "comment_value_mismatch",
@@ -34,7 +35,7 @@ STRONG_RULES = {
 
 def test_inject_writes_copy_and_manifest(tmp_path):
     manifest = inject_defects.inject(BOARD1, tmp_path)
-    assert len(manifest["items"]) == 9
+    assert len(manifest["items"]) == 12
     assert manifest["output_xlsx"].endswith(".xlsx")
 
     copy = tmp_path / manifest["output_xlsx"]
@@ -63,6 +64,15 @@ def test_copy_hits_declared_rules_original_does_not(tmp_path):
     # 人为注入的强规则不应出现在原始板上
     assert STRONG_RULES.isdisjoint(original_rules)
     assert STRONG_RULES <= copy_rules
+
+
+def test_all_five_boards_plans_hit_declared_rules(tmp_path):
+    for board in sorted(OPENHW.glob("board*.xlsx")):
+        manifest = inject_defects.inject(board, tmp_path)
+        copy = tmp_path / manifest["output_xlsx"]
+        copy_rules = {i.rule for i in audit_items(load_bom(copy))}
+        declared = {item["rule"] for item in manifest["items"]}
+        assert declared <= copy_rules, f"{board.name} 有声明规则未命中"
 
 
 def test_original_file_unchanged_after_inject(tmp_path):

@@ -73,8 +73,13 @@ def _build_prompt(issues: List[AuditIssue], context: str = "") -> str:
     lines.append("审计结果：")
     for issue in issues:
         refs = ", ".join(issue.designators) or "—"
-        lines.append(f"- [{issue.level}] {issue.rule} | 位号：{refs} | {issue.message} | 建议：{issue.suggestion}")
-    lines.append("请输出：1) 风险优先级；2) 需要人工确认的器件；3) 简洁的整改建议。")
+        lines.append(f"- [{issue.level}] {issue.rule} | 位号：{refs} | {issue.message} | 规则兜底建议：{issue.suggestion}")
+    lines.append(
+        "请输出：1) 风险优先级（按 Error → Warning → Info 排序，说明先处理哪些）；"
+        "2) 需要人工确认的器件及原因；"
+        "3) 逐条整改建议：按位号对应到上面的问题，动作要可执行（如补料号、核对数量、合并相同料号行、更正位号前缀或格式等），"
+        "不要推荐替代料，不要修改电路或 PCB。"
+    )
     return "\n".join(lines)
 
 
