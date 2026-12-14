@@ -62,6 +62,7 @@ class _Provider:
     base_url: str
     api_key: str
     model: str
+    thinking: str = "auto"
 
     @property
     def display(self) -> str:
@@ -75,11 +76,15 @@ class _Provider:
 
 
 def _timeout() -> int:
-    """单次请求超时秒数，允许用环境变量覆盖。"""
+    """单次请求超时秒数，允许用环境变量覆盖。
+
+    默认 45 秒：实测国产模型在 1200 字级审计提示词下约需 20 秒，
+    20 秒会被卡在边界上导致误判为失败；而主用端口不可达时是秒级失败，不会白等。
+    """
     try:
-        return max(5, int(os.getenv("EASYBOM_AI_TIMEOUT", "20")))
+        return max(5, int(os.getenv("EASYBOM_AI_TIMEOUT", "45")))
     except ValueError:
-        return 20
+        return 45
 
 
 def _providers() -> List[_Provider]:
@@ -90,12 +95,14 @@ def _providers() -> List[_Provider]:
             base_url=os.getenv("EASYBOM_AI_BASE_URL", "").rstrip("/"),
             api_key=os.getenv("EASYBOM_AI_API_KEY", ""),
             model=os.getenv("EASYBOM_AI_MODEL", ""),
+            thinking=os.getenv("EASYBOM_AI_THINKING", "auto").strip().lower() or "auto",
         ),
         _Provider(
             label=os.getenv("EASYBOM_AI_BACKUP_PROVIDER", "backup").strip() or "backup",
             base_url=os.getenv("EASYBOM_AI_BACKUP_BASE_URL", "").rstrip("/"),
             api_key=os.getenv("EASYBOM_AI_BACKUP_API_KEY", ""),
             model=os.getenv("EASYBOM_AI_BACKUP_MODEL", ""),
+            thinking=os.getenv("EASYBOM_AI_BACKUP_THINKING", "auto").strip().lower() or "auto",
         ),
     ]
     providers: List[_Provider] = []
@@ -151,8 +158,12 @@ def _payload(provider: _Provider, issues: List[AuditIssue], context: str) -> Dic
         # 大板问题较多时逐条建议需要更大额度，避免正文在中途被截断。
         "max_tokens": 1600,
     }
-    # `thinking` 是 DeepSeek 专有字段；对别家下发可能被当成未知参数报 400，故按端点判断。
-    if "deepseek" in provider.base_url:
+    # 思考开关按厂商显式控制，避免“一律关闭”把不支持关闭的模型打回 400：
+    # - off：强制关思考（适合默认开思考、正文会被推理挤掉的模型，如 GLM-4.5/4.7）；
+    # - auto：仅 DeepSeek 端点默认关（其 thinking 为专有字段，别家不认识会报 400）；
+    # - 其他值（如 on）：完全不下发，交给厂商默认行为（适合 glm-5.4 这类始终思考的模型）。
+    mode = (provider.thinking or "auto").strip().lower()
+    if mode == "off" or (mode == "auto" and "deepseek" in provider.base_url):
         payload["thinking"] = {"type": "disabled"}
     return payload
 

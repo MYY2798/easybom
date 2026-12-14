@@ -26,8 +26,9 @@
 - `EASYBOM_AI_API_KEY`：主用接口密钥；
 - `EASYBOM_AI_MODEL`：主用模型名称；
 - `EASYBOM_AI_PROVIDER`：主用厂商显示名（仅用于报告标注）；
-- `EASYBOM_AI_BACKUP_BASE_URL` / `_API_KEY` / `_MODEL` / `_PROVIDER`：备选厂商同名字段，留空则不启用备选；
-- `EASYBOM_AI_TIMEOUT`：单次请求超时秒数，默认 20；
+- `EASYBOM_AI_BACKUP_BASE_URL` / `_API_KEY` / `_MODEL` / `_PROVIDER` / `_THINKING`：备选厂商同名字段，留空则不启用备选；
+- `EASYBOM_AI_THINKING`：思考开关 `auto`/`off`/`on`，`auto` 仅对 DeepSeek 端点关思考；
+- `EASYBOM_AI_TIMEOUT`：单次请求超时秒数，默认 45；
 - `easybom.ai.summarize_issues(issues, context)`：返回中文解读；按 主用 → 备选 顺序尝试，全部失败时回退本地规则摘要。
 
 ## 3. 五块测试板规划

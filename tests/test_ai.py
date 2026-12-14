@@ -10,7 +10,9 @@ from easybom.rules import audit_items
 ROOT = Path(__file__).resolve().parent.parent
 ENV_KEYS = (
     "EASYBOM_AI_BASE_URL", "EASYBOM_AI_API_KEY", "EASYBOM_AI_MODEL",
+    "EASYBOM_AI_THINKING", "EASYBOM_AI_PROVIDER",
     "EASYBOM_AI_BACKUP_BASE_URL", "EASYBOM_AI_BACKUP_API_KEY", "EASYBOM_AI_BACKUP_MODEL",
+    "EASYBOM_AI_BACKUP_THINKING", "EASYBOM_AI_BACKUP_PROVIDER",
 )
 
 
@@ -111,9 +113,26 @@ def test_thinking_param_only_sent_to_deepseek(monkeypatch):
     deepseek = ai_module._Provider("deepseek", "https://api.deepseek.com", "k", "deepseek-flash")
     other = ai_module._Provider("glm", "https://open.bigmodel.cn/api/paas/v4", "k", "glm-4-flash")
 
-    # DeepSeek 专有参数只对 deepseek 端点下发，避免别家按未知字段报 400
+    # auto 模式下，DeepSeek 专有参数只对 deepseek 端点下发，避免别家按未知字段报 400
     assert "thinking" in ai_module._payload(deepseek, issues, "")
     assert "thinking" not in ai_module._payload(other, issues, "")
+
+
+def test_thinking_can_be_forced_off_on_other_providers(monkeypatch):
+    _clear_env(monkeypatch)
+    issues = _issue_list()
+
+    # GLM 的 4.5/4.7 默认开思考，会挤掉正文额度，需要能显式关闭
+    glm_off = ai_module._Provider(
+        "glm", "https://open.bigmodel.cn/api/paas/v4", "k", "glm-4.5-flash", thinking="off"
+    )
+    assert ai_module._payload(glm_off, issues, "")["thinking"] == {"type": "disabled"}
+
+    # glm-5.4 这类“始终思考”的模型不支持关闭，下发会被 400 拒绝，必须不下发
+    glm_on = ai_module._Provider(
+        "glm", "https://open.bigmodel.cn/api/paas/v4", "k", "glm-5.4", thinking="on"
+    )
+    assert "thinking" not in ai_module._payload(glm_on, issues, "")
 
 
 def test_duplicate_provider_config_collapses(monkeypatch):

@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 57 passed
+# 跑离线回归测试，预期 58 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -120,12 +120,14 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 # 备用：智谱 GLM（可留空；留空则只走主用）
 $env:EASYBOM_AI_BACKUP_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 $env:EASYBOM_AI_BACKUP_API_KEY = "另一家的接口密钥"
-$env:EASYBOM_AI_BACKUP_MODEL = "glm-4.7-flash"
+$env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 ```
 
-- 模型名填平台提供的模型标识（如 `deepseek-flash`、`glm-4.7-flash`），不要填成项目名称。
+- 模型名填平台提供的模型标识（如 `deepseek-flash`、`glm-4-flash`），不要填成项目名称。
 - **主备自动切换**：按 主用 → 备选 顺序尝试，主用超时/报错/额度用尽时自动切备选，两家都失败才回退本地规则摘要。报告「AI 整改建议」段会写明这段文字出自哪家模型；发生切换时附一句切换原因。
-- 两家都走 OpenAI 兼容的 `/chat/completions`，换厂商只需改地址/密钥/模型名，不改代码。DeepSeek 专有的 `thinking` 参数只对 deepseek 端点下发，避免别家按未知字段报错。
+- 两家都走 OpenAI 兼容的 `/chat/completions`，换厂商只需改地址/密钥/模型名，不改代码。
+- **思考开关** `EASYBOM_AI_THINKING` / `EASYBOM_AI_BACKUP_THINKING` 取 `auto`（默认）、`off`、`on`：`auto` 只对 DeepSeek 端点关思考（其 `thinking` 是专有字段，别家不认识会报 400）；GLM 的 `glm-4.5-flash`/`glm-4.7-flash` 默认开思考会挤占正文额度，需要设 `off`；`glm-5.4` 这类“始终思考”的模型不支持关闭，必须留 `auto` 或填 `on`。
+- **超时** `EASYBOM_AI_TIMEOUT` 默认 45 秒：实测国产模型在千字级审计提示词下约需 20 秒，设 20 秒会卡在边界上被误判为失败。
 - 本工具只对规则结果做中文归纳，请求已关闭深度思考，避免推理令牌挤占正文额度。
 - 每条问题先保留规则兜底建议；接入模型后，报告末尾「AI 整改建议」由大模型按位号逐条归纳可执行动作。模型只归纳审计结果，不自动选料、不推荐替代料、不修改电路或 PCB。密钥只放环境变量或本地 `.env`，不写入仓库。
 
@@ -135,7 +137,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4.7-flash"
 pytest -q
 ```
 
-预期结果：`57 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`58 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -147,7 +149,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 57 passed
+pytest -q                      # 预期 58 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
@@ -182,6 +184,7 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ## 开发记录
 
 见 [DEV_LOG.md](DEV_LOG.md)。
+
 
 
 
