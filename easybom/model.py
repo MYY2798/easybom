@@ -81,6 +81,9 @@ EXTRA_PREFIX_CATEGORY = {
     "SU": "集成电路/模块",
     "ANT": "天线",
     "SATA": "连接器/接口",
+    "PCIEX": "连接器/接口",
+    "PEX": "连接器/接口",
+    "SSD": "连接器/接口",
 }
 
 # 位号带板号前缀时（如 YR82、BYC4、AFB8），取末尾核心字母归类。
@@ -112,7 +115,7 @@ def _category_by_text(comment: str, value: str, footprint: str) -> str:
     # 先剔除频率单位 MHz/kHz/GHz，避免其中的 mH 被误判为电感。
     text_no_freq = re.sub(r"\d\s*(m|k|g)\s*hz", " ", text)
 
-    if "buzzer" in text or "蜂鸣" in text:
+    if "buzzer" in text or "蜂鸣" in text or "buz-" in text or "buzsmd" in text:
         return "蜂鸣器"
     if "ferrite" in text or "bead" in text or "磁珠" in text or re.search(r"^fb\d", footprint.lower()):
         return "磁珠"
@@ -127,16 +130,18 @@ def _category_by_text(comment: str, value: str, footprint: str) -> str:
         return "电容"
     if re.search(r"\d\s*(u|n|m)\s*h", text_no_freq) or re.search(r"^l\d{3}", footprint.lower()):
         return "电感"
+    # 频率数值只在未被剔除频率单位的文本上匹配，避免蜂鸣器等带标称频率的器件被误判为晶振。
     if "xtal" in text or "晶振" in text or "晶体" in text \
-            or re.search(r"\d\s*(k|m)\s*hz", text):
+            or re.search(r"\d\s*(k|m)\s*hz", text_no_freq):
         return "晶振"
     if "test-point" in text or "test point" in text or "测试点" in text:
         return "测试点"
     if "antenna" in text or "天线" in text or re.search(r"^ant", footprint.lower()):
         return "天线"
     if any(k in text for k in ["connector", "fpc", "usb", "hdmi", "rj45", "tf-", "ipex",
-                                "audio", "pci", "header", "排针", "座", "接口", "conn",
-                                "ddr", "sata", "pin2", "pin 2"]):
+                                "audio", "pci", "pcie", "3gio", "header", "排针", "座",
+                                "接口", "conn", "ddr", "sata", "ngff", "m.2", "ssd",
+                                "pin2", "pin 2"]):
         return "连接器/排针"
     if re.search(r"\bbat\b", text) or "电池" in text:
         return "电池"

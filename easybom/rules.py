@@ -258,11 +258,12 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
             continue
         missing = sorted(set(range(min(numbers), max(numbers) + 1)) - set(numbers))
         if missing:
+            missing_refs = [f"{prefix}{n}" for n in missing]
             issues.append(AuditIssue(
                 level="Warning",
                 rule="designator_gap",
-                designators=[f"{prefix}{n}" for n in missing[:10]],
-                message=f"{prefix} 系列位号存在跳号：{', '.join(f'{prefix}{n}' for n in missing[:10])}。",
+                designators=missing_refs,
+                message=f"{prefix} 系列位号存在跳号：{', '.join(missing_refs)}。",
                 suggestion="确认是删除器件后未改位号，还是 BOM 漏料。",
             ))
 

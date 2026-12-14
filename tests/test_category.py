@@ -50,3 +50,15 @@ def test_antenna():
 def test_unknown_returns_empty():
     # 冷僻前缀 + 中性文本，推断不出时返回空串，交由 missing_category 规则提示。
     assert infer_category(["Z9"], "MISC-01", "MISC-01", "MISC-01") == ""
+
+
+def test_buzzer_not_misjudged_as_crystal():
+    # 蜂鸣器用 kHz 标称频率，封装 buz- 前缀应判蜂鸣器，不能被频率正则误判为晶振。
+    assert infer_category(["BUZZER1"], "4kHz", "", "BUZ-SMD_3P-L5.2-W5.2-P3.50-BR") == "蜂鸣器"
+
+
+def test_pcie_and_m2_connector():
+    # PCIe 插槽（3GIO）与 M.2/NGFF 插槽归连接器，末尾字母不能兜底成晶振/二极管。
+    assert infer_category(["PCIEX1_1"], "3183-10200P1T", "", "3GIO_X1-20060619").startswith("连接器")
+    assert infer_category(["PEX16_1"], "2EG78227-D2DL-4F", "", "3GIO_X16_AIR_KORTAK_AKL").startswith("连接器")
+    assert infer_category(["SSD2"], "91302-67-067R2M", "", "SMD-NGFF-75P-M2-H3-LOTES").startswith("连接器")

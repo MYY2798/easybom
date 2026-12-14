@@ -149,3 +149,16 @@ def test_cli_audit_writes_report(tmp_path):
     text = output.read_text(encoding="utf-8")
     assert "EasyBOM 物料审计报告" in text
     assert "duplicate_designator" in text
+
+
+def test_designator_gap_lists_all_missing_refs():
+    # 跳号位号不再截断到前 10 条：R1..R23 只留奇数，缺失的 11 个偶数应全部列出。
+    designators = [f"R{n}" for n in range(1, 24, 2)]
+    items = [
+        BomItem(designators=designators, comment="10kΩ", value="10kΩ",
+                footprint="R0402", mpn="RES-A", category="电阻", quantity=len(designators)),
+    ]
+    gap = next(issue for issue in audit_items(items) if issue.rule == "designator_gap")
+    missing = {f"R{n}" for n in range(2, 23, 2)}
+    assert set(gap.designators) == missing
+    assert "R22" in gap.message  # 旧逻辑截断到 10 条时不会出现 R22
