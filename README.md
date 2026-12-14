@@ -33,11 +33,16 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 23 passed
+# 跑离线回归测试，预期 25 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
+
+# 全规则演示板：v1 埋入全部 16 类问题，修订后 v2 清零，再做改版对比
+python -m easybom audit cases/demo_all_v1.csv -o output/demo_all_v1_audit.md
+python -m easybom audit cases/demo_all_v2.csv -o output/demo_all_v2_audit.md
+python -m easybom diff cases/demo_all_v1.csv cases/demo_all_v2.csv -o output/demo_all_diff.md
 
 # 多板汇总：按料号/参数归并数量，输出分类统计与归并清单
 python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
@@ -70,6 +75,7 @@ items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
 | 干净最小系统板 | `cases/clean_minimal_board.csv` | 展示无明显问题时的审计报告 |
 | 问题板 | `cases/problem_board.csv` | 命中重复位号、缺封装、数量异常、缺参数值 |
 | 改版对比 | `cases/board_v1.csv` / `cases/board_v2.csv` | 展示新增、删除、改值和位号变化 |
+| 全规则演示板 | `cases/demo_all_v1.csv` / `cases/demo_all_v2.csv` | v1 一块极简板埋入全部 16 类问题，v2 逐条修订后清零，用于演示审计→改版→复核→对比闭环 |
 | 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
 
 缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖全部 16 类审计规则，清单逐条记录规则、目标位号、改动前后与原因：
@@ -110,7 +116,7 @@ $env:EASYBOM_AI_MODEL = "deepseek-flash"
 pytest -q
 ```
 
-预期结果：`23 passed`。用例覆盖 BOM 解析、重复位号、缺字段、汇总、改版对比、采购表、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器，以及模型离线回退。
+预期结果：`25 passed`。用例覆盖 BOM 解析、重复位号、缺字段、汇总、改版对比、采购表、桥接路径匹配与跨页去重、平台表头兼容、缺陷注入器、模型离线回退，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -122,7 +128,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 23 passed
+pytest -q                      # 预期 25 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
