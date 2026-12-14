@@ -11,7 +11,7 @@ from .io import load_bom
 from .report import audit_report, diff_report, merge_report
 from . import report_docx
 from .rules import audit_items
-from .summary import merge_items
+from .summary import build_merge_csv, merge_items
 
 
 def _write_output(content: str, output: str | None) -> None:
@@ -82,11 +82,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             items.extend(loaded)
             source_files.append(Path(bom).name)
         merged = merge_items(items)
-        _write_report(
-            merge_report(merged, source_files),
-            lambda: report_docx.build_merge_docx(merged, source_files),
-            args.output,
-        )
+        # 输出后缀为 .csv 时导出归并清单表格，其余仍出报告（Markdown / Word）。
+        if args.output and Path(args.output).suffix.lower() == ".csv":
+            _write_output(build_merge_csv(merged), args.output)
+        else:
+            _write_report(
+                merge_report(merged, source_files),
+                lambda: report_docx.build_merge_docx(merged, source_files),
+                args.output,
+            )
         return 0
 
     if args.command == "diff":

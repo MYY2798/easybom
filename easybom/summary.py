@@ -1,6 +1,8 @@
 """多板物料汇总。"""
 from __future__ import annotations
 
+import csv
+from io import StringIO
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List
@@ -74,3 +76,45 @@ def category_statistics(merged: List[MergedItem]) -> Dict[str, Dict[str, float]]
         if item.estimated_cost is not None:
             stats[category]["cost"] += item.estimated_cost
     return dict(stats)
+
+
+MERGE_CSV_HEADERS = [
+    "分类",
+    "参数值",
+    "封装",
+    "制造商",
+    "制造商料号",
+    "供应商料号",
+    "位号",
+    "数量",
+    "估算金额",
+    "来源工程",
+]
+
+
+def _merge_row(item: MergedItem) -> List[str]:
+    """把一行归并结果转成 CSV 文本行；金额缺失时留空。"""
+    cost = "" if item.estimated_cost is None else f"{item.estimated_cost:.2f}"
+    return [
+        item.category or "未分类",
+        item.value,
+        item.footprint,
+        item.manufacturer,
+        item.mpn,
+        item.supplier_pn,
+        ", ".join(item.designators),
+        f"{item.quantity:.0f}",
+        cost,
+        ", ".join(item.source_files),
+    ]
+
+
+def build_merge_csv(merged: List[MergedItem]) -> str:
+    """生成 UTF-8 BOM 的多板归并清单 CSV，便于 Excel 直接打开。"""
+    buffer = StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(MERGE_CSV_HEADERS)
+    for item in merged:
+        writer.writerow(_merge_row(item))
+    # 带 BOM 前缀，保证 Excel 打开中文不乱码（与采购核对表一致）。
+    return "﻿" + buffer.getvalue()
