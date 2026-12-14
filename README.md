@@ -66,7 +66,7 @@ items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
 easybom/        主程序：模型、读取、规则、汇总、对比、报告、CLI、EDA 桥接层
 tools/          EDA CLI 调用的只读探活与 BOM 导出 JS 脚本
 tests/          pytest 测试案例
-cases/          样例 BOM；后续替换为真实 .eprj3 导出的 BOM
+cases/          样例 BOM；`cases/openhardware/` 为五块开源平台分级案例（16/76/132/193/317 种）
 docs/           设计方案、验收表
 output/         生成的报告与清单（默认不纳入版本库）
 ```

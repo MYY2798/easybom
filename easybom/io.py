@@ -10,7 +10,7 @@ from .model import BomItem, _clean_text, infer_category, parse_quantity, split_d
 
 HEADER_ALIASES: Dict[str, List[str]] = {
     "designator": ["位号", "位号标识", "designator", "designators", "reference", "refs", "comment 旁位号"],
-    "comment": ["comment", "备注", "注释"],
+    "comment": ["comment", "备注", "注释", "name"],
     "value": ["值", "参数", "型号", "value", "part value", "description"],
     "footprint": ["封装", "footprint", "package", "pcb footprint"],
     "manufacturer": ["制造商", "品牌", "manufacturer", "brand", "vendor"],
