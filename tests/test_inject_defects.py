@@ -35,7 +35,7 @@ STRONG_RULES = {
 
 def test_inject_writes_copy_and_manifest(tmp_path):
     manifest = inject_defects.inject(BOARD1, tmp_path)
-    assert len(manifest["items"]) == 12
+    assert len(manifest["items"]) == 14
     assert manifest["output_xlsx"].endswith(".xlsx")
 
     copy = tmp_path / manifest["output_xlsx"]

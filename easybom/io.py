@@ -49,12 +49,13 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
     value = _clean_text(get("value"))
     quantity = parse_quantity(get("quantity"))
     unit_price = parse_quantity(get("unit_price"))
-    category = _clean_text(get("category")) or infer_category(designators, comment, value)
+    footprint = _clean_text(get("footprint"))
+    category = _clean_text(get("category")) or infer_category(designators, comment, value, footprint)
     return BomItem(
         designators=designators,
         comment=comment,
         value=value,
-        footprint=_clean_text(get("footprint")),
+        footprint=footprint,
         manufacturer=_clean_text(get("manufacturer")),
         mpn=_clean_text(get("mpn")),
         supplier_pn=_clean_text(get("supplier_pn")),

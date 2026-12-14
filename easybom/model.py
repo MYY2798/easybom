@@ -58,26 +58,123 @@ PREFIX_CATEGORY = {
     "BUZZER": "蜂鸣器",
 }
 
+# 额外整段位号前缀：常见接口、分立结构件与功能模组。
+EXTRA_PREFIX_CATEGORY = {
+    "TP": "测试点",
+    "CS": "测试点",
+    "FB": "磁珠",
+    "BAT": "电池",
+    "BT": "电池",
+    "MIC": "麦克风",
+    "CN": "连接器/排针",
+    "FPC": "连接器/排针",
+    "USB": "连接器/接口",
+    "HDMI": "连接器/接口",
+    "RJ": "连接器/接口",
+    "CARD": "连接器/接口",
+    "RF": "连接器/接口",
+    "AUDIO": "连接器/接口",
+    "SCREW": "结构件",
+    "CPU": "集成电路/模块",
+    "PCH": "集成电路/模块",
+    "DIMM": "连接器/接口",
+    "SU": "集成电路/模块",
+    "ANT": "天线",
+    "SATA": "连接器/接口",
+}
 
-def infer_category(designators: List[str], comment: str = "", value: str = "") -> str:
-    """根据位号前缀和常见关键词推断器件分类；推断不出时返回空字符串。"""
-    text = f"{comment} {value}".lower()
+# 位号带板号前缀时（如 YR82、BYC4、AFB8），取末尾核心字母归类。
+CORE_PREFIX_CATEGORY = {
+    "R": "电阻",
+    "C": "电容",
+    "L": "电感",
+    "D": "二极管",
+    "Q": "三极管",
+    "U": "集成电路/模块",
+    "X": "晶振",
+    "Y": "晶振",
+    "J": "连接器",
+    "H": "连接器/排针",
+    "K": "继电器",
+    "F": "保险丝",
+}
+
+
+def _prefix_token(designator: str) -> str:
+    """取位号开头的字母段（大写），无字母前缀时返回空串。"""
+    match = re.match(r"^([A-Za-z]+)", designator)
+    return match.group(1).upper() if match else ""
+
+
+def _category_by_text(comment: str, value: str, footprint: str) -> str:
+    """按备注/参数/封装文本关键词推断分类；推断不出返回空串。"""
+    text = f"{comment} {value} {footprint}".lower()
+    # 先剔除频率单位 MHz/kHz/GHz，避免其中的 mH 被误判为电感。
+    text_no_freq = re.sub(r"\d\s*(m|k|g)\s*hz", " ", text)
+
     if "buzzer" in text or "蜂鸣" in text:
         return "蜂鸣器"
+    if "ferrite" in text or "bead" in text or "磁珠" in text or re.search(r"^fb\d", footprint.lower()):
+        return "磁珠"
     if "led" in text or "发光" in text:
         return "发光二极管"
     if "switch" in text or "按键" in text or "开关" in text:
         return "按键/开关"
-    if "connector" in text or "排针" in text or "母" in text or "header" in text:
+    if re.search(r"\d\s*(k|m|u|µ)?\s*Ω", text_no_freq) or "ohm" in text_no_freq \
+            or re.search(r"^r0?\d{3}", footprint.lower()):
+        return "电阻"
+    if re.search(r"\d\s*(u|µ|n|p)\s*f", text_no_freq) or re.search(r"^c0?\d{3}", footprint.lower()):
+        return "电容"
+    if re.search(r"\d\s*(u|n|m)\s*h", text_no_freq) or re.search(r"^l\d{3}", footprint.lower()):
+        return "电感"
+    if "xtal" in text or "晶振" in text or "晶体" in text \
+            or re.search(r"\d\s*(k|m)\s*hz", text):
+        return "晶振"
+    if "test-point" in text or "test point" in text or "测试点" in text:
+        return "测试点"
+    if "antenna" in text or "天线" in text or re.search(r"^ant", footprint.lower()):
+        return "天线"
+    if any(k in text for k in ["connector", "fpc", "usb", "hdmi", "rj45", "tf-", "ipex",
+                                "audio", "pci", "header", "排针", "座", "接口", "conn",
+                                "ddr", "sata", "pin2", "pin 2"]):
         return "连接器/排针"
+    if re.search(r"\bbat\b", text) or "电池" in text:
+        return "电池"
+    if "mic" in text or "麦克风" in text or "话筒" in text:
+        return "麦克风"
+    if any(k in text for k in ["螺丝", "螺钉", "螺母", "铜柱", "支架", "mech", "m3"]):
+        return "结构件"
+    return ""
+
+
+def infer_category(designators: List[str], comment: str = "", value: str = "", footprint: str = "") -> str:
+    """根据文本关键词和位号前缀推断器件分类；推断不出时返回空字符串。"""
+    # 文本关键词优先：位号可能带板号前缀，而备注/封装信息更直接。
+    text_category = _category_by_text(comment, value, footprint)
+    if text_category:
+        return text_category
 
     for designator in designators:
-        match = re.match(r"^([A-Za-z]+)", designator)
-        if not match:
+        token = _prefix_token(designator)
+        if not token:
             continue
-        prefix = match.group(1).upper()
-        if prefix in PREFIX_CATEGORY:
-            return PREFIX_CATEGORY[prefix]
+        # 先整段匹配额外前缀与基础前缀。
+        if token in EXTRA_PREFIX_CATEGORY:
+            return EXTRA_PREFIX_CATEGORY[token]
+        if token.startswith("DIMM"):
+            return "连接器/接口"
+        if token in PREFIX_CATEGORY:
+            return PREFIX_CATEGORY[token]
+        # J/H 开头的位号（如 JCOM1、JFP1）按连接器处理，容忍后续字母后缀。
+        if token[0] == "J":
+            return "连接器"
+        if token[0] == "H":
+            return "连接器/排针"
+        # 退一步取末尾核心字母，兼容 YR82 / BYC4 / AFB8 这类板号前缀。
+        if token[-1] in CORE_PREFIX_CATEGORY:
+            return CORE_PREFIX_CATEGORY[token[-1]]
+        if len(token) >= 2 and token[-2:] in CORE_PREFIX_CATEGORY:
+            return CORE_PREFIX_CATEGORY[token[-2:]]
     return ""
 
 
