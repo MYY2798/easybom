@@ -106,6 +106,18 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
                 row_number=item.row_number,
             ))
 
+        # 数量列填了内容但解析不出数字（区别于真正留空），避免被静默当成空数量。
+        if item.quantity is None and item.quantity_raw:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="quantity_unparseable",
+                designators=refs,
+                message=f"数量列填写为 `{item.quantity_raw}`，无法识别为数字。",
+                suggestion="把数量改为纯数字（如 3），去掉文字或异常后缀后再导出 BOM。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
         if not item.mpn and not item.supplier_pn and not item.value and not item.comment:
             issues.append(AuditIssue(
                 level="Error",
@@ -303,3 +315,57 @@ def summarize_issues(issues: List[AuditIssue]) -> Dict[str, int]:
         "Warning": sum(i.level == "Warning" for i in issues),
         "Info": sum(i.level == "Info" for i in issues),
     }
+
+
+@dataclass
+class IssueGroup:
+    """同一规则命中的多条问题聚合后的展示单元。"""
+
+    rule: str
+    level: str
+    count: int
+    designators: List[str]
+    messages: List[str]
+    suggestion: str
+    row_numbers: List[int]
+
+
+def _natural_ref_key(ref: str) -> Tuple[str, int, str]:
+    """位号自然排序键：按字母前缀、数字数值、余下后缀排序，避免 R11 排在 R2 前。"""
+    match = re.match(r"^([A-Za-z]+)(\d+)(.*)$", ref)
+    if match:
+        return match.group(1).upper(), int(match.group(2)), match.group(3)
+    return ref.upper(), 0, ""
+
+
+def group_issues(issues: List[AuditIssue]) -> List[IssueGroup]:
+    """按规则分组聚合问题：位号、行号去重汇总，消息去重保留代表项，顺序沿用级别/规则排序。"""
+    groups: List[IssueGroup] = []
+    index: Dict[str, IssueGroup] = {}
+    for issue in issues:
+        group = index.get(issue.rule)
+        if group is None:
+            group = IssueGroup(
+                rule=issue.rule,
+                level=issue.level,
+                count=0,
+                designators=[],
+                messages=[],
+                suggestion=issue.suggestion,
+                row_numbers=[],
+            )
+            index[issue.rule] = group
+            groups.append(group)
+        group.count += 1
+        for ref in issue.designators:
+            if ref not in group.designators:
+                group.designators.append(ref)
+        if issue.message not in group.messages:
+            group.messages.append(issue.message)
+        if issue.row_number and issue.row_number not in group.row_numbers:
+            group.row_numbers.append(issue.row_number)
+
+    for group in groups:
+        group.designators.sort(key=_natural_ref_key)
+        group.row_numbers.sort()
+    return groups

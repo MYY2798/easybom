@@ -16,7 +16,7 @@ from typing import List
 from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
-from .rules import AuditIssue, summarize_issues
+from .rules import AuditIssue, group_issues, summarize_issues
 from .summary import MergedItem, category_statistics
 
 
@@ -141,20 +141,24 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
         ])
     body_parts.append(_table(headers, rows))
 
-    # 问题清单：级别徽章 + 位号 / 问题 / 兜底建议分行排版
+    # 问题清单：按规则分组聚合，级别徽章 + 位号汇总 / 代表问题 / 兜底建议
     body_parts.append("<h2>问题清单</h2>")
-    for issue in issues:
-        refs = ", ".join(issue.designators) or "—"
-        location = f"；行号 {issue.row_number}" if issue.row_number else ""
-        body_parts.append(
-            '<div class="issue">'
-            f'<p><span class="badge badge-{_esc(issue.level)}">{_esc(issue.level)}</span> '
-            f"<strong>{_esc(issue.rule)}</strong></p>"
-            f"<p>位号：{_esc(refs)}</p>"
-            f"<p>问题：{_esc(issue.message)}{_esc(location)}</p>"
-            f'<p class="suggestion">规则兜底建议：{_esc(issue.suggestion)}</p>'
-            "</div>"
-        )
+    for group in group_issues(issues):
+        refs = ", ".join(group.designators) or "—"
+        location = (f"；行号 {', '.join(str(n) for n in group.row_numbers)}"
+                    if group.row_numbers else "")
+        block = [
+            '<div class="issue">',
+            f'<p><span class="badge badge-{_esc(group.level)}">{_esc(group.level)}</span> '
+            f"<strong>{_esc(group.rule)}</strong>（{group.count} 条）</p>",
+            f"<p>位号：{_esc(refs)}</p>",
+            f"<p>问题：{_esc(group.messages[0])}{_esc(location)}</p>",
+        ]
+        if len(group.messages) > 1:
+            block.append(f"<p>另有 {len(group.messages) - 1} 条同类问题，参数/位号见物料明细。</p>")
+        block.append(f'<p class="suggestion">规则兜底建议：{_esc(group.suggestion)}</p>')
+        block.append("</div>")
+        body_parts.append("".join(block))
 
     body_parts.append(_ai_section(issues, source_name))
     return _frame("EasyBOM 物料审计报告", "".join(body_parts))

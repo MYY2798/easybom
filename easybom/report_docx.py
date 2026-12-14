@@ -17,7 +17,7 @@ from docx.shared import Pt
 from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
-from .rules import AuditIssue, summarize_issues
+from .rules import AuditIssue, group_issues, summarize_issues
 from .summary import MergedItem, category_statistics
 
 # 中文字体：正文宋体、标题微软雅黑；西文沿用 Word 默认 Calibri。
@@ -152,15 +152,18 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
         ])
     _add_table(doc, headers, rows)
 
-    # 问题清单：每条按级别、位号、问题、兜底建议分行排版
+    # 问题清单：按规则分组聚合，级别、位号汇总、代表问题、兜底建议分行排版
     _add_heading(doc, "问题清单")
-    for issue in issues:
-        refs = ", ".join(issue.designators) or "—"
-        location = f"；行号 {issue.row_number}" if issue.row_number else ""
-        _add_paragraph(doc, f"[{issue.level}] {issue.rule}", bold=True)
+    for group in group_issues(issues):
+        refs = ", ".join(group.designators) or "—"
+        location = (f"；行号 {', '.join(str(n) for n in group.row_numbers)}"
+                    if group.row_numbers else "")
+        _add_paragraph(doc, f"[{group.level}] {group.rule}（{group.count} 条）", bold=True)
         _add_paragraph(doc, f"位号：{refs}")
-        _add_paragraph(doc, f"问题：{issue.message}{location}")
-        _add_paragraph(doc, f"规则兜底建议：{issue.suggestion}")
+        _add_paragraph(doc, f"问题：{group.messages[0]}{location}")
+        if len(group.messages) > 1:
+            _add_paragraph(doc, f"另有 {len(group.messages) - 1} 条同类问题，参数/位号见物料明细。")
+        _add_paragraph(doc, f"规则兜底建议：{group.suggestion}")
 
     _add_ai_section(doc, issues, source_name)
     return doc

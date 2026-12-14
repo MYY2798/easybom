@@ -151,6 +151,19 @@ def test_cli_audit_writes_report(tmp_path):
     assert "duplicate_designator" in text
 
 
+def test_quantity_unparseable_flagged_but_blank_not():
+    # 数量列填了文字（解析失败）应提示；真正留空不触发该规则。
+    bad = BomItem(designators=["R1"], comment="10kΩ", footprint="R0402",
+                  quantity=None, quantity_raw="ABC", category="电阻")
+    issues = audit_items([bad])
+    assert "quantity_unparseable" in {i.rule for i in issues}
+
+    blank = BomItem(designators=["R2"], comment="10kΩ", footprint="R0402",
+                    quantity=None, quantity_raw="", category="电阻")
+    blank_issues = audit_items([blank])
+    assert "quantity_unparseable" not in {i.rule for i in blank_issues}
+
+
 def test_designator_gap_lists_all_missing_refs():
     # 跳号位号不再截断到前 10 条：R1..R23 只留奇数，缺失的 11 个偶数应全部列出。
     designators = [f"R{n}" for n in range(1, 24, 2)]
@@ -162,3 +175,41 @@ def test_designator_gap_lists_all_missing_refs():
     missing = {f"R{n}" for n in range(2, 23, 2)}
     assert set(gap.designators) == missing
     assert "R22" in gap.message  # 旧逻辑截断到 10 条时不会出现 R22
+
+
+def test_group_issues_aggregates_by_rule():
+    from easybom.rules import AuditIssue, group_issues
+
+    issues = [
+        AuditIssue(level="Warning", rule="missing_footprint", designators=["R1"],
+                   message="缺少封装信息。", suggestion="补封装", row_number=2),
+        AuditIssue(level="Warning", rule="missing_footprint", designators=["C2"],
+                   message="缺少封装信息。", suggestion="补封装", row_number=5),
+        AuditIssue(level="Error", rule="duplicate_designator", designators=["R1"],
+                   message="位号 R1 重复出现。", suggestion="合并", row_number=3),
+    ]
+    groups = {g.rule: g for g in group_issues(issues)}
+    assert groups["missing_footprint"].count == 2
+    assert groups["missing_footprint"].designators == ["C2", "R1"]  # 自然序，前缀 C 先于 R
+    assert groups["missing_footprint"].row_numbers == [2, 5]
+    assert groups["duplicate_designator"].count == 1
+
+
+def test_xlsx_reads_all_sheets(tmp_path):
+    # 多工作表 BOM：各 sheet 独立识别表头后合并，中英文表头都能映射。
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "power"
+    ws1.append(["Designator", "Comment", "Footprint", "Quantity"])
+    ws1.append(["R1", "10k", "R0402", 1])
+    ws2 = wb.create_sheet("io")
+    ws2.append(["位号", "备注", "封装", "数量"])
+    ws2.append(["C1", "100nF", "C0402", 2])
+    path = tmp_path / "multi.xlsx"
+    wb.save(path)
+
+    items = load_bom(path)
+    assert len(items) == 2
+    assert {item.designators[0] for item in items} == {"R1", "C1"}

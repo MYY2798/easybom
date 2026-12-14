@@ -6,7 +6,7 @@ from typing import List
 from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
-from .rules import AuditIssue, summarize_issues
+from .rules import AuditIssue, group_issues, summarize_issues
 from .summary import MergedItem, category_statistics
 
 
@@ -48,13 +48,16 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
     lines.append("")
 
     lines.append("## 问题清单")
-    for issue in issues:
-        refs = ", ".join(issue.designators) or "—"
-        location = f"；行号 {issue.row_number}" if issue.row_number else ""
-        lines.append(f"### [{issue.level}] {issue.rule}")
+    for group in group_issues(issues):
+        refs = ", ".join(group.designators) or "—"
+        location = (f"；行号 {', '.join(str(n) for n in group.row_numbers)}"
+                    if group.row_numbers else "")
+        lines.append(f"### [{group.level}] {group.rule}（{group.count} 条）")
         lines.append(f"- 位号：{refs}")
-        lines.append(f"- 问题：{issue.message}{location}")
-        lines.append(f"- 规则兜底建议：{issue.suggestion}")
+        lines.append(f"- 问题：{group.messages[0]}{location}")
+        if len(group.messages) > 1:
+            lines.append(f"- 另有 {len(group.messages) - 1} 条同类问题，具体参数/位号见物料明细。")
+        lines.append(f"- 规则兜底建议：{group.suggestion}")
         lines.append("")
 
     # 可选模型解读：整改建议由接入的大模型（DeepSeek）归纳；未配置或调用失败时回退本地规则摘要，不阻断报告。

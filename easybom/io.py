@@ -9,16 +9,16 @@ from typing import Any, Dict, List
 from .model import BomItem, _clean_text, infer_category, parse_quantity, split_designators
 
 HEADER_ALIASES: Dict[str, List[str]] = {
-    "designator": ["位号", "位号标识", "designator", "designators", "reference", "refs", "comment 旁位号"],
-    "comment": ["comment", "备注", "注释", "name"],
-    "value": ["值", "参数", "型号", "value", "part value", "description"],
-    "footprint": ["封装", "footprint", "package", "pcb footprint"],
-    "manufacturer": ["制造商", "品牌", "manufacturer", "brand", "vendor"],
-    "mpn": ["料号", "物料编号", "制造商料号", "manufacturer part", "manufacturer part number", "mpn", "part number", "partnumber", "sku"],
-    "supplier_pn": ["供应商料号", "采购料号", "supplier part", "supplier part number", "supplier pn", "lcsc", "sku"],
-    "quantity": ["数量", "用量", "quantity", "qty", "qty."],
+    "designator": ["位号", "位号标识", "designator", "designators", "reference", "reference designator", "refdes", "refs", "comment 旁位号"],
+    "comment": ["comment", "备注", "注释", "name", "description"],
+    "value": ["值", "参数", "参数值", "型号", "value", "part value", "part value/description"],
+    "footprint": ["封装", "封装库", "footprint", "package", "pcb footprint"],
+    "manufacturer": ["制造商", "品牌", "manufacturer", "brand", "vendor", "mfr"],
+    "mpn": ["料号", "物料编号", "制造商料号", "manufacturer part", "manufacturer part number", "mfr part", "mpn", "part number", "partnumber", "part#", "pn", "sku"],
+    "supplier_pn": ["供应商料号", "采购料号", "采购编号", "supplier part", "supplier part number", "supplier pn", "lcsc", "lcsc part", "sku"],
+    "quantity": ["数量", "用量", "quantity", "qty", "qty.", "qty(pcs)"],
     "category": ["分类", "类别", "category", "type"],
-    "unit_price": ["单价", "unit price", "price", "unit_price"],
+    "unit_price": ["单价", "价格", "unit price", "price", "unit_price"],
 }
 
 
@@ -47,7 +47,8 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
     designators = split_designators(get("designator"))
     comment = _clean_text(get("comment"))
     value = _clean_text(get("value"))
-    quantity = parse_quantity(get("quantity"))
+    quantity_raw = _clean_text(get("quantity"))
+    quantity = parse_quantity(quantity_raw)
     unit_price = parse_quantity(get("unit_price"))
     footprint = _clean_text(get("footprint"))
     category = _clean_text(get("category")) or infer_category(designators, comment, value, footprint)
@@ -60,6 +61,7 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
         mpn=_clean_text(get("mpn")),
         supplier_pn=_clean_text(get("supplier_pn")),
         quantity=quantity,
+        quantity_raw=quantity_raw,
         category=category,
         unit_price=unit_price,
         source_file=source_file,
@@ -93,22 +95,33 @@ def load_csv(path: Path) -> List[BomItem]:
     ]
 
 
-def load_xlsx(path: Path) -> List[BomItem]:
-    """读取 XLSX BOM；依赖 openpyxl。"""
-    from openpyxl import load_workbook
-
-    wb = load_workbook(path, data_only=True)
-    ws = wb.active
+def _read_sheet(ws, source_file: str) -> List[BomItem]:
+    """读取单个工作表，空表或无表头时返回空列表。"""
     rows = list(ws.iter_rows(values_only=True))
     if not rows:
         return []
     headers = [str(h) if h is not None else "" for h in rows[0]]
+    if not any(_clean_text(h) for h in headers):
+        return []
     mapping = map_headers(headers)
     items: List[BomItem] = []
     for idx, raw_row in enumerate(rows[1:], start=2):
         row = {headers[i]: raw_row[i] for i in range(min(len(headers), len(raw_row)))}
         if any(_clean_text(v) for v in row.values()):
-            items.append(_row_to_item(row, mapping, path.name, idx))
+            items.append(_row_to_item(row, mapping, source_file, idx))
+    return items
+
+
+def load_xlsx(path: Path) -> List[BomItem]:
+    """读取 XLSX BOM；遍历全部工作表合并，兼容 EDA 把 BOM 拆成多个工作表导出。"""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, data_only=True)
+    items: List[BomItem] = []
+    multi_sheet = len(wb.worksheets) > 1
+    for ws in wb.worksheets:
+        source_file = f"{path.name}::{ws.title}" if multi_sheet else path.name
+        items.extend(_read_sheet(ws, source_file))
     return items
 
 

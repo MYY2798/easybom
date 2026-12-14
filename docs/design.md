@@ -46,7 +46,7 @@ EDA 工程 / BOM 文件
 ## 4. 审计规则分级
 
 - **Error（必须处理）**：位号重复（`duplicate_designator`）、数量为空或非正数（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
-- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、同料号挂到不同封装族（`mpn_conflict`）、位号格式非法（`invalid_designator`）；
+- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、位号格式非法（`invalid_designator`）；
 - **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）。
 
 每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾逐条归纳整改建议，未接入时回退本地规则摘要。

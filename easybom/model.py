@@ -11,7 +11,8 @@ def _clean_text(value: Any) -> str:
     if value is None:
         return ""
     text = str(value).strip()
-    if text.lower() in {"-", "--", "n/a", "na", "none", "null", "/"}:
+    if text.lower() in {"-", "--", "—", "n/a", "na", "none", "null", "nil",
+                         "tbd", "unknown", "/", "...", "…", "待定", "待确定"}:
         return ""
     return text
 
@@ -195,6 +196,7 @@ class BomItem:
     mpn: str = ""
     supplier_pn: str = ""
     quantity: Optional[float] = None
+    quantity_raw: str = ""
     category: str = ""
     unit_price: Optional[float] = None
     source_file: str = ""
@@ -222,6 +224,7 @@ class BomItem:
             mpn=self.mpn,
             supplier_pn=self.supplier_pn,
             quantity=self.quantity,
+            quantity_raw=self.quantity_raw,
             category=self.category,
             unit_price=self.unit_price,
             source_file=self.source_file,
