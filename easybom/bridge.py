@@ -194,6 +194,41 @@ def open_project(project_path: str | Path, headless: bool = False) -> Dict[str, 
     return session
 
 
+def open_bare_session(headless: bool = False) -> Dict[str, Any]:
+    """打开一个不带工程的裸 EDA CLI 会话，用于先导入离线包再按 uuid 打开。
+
+    与 :func:`open_project` 不同，这里不解析磁盘工程路径；导入得到的离线工程
+    uuid 通过 ``openProject`` 打开。会话标记为本次新建，导出完成后回收。
+    """
+    session = _run_cli(["open", "--headless", str(headless).lower()], timeout=60)
+    session["reused"] = False
+    session["created_here"] = True
+    return session
+
+
+def import_package(
+    session_id: str,
+    package_path: str | Path,
+    folder_path: str | Path,
+) -> Dict[str, Any]:
+    """把本地 .epro2/.eprj2 工程包导入离线客户端库，返回离线工程 uuid 等信息。
+
+    返回值至少含 ``uuid``（可被 ``openProject`` 重新打开）、``friendlyName``、
+    ``teamUuid``。重复导入同名工程会由 EDA 侧报错，上层应优先复用已留存的 uuid。
+    """
+    return invoke_script(
+        session_id,
+        "import_package.js",
+        {"uri": str(package_path), "folderPath": str(folder_path)},
+    )
+
+
+def open_project_by_uuid(session_id: str, uuid: str) -> List[Dict[str, Any]]:
+    """按离线工程 uuid 打开工程，等待工程树加载后返回图页元数据列表。"""
+    value = invoke_script(session_id, "open_project_uuid.js", {"uuid": uuid})
+    return value.get("pages", [])
+
+
 def invoke_script(session_id: str, script_name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """在指定 EDA 会话命令空间内执行 JS 探活/导出脚本。"""
     script_path = TOOLS_DIR / script_name
@@ -349,6 +384,13 @@ def export_all_pages_bom(
                 "path": str(csv_path),
                 "fileName": f"easybom-{page.get('name', 'page')}",
             })
+            # 用户会话受路径白名单限制，saveFileToFileSystem 会失败且不落盘；
+            # 这里用脚本回传的完整文本兜底写盘，否则会把"写不进去"误记成 0 条物料。
+            if not csv_path.exists():
+                text = result.get("text") or ""
+                if text.strip():
+                    csv_path.parent.mkdir(parents=True, exist_ok=True)
+                    csv_path.write_text(text, encoding="utf-8")
             items = load_bom(csv_path) if csv_path.exists() else []
             record.update({
                 "status": "ok",
@@ -410,6 +452,159 @@ def load_project_bom(
             except RuntimeError:
                 evidence["closed"] = False
 
+    return items, evidence
+
+
+def export_project_bom_from_primitives(
+    session_id: str,
+    output_csv: str | Path,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """兜底：直接遍历原理图器件图元生成 BOM。
+
+    实测部分工程（如四合一多功能工程）的 ``sch_ManufactureData.getBomFile`` 会返回空表，
+    但图元本身完整。本函数按位号+封装+料号聚合器件图元，产出与原生 BOM 同结构的表格。
+    """
+    value = invoke_script(session_id, "export_bom_from_primitives.js", {})
+    text = value.get("text") or ""
+    if not text.strip():
+        raise RuntimeError("图元兜底导出也未取得物料")
+
+    target = Path(output_csv)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    items = load_bom(target)
+    evidence = {
+        "sessionId": session_id,
+        "bomSource": "primitives",
+        "rowCount": value.get("rowCount"),
+        "groupCount": value.get("groupCount"),
+        "pageStats": value.get("pageStats", []),
+        "itemCount": len(items),
+    }
+    return items, evidence
+
+
+def load_package_bom(
+    package_path: str | Path,
+    output_csv: str | Path,
+    folder_path: str | Path,
+    headless: bool = True,
+    close_after: bool = True,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """从本地 .epro2/.eprj2 工程包导入离线库，打开后遍历图页导出 BOM 并合并去重。
+
+    链路：新建 CLI 裸会话 -> 导入工程包拿离线 uuid -> ``openProject(uuid)``
+    -> 逐页导出 CSV -> 按位号集合去重后归并，写出与 :func:`load_project_bom` 同结构的 BOM。
+
+    重要限制（已实测）：EDA 导入产生的离线工程只在执行导入的那个会话内可寻址；
+    换一个会话再按 uuid ``openProject`` 会返回 false，``deleteProject`` 也删不掉。
+    因此必须"导入与导出同会话"，不能先导入、之后另起会话复用。
+
+    参数:
+        package_path: 本地工程包（.epro2/.eprj2）绝对路径；
+        output_csv: 合并后的 BOM 输出路径；
+        folder_path: 导入离线库时的归类根目录；
+        headless: 是否用隐藏渲染会话，默认开启以避免窗口堆积；
+        close_after: 导出后是否销毁本次新建的 CLI 会话。
+
+    返回:
+        (物料清单, 证据)；证据含 ``local_uuid`` / ``friendlyName`` / 图页证据 / 物料数。
+    """
+    package = Path(package_path)
+    session = open_bare_session(headless=headless)
+    session_id = session["sessionId"]
+    evidence: Dict[str, Any] = {
+        "sessionId": session_id,
+        "origin": session.get("origin", "cli"),
+        "headless": headless,
+        "packagePath": str(package),
+        "local_uuid": "",
+        "friendlyName": "",
+        "pages": [],
+        "itemCount": 0,
+        "closed": False,
+    }
+
+    try:
+        imported = import_package(session_id, package, folder_path)
+        evidence["local_uuid"] = imported.get("uuid", "")
+        evidence["friendlyName"] = imported.get("friendlyName", "")
+        if not evidence["local_uuid"]:
+            # 同名工程已在离线库时，EDA 侧会静默返回空对象而不是抛错，这里显式提示。
+            raise RuntimeError(
+                "导入未返回工程 uuid（离线库中可能已存在同名工程，需换会话重新导入或先清理）"
+            )
+
+        pages = open_project_by_uuid(session_id, evidence["local_uuid"])
+        if not pages:
+            raise RuntimeError("工程内没有可读的原理图图页")
+
+        work_dir = DEFAULT_BRIDGE_DIR / package.stem
+        per_page_items, page_evidence = export_all_pages_bom(session_id, pages, work_dir)
+        evidence["pages"] = page_evidence
+
+        merged = _merge_page_items(per_page_items)
+        if not merged:
+            # 原生 BOM 接口返回空表时改用图元聚合兜底，避免把工程误记成 0 条物料。
+            items, fb = export_project_bom_from_primitives(session_id, output_csv)
+            evidence["bomSource"] = "primitives"
+            evidence["fallback"] = fb
+            evidence["itemCount"] = len(items)
+            return items, evidence
+
+        _write_bom_csv(merged, output_csv)
+        items = load_bom(output_csv)
+        evidence["itemCount"] = len(items)
+        evidence["bomSource"] = "manufacture"
+    finally:
+        if close_after:
+            try:
+                close_session(session_id, destroy=True)
+                evidence["closed"] = True
+            except RuntimeError:
+                evidence["closed"] = False
+
+    return items, evidence
+
+
+def export_bom_in_session(
+    session_id: str,
+    project_uuid: str,
+    output_csv: str | Path,
+    work_name: str,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """在"当初执行导入的那个会话"里打开离线工程并导出 BOM（不新建、不关闭会话）。
+
+    用于导入会话仍然存活的情况：离线工程只在该会话内可见，因此不能另起会话。
+    """
+    evidence: Dict[str, Any] = {
+        "sessionId": session_id,
+        "local_uuid": project_uuid,
+        "pages": [],
+        "itemCount": 0,
+        "closed": False,
+    }
+    pages = open_project_by_uuid(session_id, project_uuid)
+    if not pages:
+        raise RuntimeError("该会话内打不开此离线工程（工程可能已随会话失效）")
+
+    work_dir = DEFAULT_BRIDGE_DIR / work_name
+    per_page_items, page_evidence = export_all_pages_bom(session_id, pages, work_dir)
+    evidence["pages"] = page_evidence
+
+    merged = _merge_page_items(per_page_items)
+    if not merged:
+        # 原生 BOM 接口返回空表时改用图元聚合兜底（同 load_package_bom 的处理）。
+        items, fb = export_project_bom_from_primitives(session_id, output_csv)
+        evidence["bomSource"] = "primitives"
+        evidence["fallback"] = fb
+        evidence["itemCount"] = len(items)
+        return items, evidence
+
+    _write_bom_csv(merged, output_csv)
+    items = load_bom(output_csv)
+    evidence["itemCount"] = len(items)
+    evidence["bomSource"] = "manufacture"
     return items, evidence
 
 

@@ -4,144 +4,350 @@
   "download_dir": "C:\\Users\\myy\\Downloads",
   "items": [
     {
-      "id": "S01", "name": "流浪地球 550W（MOSS）小智AI生态中枢", "path": "zk272761180/wandering-earth-550w",
-      "uuid": "bb41a0f99e6446868dc673ab4e213323", "short": "S01_550W_MOSS",
+      "id": "S01",
+      "name": "流浪地球 550W（MOSS）小智AI生态中枢",
+      "path": "zk272761180/wandering-earth-550w",
+      "uuid": "bb41a0f99e6446868dc673ab4e213323",
+      "short": "S01_550W_MOSS",
       "package": "S01_550W_MOSS.epro2",
-      "status": "audited", "materials": 37, "sheets": 4,
-      "source_url": "https://oshwhub.com/zk272761180/wandering-earth-550w"
+      "status": "audited",
+      "materials": 89,
+      "sheets": 4,
+      "source_url": "https://oshwhub.com/zk272761180/wandering-earth-550w",
+      "boards": 3,
+      "board_materials": {
+        "01_550W电路板": 34,
+        "02_18650升压供电模块": 33,
+        "03_AI视觉模块": 22
+      },
+      "bom_source": "primitives-per-board",
+      "materials_scope": "per_board_sum",
+      "board_detail": [
+        {
+          "board": "01_550W电路板",
+          "materials": 34,
+          "counts": null
+        },
+        {
+          "board": "02_18650升压供电模块",
+          "materials": 33,
+          "counts": null
+        },
+        {
+          "board": "03_AI视觉模块",
+          "materials": 22,
+          "counts": null
+        }
+      ]
     },
     {
-      "id": "S02", "name": "泰山派 RK3566-1F 金手指核心板", "path": "li-chuang-kai-fa-ban/tai-shan-pai-1f-jin-shou-zhi-he-xin-ban",
-      "uuid": "748d2c919dde4b5ba7b32bb27a0a6497", "short": "S02_TaishanPai1F",
+      "id": "S02",
+      "name": "泰山派 RK3566-1F 金手指核心板",
+      "path": "li-chuang-kai-fa-ban/tai-shan-pai-1f-jin-shou-zhi-he-xin-ban",
+      "uuid": "748d2c919dde4b5ba7b32bb27a0a6497",
+      "short": "S02_TaishanPai1F",
       "package": "S02_TaishanPai1F.epro2",
-      "status": "audited", "materials": 76, "sheets": 17,
+      "status": "audited",
+      "materials": 76,
+      "sheets": 17,
       "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/tai-shan-pai-1f-jin-shou-zhi-he-xin-ban"
     },
     {
-      "id": "S03", "name": "ESP-VoCat 喵伴：会听、会动、会陪伴的 AI 萌宠", "path": "esp-college/echoear",
-      "uuid": "ba64bd6f1c9c467ba3b674a54943557d", "short": "S03_ESP_VoCat",
+      "id": "S03",
+      "name": "ESP-VoCat 喵伴：会听、会动、会陪伴的 AI 萌宠",
+      "path": "esp-college/echoear",
+      "uuid": "ba64bd6f1c9c467ba3b674a54943557d",
+      "short": "S03_ESP_VoCat",
       "package": "S03_ESP_VoCat.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/esp-college/echoear"
+      "status": "audited",
+      "materials": 54,
+      "sheets": 6,
+      "source_url": "https://oshwhub.com/esp-college/echoear",
+      "local_uuid": "4b2d226c5fb732c541074d3bb9ef7c23e61e3af7a7a5bd9b573c3a6f87a4b50d"
     },
     {
-      "id": "S04", "name": "立创·泰山派RK3566开发板", "path": "li-chuang-kai-fa-ban/li-chuang-tai-shan-pai-kai-fa-ban",
-      "uuid": "7360e73de5dd428e9f29e10573f2d8ac", "short": "S04_TaishanRK3566",
+      "id": "S04",
+      "name": "立创·泰山派RK3566开发板",
+      "path": "li-chuang-kai-fa-ban/li-chuang-tai-shan-pai-kai-fa-ban",
+      "uuid": "7360e73de5dd428e9f29e10573f2d8ac",
+      "short": "S04_TaishanRK3566",
       "package": "S04_TaishanRK3566.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-tai-shan-pai-kai-fa-ban"
+      "status": "audited",
+      "materials": 135,
+      "sheets": 29,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-tai-shan-pai-kai-fa-ban",
+      "local_uuid": "0911de077b8e8f926794191970740ee083388f7bfe0c15948a2a0d667e8a3873"
     },
     {
-      "id": "S05", "name": "智能手表 OV-Watch V2.2", "path": "no_chicken/zhi-neng-shou-biao-OV-Watch_V2.2",
-      "uuid": "da55d50b394b4553bbcb799dc27a7e63", "short": "S05_OVWatch",
+      "id": "S05",
+      "name": "智能手表 OV-Watch V2.2",
+      "path": "no_chicken/zhi-neng-shou-biao-OV-Watch_V2.2",
+      "uuid": "da55d50b394b4553bbcb799dc27a7e63",
+      "short": "S05_OVWatch",
       "package": "S05_OVWatch.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/no_chicken/zhi-neng-shou-biao-OV-Watch_V2.2"
+      "status": "audited",
+      "materials": 58,
+      "sheets": 4,
+      "source_url": "https://oshwhub.com/no_chicken/zhi-neng-shou-biao-OV-Watch_V2.2",
+      "local_uuid": "ded881680050e04418b5fdef0868847c10a12740a2cf71beea989a6b4e3cf02a",
+      "boards": 2,
+      "board_materials": {
+        "Board_Back": 27,
+        "Board_Core": 31
+      },
+      "bom_source": "primitives-per-board"
     },
     {
-      "id": "S06", "name": "迷你数字可调电源 Xuemeng V6", "path": "cyxsnbb666/typec-adjustable-power-supply-wi",
-      "uuid": "401aa32ddfe64a9080826e7a7fc48397", "short": "S06_DCPowerV6",
+      "id": "S06",
+      "name": "迷你数字可调电源 Xuemeng V6",
+      "path": "cyxsnbb666/typec-adjustable-power-supply-wi",
+      "uuid": "401aa32ddfe64a9080826e7a7fc48397",
+      "short": "S06_DCPowerV6",
       "package": "S06_DCPowerV6.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/cyxsnbb666/typec-adjustable-power-supply-wi"
+      "status": "audited",
+      "materials": 181,
+      "sheets": 4,
+      "source_url": "https://oshwhub.com/cyxsnbb666/typec-adjustable-power-supply-wi",
+      "local_uuid": "13e76349c001f8bd0bfdb5c68d6f0852618e2cdc4137ab6958b5bdf933b67f15",
+      "bom_source": "primitives-per-board",
+      "note": "包内标题含 / 导致导入被拒，改写标题后导入成功",
+      "boards": 2,
+      "board_materials": {
+        "V6.1_4L": 88,
+        "V6.2_rebuilt": 93
+      }
     },
     {
-      "id": "S07", "name": "ESP-Ditto 滴豆 开源智能硬件", "path": "esp-college/project_cnyfhxqz",
-      "uuid": "d0e7530f9744438b8a95e1d49a369e68", "short": "S07_ESP_Ditto",
+      "id": "S07",
+      "name": "ESP-Ditto 滴豆 开源智能硬件",
+      "path": "esp-college/project_cnyfhxqz",
+      "uuid": "d0e7530f9744438b8a95e1d49a369e68",
+      "short": "S07_ESP_Ditto",
       "package": "S07_ESP_Ditto.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/esp-college/project_cnyfhxqz"
+      "status": "audited",
+      "materials": 91,
+      "sheets": 9,
+      "source_url": "https://oshwhub.com/esp-college/project_cnyfhxqz",
+      "local_uuid": "98107cb2e0265423a1bc3e6d8cc9cdd49aeb0db58554bd7a89eb086d73178d26",
+      "boards": 3,
+      "board_materials": {
+        "ESP_Ditto_Expansion_Board_V1_0": 9,
+        "ESP-Ditto-MainBoard-V1_0": 61,
+        "ESP_Ditto_Gimbal_Board_V1_0": 21
+      },
+      "bom_source": "primitives-per-board"
     },
     {
-      "id": "S08", "name": "铝合金外壳 USB2.0 拓展坞", "path": "course-examples/lv-ke-tuo-zhan-wu",
-      "uuid": "001dac7d6aa5488db20ce857ea383152", "short": "S08_USBHub",
+      "id": "S08",
+      "name": "铝合金外壳 USB2.0 拓展坞",
+      "path": "course-examples/lv-ke-tuo-zhan-wu",
+      "uuid": "001dac7d6aa5488db20ce857ea383152",
+      "short": "S08_USBHub",
       "package": "S08_USBHub.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/course-examples/lv-ke-tuo-zhan-wu"
+      "status": "audited",
+      "materials": 39,
+      "sheets": 4,
+      "source_url": "https://oshwhub.com/course-examples/lv-ke-tuo-zhan-wu",
+      "local_uuid": "b8adfa78231f6efdcb81971ba5972bf523da3518f3bcca2e92b43c4dacea2910",
+      "boards": 4,
+      "board_materials": {
+        "SL2.1A芯片-Micro-B口": 8,
+        "SL2.1A芯片-TYP-C口": 10,
+        "CH334R芯片-Micro-B口": 10,
+        "CH334R芯片-TYP-C口": 11
+      },
+      "bom_source": "primitives-per-board"
     },
     {
-      "id": "S09", "name": "USB 可编程电源 / 功率监测（星火计划）", "path": "bryan_he/usb_dc_ps",
-      "uuid": "ddcc963f6e234ee5b25bdf62d13c4a6b", "short": "S09_USBDC_PS",
+      "id": "S09",
+      "name": "USB 可编程电源 / 功率监测（星火计划）",
+      "path": "bryan_he/usb_dc_ps",
+      "uuid": "ddcc963f6e234ee5b25bdf62d13c4a6b",
+      "short": "S09_USBDC_PS",
       "package": "S09_USBDC_PS.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/bryan_he/usb_dc_ps"
+      "status": "audited",
+      "materials": 67,
+      "sheets": 2,
+      "source_url": "https://oshwhub.com/bryan_he/usb_dc_ps",
+      "bom_source": "manufacture",
+      "note": "包内标题含 / 导致导入被拒，改写标题后导入成功"
     },
     {
-      "id": "S10", "name": "XM_POWER_KIT 数控电源+示波器+万用表+信号源四合一", "path": "cyxsnbb666/xm_power_kit_v7",
-      "uuid": "61b277ac666345cb9e1b2a45a9bd6f3d", "short": "S10_XMPowerKit",
+      "id": "S10",
+      "name": "XM_POWER_KIT 数控电源+示波器+万用表+信号源四合一",
+      "path": "cyxsnbb666/xm_power_kit_v7",
+      "uuid": "61b277ac666345cb9e1b2a45a9bd6f3d",
+      "short": "S10_XMPowerKit",
       "package": "S10_XMPowerKit.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/cyxsnbb666/xm_power_kit_v7"
+      "status": "audited",
+      "materials": 109,
+      "sheets": 5,
+      "source_url": "https://oshwhub.com/cyxsnbb666/xm_power_kit_v7",
+      "local_uuid": "ce557c63c112fb088d77ce06ca3418b012c9b6f1d21354e119b26702d384f0f8",
+      "bom_source": "primitives",
+      "note": "原生 getBomFile 返回空表，改用图元聚合导出（428 个器件 → 109 行）"
     },
     {
-      "id": "S11", "name": "立创·泰山派3M（RK3576）开发板", "path": "li-chuang-kai-fa-ban/project_gzzvrwqn",
-      "uuid": "2507dcb6e20646e29377e4abd4922bfa", "short": "S11_Taishan3M",
+      "id": "S11",
+      "name": "立创·泰山派3M（RK3576）开发板",
+      "path": "li-chuang-kai-fa-ban/project_gzzvrwqn",
+      "uuid": "2507dcb6e20646e29377e4abd4922bfa",
+      "short": "S11_Taishan3M",
       "package": "S11_Taishan3M.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/project_gzzvrwqn"
+      "status": "audited",
+      "materials": 193,
+      "sheets": 33,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/project_gzzvrwqn",
+      "local_uuid": "aaa41a9d34a01940efaa167569ec4e9734818f35e6e38fec0f32cb45410820a8"
     },
     {
-      "id": "S12", "name": "GD&STM32 数字示波器（入门版）", "path": "course-examples/yi-qi-yi-biao-jian-yi-shu-zi-shi-bo-qi-she-ji-cha-jian-ban",
-      "uuid": "5e03b6545745463bb8b64813209ffb8c", "short": "S12_DSOSTM32",
+      "id": "S12",
+      "name": "GD&STM32 数字示波器（入门版）",
+      "path": "course-examples/yi-qi-yi-biao-jian-yi-shu-zi-shi-bo-qi-she-ji-cha-jian-ban",
+      "uuid": "5e03b6545745463bb8b64813209ffb8c",
+      "short": "S12_DSOSTM32",
       "package": "S12_DSOSTM32.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/course-examples/yi-qi-yi-biao-jian-yi-shu-zi-shi-bo-qi-she-ji-cha-jian-ban"
+      "status": "audited",
+      "materials": 22,
+      "sheets": 1,
+      "source_url": "https://oshwhub.com/course-examples/yi-qi-yi-biao-jian-yi-shu-zi-shi-bo-qi-she-ji-cha-jian-ban",
+      "local_uuid": "53c4ba63e5840eace841f33a284b2bd6c01b9d17d7ef417bab45ac426cef2b7d"
     },
     {
-      "id": "S13", "name": "立创·梁山派开发板", "path": "li-chuang-kai-fa-ban/liang-shan",
-      "uuid": "0c46759837334318aa4882d6d37f96fa", "short": "S13_LiangShan",
+      "id": "S13",
+      "name": "立创·梁山派开发板",
+      "path": "li-chuang-kai-fa-ban/liang-shan",
+      "uuid": "0c46759837334318aa4882d6d37f96fa",
+      "short": "S13_LiangShan",
       "package": "S13_LiangShan.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/liang-shan"
+      "status": "audited",
+      "materials": 38,
+      "sheets": 2,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/liang-shan",
+      "local_uuid": "071452460d69cb058f8f4258ed11f863ff8df1c6d7c08a1c5edafe902f0658d8"
     },
     {
-      "id": "S14", "name": "光锤60 手电筒（60W 10000流明，LED 灯板）", "path": "iamdt/guang-chui-60",
-      "uuid": "40a2c53b13f4490698f6198f5c58acb8", "short": "S14_GuangChui60",
+      "id": "S14",
+      "name": "光锤60 手电筒（60W 10000流明，LED 灯板）",
+      "path": "iamdt/guang-chui-60",
+      "uuid": "40a2c53b13f4490698f6198f5c58acb8",
+      "short": "S14_GuangChui60",
       "package": "S14_GuangChui60.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/iamdt/guang-chui-60"
+      "status": "audited",
+      "materials": 80,
+      "sheets": 3,
+      "source_url": "https://oshwhub.com/iamdt/guang-chui-60",
+      "local_uuid": "55081e153f0f01e10686ce7d3387eab3b41f47c1bb9bf1df273b106eae39e601",
+      "boards": 3,
+      "board_materials": {
+        "5050灯板": 2,
+        "主板v1(不建议用于新复刻)": 39,
+        "主板v2": 39
+      },
+      "bom_source": "primitives-per-board"
     },
     {
-      "id": "S15", "name": "立创·庐山派K230-CanMV开发板", "path": "li-chuang-kai-fa-ban/li-chuang-lu-shan-pai-k230-canmv-kai-fa-ban",
-      "uuid": "e1a4f6ff0d6c404090b5c751d392dec9", "short": "S15_LushanK230",
+      "id": "S15",
+      "name": "立创·庐山派K230-CanMV开发板",
+      "path": "li-chuang-kai-fa-ban/li-chuang-lu-shan-pai-k230-canmv-kai-fa-ban",
+      "uuid": "e1a4f6ff0d6c404090b5c751d392dec9",
+      "short": "S15_LushanK230",
       "package": "S15_LushanK230.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-lu-shan-pai-k230-canmv-kai-fa-ban"
+      "status": "audited",
+      "materials": 132,
+      "sheets": 17,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-lu-shan-pai-k230-canmv-kai-fa-ban",
+      "local_uuid": "81d404323646db65e3a9cbf551909e432d8108d33fe7bb4cc80cafbc0d3315e0"
     },
     {
-      "id": "S16", "name": "立创·实战派 ESP32-S3 开发板", "path": "li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban",
-      "uuid": "8ebc3fd774ce4b94b6cdea2ca512a4ab", "short": "S16_ZhanShiESP32S3",
+      "id": "S16",
+      "name": "立创·实战派 ESP32-S3 开发板",
+      "path": "li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban",
+      "uuid": "8ebc3fd774ce4b94b6cdea2ca512a4ab",
+      "short": "S16_ZhanShiESP32S3",
       "package": "S16_ZhanShiESP32S3.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban"
+      "status": "audited",
+      "materials": 46,
+      "sheets": 3,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban",
+      "local_uuid": "f7685cdc603f2d723835a5544f190468f703b2e4fab05a7e7ab4dd1480e34ccb"
     },
     {
-      "id": "S17", "name": "立创·地阔星 STM32F103C8T6 开发板", "path": "li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board",
-      "uuid": "192ba5bfbbde4fcd89f5ed5f009fe69a", "short": "S17_DiKuoSTM32",
+      "id": "S17",
+      "name": "立创·地阔星 STM32F103C8T6 开发板",
+      "path": "li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board",
+      "uuid": "192ba5bfbbde4fcd89f5ed5f009fe69a",
+      "short": "S17_DiKuoSTM32",
       "package": "S17_DiKuoSTM32.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board"
+      "status": "audited",
+      "materials": 18,
+      "sheets": 1,
+      "source_url": "https://oshwhub.com/li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board",
+      "local_uuid": "487bf33f7c2b0c6c9809cfd5ee022d578fc6fd3110a16a822cec20d49cbcbbf4",
+      "bom_source": "manufacture",
+      "note": "用户会话内导出，写盘受白名单限制，改用文本兜底落盘"
     },
     {
-      "id": "S18", "name": "ESP-Hi ESP32-C3 超低成本 AI 对话机器狗", "path": "esp-college/esp-hi",
-      "uuid": "3ef69f98a8ff40d09cfb718a35a63ddd", "short": "S18_ESP_Hi",
+      "id": "S18",
+      "name": "ESP-Hi ESP32-C3 超低成本 AI 对话机器狗",
+      "path": "esp-college/esp-hi",
+      "uuid": "3ef69f98a8ff40d09cfb718a35a63ddd",
+      "short": "S18_ESP_Hi",
       "package": "S18_ESP_Hi.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/esp-college/esp-hi"
+      "status": "audited",
+      "materials": 127,
+      "sheets": 5,
+      "source_url": "https://oshwhub.com/esp-college/esp-hi",
+      "local_uuid": "c760cd1ffa4f0e45e7bb6929b8ca3badeae65834f3267cab766b7c78802c67e0",
+      "boards": 4,
+      "board_materials": {
+        "ESP-Hi-MainBoard-V1_0": 39,
+        "ESP-Hi-MainBoard-V1_2": 34,
+        "ESP-Hi-MainBoard-V1_1": 34,
+        "ESP-Hi-ServoDogBoard-V1_0": 20
+      },
+      "bom_source": "primitives-per-board"
     },
     {
-      "id": "S19", "name": "Moji 2.0 小智AI桌面机器人", "path": "movecall/moji2",
-      "uuid": "506988101bcc4bb2b7382420751a0b7b", "short": "S19_Moji2",
+      "id": "S19",
+      "name": "Moji 2.0 小智AI桌面机器人",
+      "path": "movecall/moji2",
+      "uuid": "506988101bcc4bb2b7382420751a0b7b",
+      "short": "S19_Moji2",
       "package": "S19_Moji2.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/movecall/moji2"
+      "status": "audited",
+      "materials": 38,
+      "sheets": 1,
+      "source_url": "https://oshwhub.com/movecall/moji2",
+      "local_uuid": "ecb4c3f5effd2e8a20ed2775bd882038c6662eab7260924537f1fabc951b5dda"
     },
     {
-      "id": "S20", "name": "承载我所有幻想的键盘（主控板+方向键小板+音频板）", "path": "ran-pang/multifunctional-keyboard",
-      "uuid": "6f0c151b366d46fe90126093dd604afe", "short": "S20_Keyboard",
+      "id": "S20",
+      "name": "承载我所有幻想的键盘（主控板+方向键小板+音频板）",
+      "path": "ran-pang/multifunctional-keyboard",
+      "uuid": "6f0c151b366d46fe90126093dd604afe",
+      "short": "S20_Keyboard",
       "package": "S20_Keyboard.epro2",
-      "status": "downloaded", "materials": null, "sheets": null,
-      "source_url": "https://oshwhub.com/ran-pang/multifunctional-keyboard"
+      "status": "audited",
+      "materials": 181,
+      "sheets": 27,
+      "source_url": "https://oshwhub.com/ran-pang/multifunctional-keyboard",
+      "local_uuid": "2c941b0f8a63390403d521afee1bca54f073687b2e30024248a57cf4827d943a",
+      "boards": 11,
+      "board_materials": {
+        "01键盘--主控板V4": 69,
+        "02键盘--方向键小板": 7,
+        "03键盘--音频板V2": 27,
+        "04键盘--指示灯板": 2,
+        "05键盘--磁吸接口": 2,
+        "07键盘--圆灯板": 1,
+        "08键盘--USB板": 3,
+        "09旋钮--主控板V4": 52,
+        "10旋钮--电池灯光板": 3,
+        "11旋钮--屏幕排线转接板V2": 1,
+        "12接收器V2": 14
+      },
+      "bom_source": "primitives-per-board"
     }
   ]
 }

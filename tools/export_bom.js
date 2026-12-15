@@ -54,5 +54,8 @@ return {
   size: bom.size,
   saved,
   textLength: text.length,
+  // 完整文本：用户会话受路径白名单限制，saveFileToFileSystem 会返回 false，
+  // 此时由 Python 侧把 text 落盘，避免"导出成功但文件不存在"被当成 0 条物料。
+  text,
   preview: text.slice(0, 1500),
 };
