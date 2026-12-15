@@ -151,3 +151,8 @@
 - 技术进度：文档口径对齐——README/验收表测试数统一为 88；A2/A11 写清 18 条离线 + 8 条供应链的分层覆盖；roadmap 去掉已完成的注入补齐项；五板案例 README 补供应链规则覆盖说明。
 - 技术进度：按官方评审四段（目标用户场景 → 真实操作演示 → 完成情况 → 限制）重写 output/demo_script.md，命令清单与案例路径逐条核对存在；EDA 工程桥接段与模型解读段标注为可选。
 - 遗留问题：演示视频仍待本人录屏（分镜脚本已备）；tools/ 下 4 个早期 probe 脚本待清理或归档；在线商城接口待凭证；net 级一致性、极性/耐压/精度/功率裕量列入后续。
+
+- 技术进度：修复 GitHub Actions CI 连续三次失败。根因定位在 `bridge._norm_path`：原先用 `Path(path).resolve()` 归一工程路径，在 Linux/CI 上反斜杠不被识别为路径分隔符，`C:\Users\...` 被当成含反斜杠的相对路径拼到当前工作目录，与正斜杠写法归一后不相等，`test_bridge.py::test_norm_path_unifies_separator_and_case` 断言失败；Windows 本地两种斜杠都被 Path 接受，因此本地 88 全过而 CI 挂 1 条（1 failed, 87 passed）。
+- 关键决策：路径归一改为纯字符串处理（`\` 统一为 `/`、折叠重复分隔符、转小写），不再调用平台相关的 `resolve()`；会话匹配两端都是 EDA 返回的本机绝对路径，字符串级归一即可保证跨平台一致，避免在非 Windows 平台把 Windows 路径误判为相对路径。
+- 测试结果：本地全量 88 passed；修复提交 `3c51169` 推送后，CI run #4（Ubuntu + Python 3.12）同样 88 passed，工作流 success。
+- 遗留问题：演示视频待本人录屏；tools/ 早期 probe 脚本待归档；在线商城接口待凭证。
