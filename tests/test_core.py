@@ -250,6 +250,9 @@ def test_footprint_category_mismatch_flags_swap_only():
         # SOT 封装被三极管/二极管/逻辑 IC 共用，IC 挂 SOT 不判矛盾
         BomItem(designators=["U1"], comment="SN74LVC1G14", footprint="SOT-23-5",
                 mpn="IC-A", category="集成电路/模块", quantity=1),
+        # 钽电容（电容族子类）挂电容码封装 C0805：归一到电容族，不判矛盾
+        BomItem(designators=["C3"], comment="10uF 钽电容", footprint="C0805",
+                mpn="CAP-T", category="钽电容", quantity=1),
     ]
     flagged = {
         issue.designators[0]: issue.rule

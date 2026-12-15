@@ -6,7 +6,16 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from .model import PREFIX_CATEGORY, BomItem
+from .model import (
+    PREFIX_CATEGORY,
+    BomItem,
+    CAPACITOR_CATEGORIES,
+    DIODE_CATEGORIES,
+    TRANSISTOR_CATEGORIES,
+    FUSE_CATEGORIES,
+    base_category,
+    _category_by_text,
+)
 from .supplier import SupplierProvider, fetch_infos
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
@@ -222,10 +231,13 @@ def _parse_capacitor(text: str) -> Optional[float]:
 
 
 def _passive_canonical(text: str, category: str) -> Optional[float]:
-    """按器件类别选择电阻/电容解析；类别不明时返回 None，不猜。"""
+    """按器件类别选择电阻/电容解析；类别不明时返回 None，不猜。
+
+    电容族（普通/铝电解/钽/薄膜）都走同一容值解析；子类不改变数值单位口径。
+    """
     if category == "电阻":
         return _parse_resistor(text)
-    if category == "电容":
+    if category in CAPACITOR_CATEGORIES:
         return _parse_capacitor(text)
     return None
 
@@ -279,32 +291,27 @@ def _footprint_expected_categories(footprint: str) -> set[str]:
     return expected
 
 
-def _keyword_category(comment: str, value: str) -> str:
-    """按名称/参数里的关键词和单位推断分类；推断不出返回空串。"""
-    text = f"{comment} {value}".lower()
-    # 先剔除频率单位（MHz/kHz/GHz），避免 MHz 里的 mH 被误判为电感。
-    text = re.sub(r"\d\s*(m|k|g)\s*hz", " ", text)
-    if "buzzer" in text or "蜂鸣" in text:
-        return "蜂鸣器"
-    if "led" in text or "发光" in text:
-        return "发光二极管"
-    if "switch" in text or "按键" in text or "开关" in text:
-        return "按键/开关"
-    if "connector" in text or "排针" in text or "header" in text:
-        return "连接器/排针"
-    if re.search(r"\d\s*(k|m|u|µ)?\s*[Ωω]", text) or "电阻" in text:
+def _keyword_category(comment: str, value: str, footprint: str = "") -> str:
+    """按名称/参数/封装关键词推断分类；分类源与 model 保持一致，单一维护。
+
+    子类（钽电容、MOSFET、TVS…）也由 `_category_by_text` 返回；前缀矛盾比对时
+    再经 `base_category` 归一到父类，避免子类与前缀父类误报不符。
+    """
+    category = _category_by_text(comment, value, footprint)
+    if category:
+        return category
+    # model 电阻靠阻值单位/封装码识别；备注只写“电阻”二字时在此兜底。
+    if "电阻" in f"{comment} {value}".lower():
         return "电阻"
-    if re.search(r"\d\s*(u|µ|n|p)\s*f", text) or "电容" in text:
-        return "电容"
-    if re.search(r"\d\s*(u|n|m)\s*h", text) or "电感" in text:
-        return "电感"
     return ""
 
 
 # ---- 文档缺口规则的文本关键词（只在 BOM 文本可见范围内判定，不推断电路需求）----
 
-# 有极性器件类别：二极管、发光二极管；电解/钽电容再由文本关键词识别。
-_POLARITY_CATEGORIES = {"二极管", "发光二极管"}
+# 有极性器件类别：普通二极管、TVS/ESD 保护管、发光二极管，以及有极性的铝电解/钽电容。
+# 压敏电阻、薄膜电容、普通陶瓷(MLCC)电容、MOSFET/BJT、自恢复保险丝均无极性，不列在此处；
+# 电解/钽电容在旧数据分类为空时，仍由下面的文本关键词兜底识别。
+_POLARITY_CATEGORIES = {"二极管", "TVS/ESD 保护管", "发光二极管", "铝电解电容", "钽电容"}
 _POLARITY_NOTE_KEYS = ("极性", "正极", "负极", "阳极", "阴极", "anode", "cathode", "polarity")
 _ELECTROLYTIC_KEYS = ("电解", "钽", "铝电解", "tantalum", "electrolytic")
 
@@ -680,7 +687,7 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
-        if not skip_spec and not item.mpn and item.category == "电容" and _missing_capacitor_spec(desc_text):
+        if not skip_spec and not item.mpn and item.category in CAPACITOR_CATEGORIES and _missing_capacitor_spec(desc_text):
             issues.append(AuditIssue(
                 level="Info",
                 rule="param_spec_missing",
@@ -705,7 +712,9 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
             ))
 
         expected_categories = _footprint_expected_categories(item.footprint)
-        if expected_categories and item.category and item.category not in expected_categories:
+        # 子类先归一到父类再比封装族：如钽电容挂 C0603 封装，仍属电容族，不误报挂反。
+        item_base = base_category(item.category)
+        if expected_categories and item.category and item_base not in expected_categories:
             issues.append(AuditIssue(
                 level="Warning",
                 rule="footprint_category_mismatch",
@@ -744,8 +753,9 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
 
         if refs:
             prefix_cat = _prefix_category(refs[0])
-            keyword_cat = _keyword_category(item.comment, item.value)
-            if prefix_cat and keyword_cat and prefix_cat != keyword_cat:
+            keyword_cat = _keyword_category(item.comment, item.value, item.footprint)
+            # 前缀只到父类，关键词可能返回子类；两边都归一到父类再比较，避免同族误报。
+            if prefix_cat and keyword_cat and base_category(prefix_cat) != base_category(keyword_cat):
                 issues.append(AuditIssue(
                     level="Info",
                     rule="designator_prefix_mismatch",

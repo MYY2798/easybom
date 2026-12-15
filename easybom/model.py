@@ -115,6 +115,33 @@ EXTRA_PREFIX_CATEGORY = {
     "SSD": "连接器/接口",
 }
 
+# ---- 器件分类家族：子类归并到同一父类，规则按家族集合包含判断 ----
+# 位号前缀（R/C/D/Q/F）只能定位到父类；子类（钽电容、MOSFET、TVS…）由备注/参数/
+# 封装文本关键词识别。规则里凡是“电容族/二极管族…”的判断都用下面的集合包含，
+# 不要只匹配单个父类名，否则细分后的子类会漏判。
+CAPACITOR_CATEGORIES = {"电容", "铝电解电容", "钽电容", "薄膜电容"}
+DIODE_CATEGORIES = {"二极管", "TVS/ESD 保护管", "压敏电阻"}
+TRANSISTOR_CATEGORIES = {"三极管", "MOSFET 场效应管", "IGBT/可控硅"}
+FUSE_CATEGORIES = {"保险丝", "自恢复保险丝"}
+
+# 子类 -> 父类名：位号前缀与关键词做家族级比对时，先把两边归一到父类再比较。
+CATEGORY_BASE = {
+    "铝电解电容": "电容",
+    "钽电容": "电容",
+    "薄膜电容": "电容",
+    "TVS/ESD 保护管": "二极管",
+    "压敏电阻": "二极管",
+    "MOSFET 场效应管": "三极管",
+    "IGBT/可控硅": "三极管",
+    "自恢复保险丝": "保险丝",
+}
+
+
+def base_category(category: str) -> str:
+    """把子类归一到父类名；已是父类或空串时原样返回。"""
+    return CATEGORY_BASE.get(category, category)
+
+
 # 位号带板号前缀时（如 YR82、BYC4、AFB8），取末尾核心字母归类。
 CORE_PREFIX_CATEGORY = {
     "R": "电阻",
@@ -148,18 +175,65 @@ def _category_by_text(comment: str, value: str, footprint: str) -> str:
         return "蜂鸣器"
     if "ferrite" in text or "bead" in text or "磁珠" in text or re.search(r"^fb\d", footprint.lower()):
         return "磁珠"
-    if "led" in text or "发光" in text:
+    # 注意："OLED" 里含有 "led" 子串，直接 in 判断会把 OLED 屏误判成发光二极管；
+    # 这里用 (?<!o) 排除紧跟在字母 o 后面的 led，只匹配真正的 LED 字样。
+    if re.search(r"(?<!o)led", text) or "发光" in text:
         return "发光二极管"
+    # OLED/液晶/数码管属于显示模组，按模块归类，避免落到空分类。
+    if "oled" in text or "lcd" in text or "显示屏" in text or "数码管" in text:
+        return "集成电路/模块"
     if "switch" in text or "按键" in text or "开关" in text:
         return "按键/开关"
+    # 保护件优先于普通电阻/二极管：压敏电阻是无极性保护器件，不能被阻值正则归成电阻。
+    if "varistor" in text or "压敏" in text or re.search(r"\bmov\b", text):
+        return "压敏电阻"
+    # TVS/ESD 是瞬态抑制保护二极管；料号系列（SMBJ/SMCJ/P6KE 等）也按保护管归类。
+    if "tvs" in text or "esd" in text or "静电" in text or "瞬态抑制" in text \
+            or re.search(r"\b(smbj|smcj|p6ke|spg)\d", text):
+        return "TVS/ESD 保护管"
+
     # 注意：text 已做过 lower()，大写 Ω(U+03A9) 会被转成小写 ω，两类字符都要兼容。
     if re.search(r"\d\s*(k|m|u|µ)?\s*[Ωω]", text_no_freq) or "ohm" in text_no_freq \
             or re.search(r"^r0?\d{3}", footprint.lower()):
         return "电阻"
+
+    # 电容介质细分：先判有极性/特殊介质，最后才落到普通（陶瓷 MLCC）电容。
+    # 钽电容、铝电解有极性；薄膜(CBB)与普通 MLCC 无极性，极性规则据此区分。
+    if "钽" in text or "tantalum" in text:
+        return "钽电容"
+    if "电解" in text or "electrolytic" in text or "铝电解" in text:
+        return "铝电解电容"
+    if "cbb" in text or "薄膜" in text or "film capacitor" in text \
+            or "聚丙烯" in text or "polypropylene" in text:
+        return "薄膜电容"
     if re.search(r"\d\s*(u|µ|n|p)\s*f", text_no_freq) or re.search(r"^c0?\d{3}", footprint.lower()):
         return "电容"
+
     if re.search(r"\d\s*(u|n|m)\s*h", text_no_freq) or re.search(r"^l\d{3}", footprint.lower()):
         return "电感"
+
+    # 普通二极管（整流/开关/肖特基）；TVS/压敏已在上面优先判走。
+    if "diode" in text or "二极管" in text or "肖特基" in text or "schottky" in text \
+            or "整流" in text or "rectifier" in text or re.search(r"^sod", footprint.lower()):
+        return "二极管"
+
+    # 三极管族：先功率器件/场效应，最后回退普通双极型 BJT。
+    if "igbt" in text or "可控硅" in text or "晶闸管" in text or "triac" in text \
+            or re.search(r"\bscr\b", text):
+        return "IGBT/可控硅"
+    if "mosfet" in text or "场效应" in text or "mos 管" in text \
+            or re.search(r"[np]-mos", text) or "沟道" in text:
+        return "MOSFET 场效应管"
+    if "transistor" in text or "三极管" in text or "双极" in text \
+            or "npn" in text or "pnp" in text or "bjt" in text:
+        return "三极管"
+
+    # 保险丝族：自恢复(PPTC/PTC)与一次性(Fuse)区分，二者保护特性不同。
+    if "pptc" in text or "自恢复" in text or "自复" in text or "resettable" in text \
+            or "polyswitch" in text or "polyfuse" in text:
+        return "自恢复保险丝"
+    if "fuse" in text or "保险丝" in text or "熔断器" in text:
+        return "保险丝"
     # 频率数值只在未被剔除频率单位的文本上匹配，避免蜂鸣器等带标称频率的器件被误判为晶振。
     if "xtal" in text or "晶振" in text or "晶体" in text \
             or re.search(r"\d\s*(k|m)\s*hz", text_no_freq):
@@ -177,7 +251,9 @@ def _category_by_text(comment: str, value: str, footprint: str) -> str:
         return "电池"
     if "mic" in text or "麦克风" in text or "话筒" in text:
         return "麦克风"
-    if any(k in text for k in ["螺丝", "螺钉", "螺母", "铜柱", "支架", "mech", "m3"]):
+    # "m3" 是螺丝规格，需按词边界匹配，避免命中 STM32 这类芯片型号里的 m3 子串。
+    if any(k in text for k in ["螺丝", "螺钉", "螺母", "铜柱", "支架", "mech"]) \
+            or re.search(r"\bm3\b", text):
         return "结构件"
     return ""
 

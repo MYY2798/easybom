@@ -113,6 +113,13 @@ def test_capacitor_with_voltage_not_flagged():
     assert "param_spec_missing" not in _rules([item])
 
 
+def test_capacitor_subtype_without_voltage_flagged():
+    # 电容族子类（钽/电解/薄膜）同样按电容检查耐压，子类不能绕过参数完整性提示。
+    item = _item(["C1"], comment="10uF 钽电容", value="10uF", footprint="CASE-A",
+                 category="钽电容")
+    assert "param_spec_missing" in _rules([item])
+
+
 def test_passive_with_full_mpn_not_flagged_for_spec():
     # 有完整制造商料号时参数由料号承载，不再强制描述补精度/耐压，避免刷屏。
     item = _item(["R1"], comment="10kΩ", value="10kΩ", footprint="R0402",
@@ -142,6 +149,29 @@ def test_electrolytic_capacitor_flagged_but_mlcc_not():
     ceramic = _item(["C2"], comment="100nF", value="100nF", footprint="C0402",
                     category="电容")
     assert "polarity_note_missing" not in _rules([ceramic])
+
+
+def test_subtype_polarity_split():
+    # TVS/ESD 保护管与钽电容有极性，缺极性备注应提示；压敏、薄膜电容、MOSFET 无极性，不提示。
+    tvs = _item(["D2"], comment="ESD TVS 5V", value="5V", footprint="SOD-323",
+                category="TVS/ESD 保护管")
+    assert "polarity_note_missing" in _rules([tvs])
+
+    tantalum = _item(["C3"], comment="10uF 钽电容", value="10uF", footprint="CASE-A",
+                     category="钽电容")
+    assert "polarity_note_missing" in _rules([tantalum])
+
+    varistor = _item(["RV1"], comment="压敏电阻 5D471K", value="471K", footprint="RAD-5",
+                     category="压敏电阻")
+    assert "polarity_note_missing" not in _rules([varistor])
+
+    film = _item(["C4"], comment="100nF CBB 薄膜", value="100nF", footprint="RAD-5",
+                 category="薄膜电容")
+    assert "polarity_note_missing" not in _rules([film])
+
+    mosfet = _item(["Q1"], comment="MOSFET AO3400", value="AO3400", footprint="SOT-23",
+                   category="MOSFET 场效应管")
+    assert "polarity_note_missing" not in _rules([mosfet])
 
 
 # ---------- 料号疑似系列名 ----------
