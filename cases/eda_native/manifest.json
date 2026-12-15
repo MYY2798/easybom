@@ -184,8 +184,13 @@
       "sheets": 5,
       "source_url": "https://oshwhub.com/cyxsnbb666/xm_power_kit_v7",
       "local_uuid": "ce557c63c112fb088d77ce06ca3418b012c9b6f1d21354e119b26702d384f0f8",
-      "bom_source": "primitives",
-      "note": "原生 getBomFile 返回空表，改用图元聚合导出（428 个器件 → 109 行）"
+      "bom_source": "primitives-per-board",
+      "note": "原包 project 下有 4 块板，但 3 块面板屏无原理图器件，实际有物料的是 XM_Power_Kit；该板 20 条重复位号为真问题（17 条跨页独立编号 + 3 条同页重复放置），已逐条按页核对",
+      "boards": 1,
+      "board_materials": {
+        "XM_Power_Kit": 109
+      },
+      "materials_scope": "per_board_sum"
     },
     {
       "id": "S11",
