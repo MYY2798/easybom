@@ -125,11 +125,17 @@ def _run_cli(args: List[str], timeout: int = 120) -> Dict[str, Any]:
 
 
 def _norm_path(path: str | Path) -> str:
-    """规范化工程路径，用于跨会话匹配；统一斜杠并转小写。"""
-    try:
-        return Path(path).resolve().as_posix().lower()
-    except OSError:
-        return str(path).replace("\\", "/").lower()
+    """规范化工程路径，用于跨会话匹配；统一斜杠、折叠重复分隔符并转小写。
+
+    说明：这里不调用 ``Path.resolve()``。EDA 工程路径来自 Windows 本机，
+    若在 Linux/CI 等非 Windows 平台上直接 resolve，反斜杠不会被识别为
+    分隔符，Windows 绝对路径会被误当成相对路径拼上当前工作目录，导致
+    同一路径的两种写法归一后不相等。因此只做纯字符串级归一，保证跨平台一致。
+    """
+    text = str(path).replace("\\", "/")
+    # 折叠重复斜杠（含开头/结尾空段），保留盘符冒号本身。
+    parts = [part for part in text.split("/") if part != ""]
+    return "/".join(parts).lower()
 
 
 # ---------------------------------------------------------------------------
