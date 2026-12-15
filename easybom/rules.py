@@ -40,6 +40,43 @@ RULESET_LEVELS: Dict[str, str] = {
 }
 
 
+# 规则中文名：给采购核对表这类非技术读者看的表用，报告里仍保留英文规则键便于追溯。
+# 与 RULESET_LEVELS、SUPPLY_RULE_LEVEL 一一对应，新增规则时三处一起补。
+RULE_TITLES: Dict[str, str] = {
+    "quantity_invalid": "数量非法",
+    "quantity_unparseable": "数量无法识别",
+    "missing_purchase_info": "缺少采购信息",
+    "unresolved_placeholder": "料号未回填",
+    "missing_manufacturer_pn": "缺少制造商料号",
+    "missing_supplier_pn": "缺少供应商料号",
+    "missing_footprint": "缺少封装",
+    "missing_value": "缺少参数值",
+    "comment_value_mismatch": "备注与参数值不一致",
+    "footprint_category_mismatch": "封装与器件类别矛盾",
+    "missing_category": "缺少分类",
+    "quantity_ref_mismatch": "数量与位号数不一致",
+    "designator_prefix_mismatch": "位号前缀与类别不符",
+    "invalid_designator": "位号格式非法",
+    "duplicate_designator": "位号重复",
+    "designator_gap": "位号跳号",
+    "duplicate_part_row": "重复物料行",
+    "mpn_conflict": "同料号封装冲突",
+    "part_not_found": "料号查不到",
+    "part_lifecycle_risk": "停产或生命周期风险",
+    "stock_insufficient": "库存不足",
+    "moq_below": "低于起订量",
+    "price_missing": "缺少价格",
+    "single_source": "单一来源",
+    "rohs_risk": "RoHS 风险",
+    "footprint_supplier_mismatch": "官方封装与 BOM 不符",
+}
+
+
+def rule_title(rule: str) -> str:
+    """规则键转中文名；未登记时回退原键，避免核对表出现空标签。"""
+    return RULE_TITLES.get(rule, rule)
+
+
 def ruleset_info() -> str:
     """返回可写进报告的规则集说明，例如 ``v1.1.0（离线 18 条 / 供应链 8 条）``。
 

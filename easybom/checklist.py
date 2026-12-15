@@ -1,4 +1,10 @@
-"""采购核对表导出。"""
+"""采购核对表导出。
+
+表格给采购/硬件同事看，不是给规则引擎看，所以：
+- 规则名用中文（括号内附规则键，便于和审计报告对照）；
+- 空单元格统一写“—”，避免留白被当成“没问题”；
+- 列顺序按核对动作排：先看位号与数量，再看是什么料，最后看要确认什么。
+"""
 from __future__ import annotations
 
 import csv
@@ -6,44 +12,54 @@ from io import StringIO
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .model import BomItem
-from .rules import AuditIssue
+from .rules import AuditIssue, rule_title
 
 CHECKLIST_HEADERS = [
+    "序号",
     "位号",
+    "数量",
     "分类",
-    "备注/型号",
     "参数值",
     "封装",
     "制造商",
     "制造商料号",
     "供应商料号",
-    "数量",
-    "来源文件",
-    # 以下三列给出审计结论，让核对表同时作为“待办清单”使用：
-    "待确认项",
     "最高等级",
-    "行号",
+    "待确认项",
+    "原始行号",
+    "来源文件",
 ]
 
-# 等级排序：核对表只显示该行最严重的一级，避免采购同事逐条读规则。
+# 等级排序与中文显示：核对表按可读性优先，平台内部仍用 Error/Warning/Info。
 _LEVEL_ORDER = {"Error": 0, "Warning": 1, "Info": 2}
+_LEVEL_LABEL = {"Error": "错误", "Warning": "警告", "Info": "提示"}
+
+EMPTY = "—"
 
 
-def _row(item: BomItem, pending: str = "", level: str = "") -> List[str]:
+def _cell(value: object) -> str:
+    """空值统一占位符，避免 Excel 里一片空白分不清“没填”和“不用填”。"""
+    if value is None:
+        return EMPTY
+    text = str(value).strip()
+    return text if text else EMPTY
+
+
+def _row(index: int, item: BomItem, pending: str = EMPTY, level: str = EMPTY) -> List[str]:
     return [
-        ", ".join(item.designators),
-        item.category,
-        item.comment,
-        item.value,
-        item.footprint,
-        item.manufacturer,
-        item.mpn,
-        item.supplier_pn,
-        "" if item.quantity is None else f"{item.quantity:g}",
-        item.source_file,
-        pending,
+        str(index),
+        ", ".join(item.designators) or EMPTY,
+        EMPTY if item.quantity is None else f"{item.quantity:g}",
+        _cell(item.category),
+        _cell(item.value),
+        _cell(item.footprint),
+        _cell(item.manufacturer),
+        _cell(item.mpn),
+        _cell(item.supplier_pn),
         level,
-        "" if not item.row_number else str(item.row_number),
+        pending,
+        str(item.row_number) if item.row_number else EMPTY,
+        _cell(item.source_file),
     ]
 
 
@@ -63,16 +79,23 @@ def _issue_index(issues: Sequence[AuditIssue]) -> Tuple[Dict[str, Set[str]], Dic
     return rules_by_ref, level_by_ref
 
 
+def _pending_text(rules: Set[str]) -> str:
+    """待确认项写成「中文名（规则键）」并按中文名排序，便于阅读与筛选。"""
+    if not rules:
+        return EMPTY
+    return "；".join(f"{rule_title(rule)}（{rule}）" for rule in sorted(rules, key=rule_title))
+
+
 def build_checklist_csv(items: List[BomItem], issues: Optional[Sequence[AuditIssue]] = None) -> str:
     """生成 UTF-8 BOM 的采购核对表 CSV，便于 Excel 直接打开。
 
-    传入 ``issues`` 时追加待确认项与最高等级两列；不传则与旧版列一致（多一列空行号）。
+    传入 ``issues`` 时填写「最高等级 / 待确认项」；不传则两列写占位符，其余列一致。
     """
     rules_by_ref, level_by_ref = _issue_index(issues or [])
     buffer = StringIO()
     writer = csv.writer(buffer)
     writer.writerow(CHECKLIST_HEADERS)
-    for item in items:
+    for index, item in enumerate(items, start=1):
         rules: Set[str] = set()
         level = ""
         for ref in item.designators:
@@ -82,5 +105,7 @@ def build_checklist_csv(items: List[BomItem], issues: Optional[Sequence[AuditIss
                 not level or _LEVEL_ORDER.get(ref_level, 9) < _LEVEL_ORDER.get(level, 9)
             ):
                 level = ref_level
-        writer.writerow(_row(item, "、".join(sorted(rules)), level))
+        writer.writerow(
+            _row(index, item, _pending_text(rules), _LEVEL_LABEL.get(level, EMPTY))
+        )
     return "\ufeff" + buffer.getvalue()
