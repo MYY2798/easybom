@@ -124,7 +124,8 @@ def _category_by_text(comment: str, value: str, footprint: str) -> str:
         return "发光二极管"
     if "switch" in text or "按键" in text or "开关" in text:
         return "按键/开关"
-    if re.search(r"\d\s*(k|m|u|µ)?\s*Ω", text_no_freq) or "ohm" in text_no_freq \
+    # 注意：text 已做过 lower()，大写 Ω(U+03A9) 会被转成小写 ω，两类字符都要兼容。
+    if re.search(r"\d\s*(k|m|u|µ)?\s*[Ωω]", text_no_freq) or "ohm" in text_no_freq \
             or re.search(r"^r0?\d{3}", footprint.lower()):
         return "电阻"
     if re.search(r"\d\s*(u|µ|n|p)\s*f", text_no_freq) or re.search(r"^c0?\d{3}", footprint.lower()):

@@ -143,3 +143,11 @@
 - 测试结果：本轮只改文档/许可/工作流，未动业务代码；离线 pytest 基线仍为 `87 passed`。CI 跑同一离线套件，模型层在无密钥环境走本地回退路径，工作流内不配置任何模型密钥。
 - 关键决策：LICENSE 选用 MIT，版权人写 `EasyBOM contributors`，不写真实姓名/手机号；CI 只跑离线回归，真实商城与模型接口不进工作流。
 - 遗留问题：演示视频未录（分镜脚本已在仓库，需本人录屏）；五板注入方案仍缺 `quantity_unparseable`、`footprint_category_mismatch` 与 8 条供应链规则；`tools/` 下 4 个早期 probe 脚本待清理或归档。
+
+- 技术进度：五板注入方案补齐剩余两条离线规则——board3 R5 数量列改「3只」命中 quantity_unparseable；board4 R1 电阻行封装改 C0603 命中 footprint_category_mismatch。至此 18 条离线规则全部进入五板注入方案，manifest 条目 14/5/4/4/3，声明规则在副本上逐条断言命中；8 条供应链规则依赖数据源字段，不进 XLSX 注入，由 test_supplier.py 与本地目录样例离线复现。
+- 关键决策：修复分类推断的 Ω/ω 兼容——文本先 lower() 后大写 Ω(U+03A9) 转小写 ω，电阻正则只匹配大写 Ω 会漏判；model.py 与 rules.py 关键词正则改为字符类 [Ωω]，两类字形都匹配；补一条分类回归（510kΩ / 10kω 均判电阻）。
+- 测试结果：全量 pytest 88 passed。五板原始/副本分级计数（Error/Warning/Info）：board1 0/2/1 → 3/13/2；board2 1/7/8 → 4/12/9；board3 0/29/6 → 1/31/7；board4 0/18/24 → 2/22/24；board5 0/77/58 → 0/78/59。
+- 观察：board5 原始板 SC37（comment 100kΩ、footprint C0402）在 Ω 兼容修复后被报 footprint_category_mismatch（Warning，提示人工核对封装与参数是否挂反）；board2 原始板 U7 在源 BOM 单元格内重复，命中 duplicate_designator Error，属源数据自身情况，非注入引入。
+- 技术进度：文档口径对齐——README/验收表测试数统一为 88；A2/A11 写清 18 条离线 + 8 条供应链的分层覆盖；roadmap 去掉已完成的注入补齐项；五板案例 README 补供应链规则覆盖说明。
+- 技术进度：按官方评审四段（目标用户场景 → 真实操作演示 → 完成情况 → 限制）重写 output/demo_script.md，命令清单与案例路径逐条核对存在；EDA 工程桥接段与模型解读段标注为可选。
+- 遗留问题：演示视频仍待本人录屏（分镜脚本已备）；tools/ 下 4 个早期 probe 脚本待清理或归档；在线商城接口待凭证；net 级一致性、极性/耐压/精度/功率裕量列入后续。

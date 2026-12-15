@@ -274,7 +274,7 @@ def _keyword_category(comment: str, value: str) -> str:
         return "按键/开关"
     if "connector" in text or "排针" in text or "header" in text:
         return "连接器/排针"
-    if re.search(r"\d\s*(k|m|u|µ)?\s*Ω", text) or "电阻" in text:
+    if re.search(r"\d\s*(k|m|u|µ)?\s*[Ωω]", text) or "电阻" in text:
         return "电阻"
     if re.search(r"\d\s*(u|µ|n|p)\s*f", text) or "电容" in text:
         return "电容"

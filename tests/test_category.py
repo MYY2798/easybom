@@ -7,6 +7,12 @@ def test_resistor_with_board_prefix():
     assert infer_category(["YR82"], "4.7kΩ", "", "R0402") == "电阻"
 
 
+def test_resistor_ohm_symbol_lowercase_compatible():
+    # 文本进入分类前会被 lower()，大写 Ω(U+03A9) 会转成小写 ω；两种字形都必须识别为电阻。
+    assert infer_category(["R1"], "510kΩ", "", "C0603") == "电阻"
+    assert infer_category(["R1"], "10kω", "", "C0603") == "电阻"
+
+
 def test_capacitor_with_board_prefix():
     assert infer_category(["YC13"], "1uF", "", "C0402") == "电容"
 

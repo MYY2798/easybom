@@ -267,6 +267,14 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "field": COL_NAME,
             "reason": "该行料号与供应商料号本就为空，清空名称后四字段全空，演示无法采购核对。",
         },
+        {
+            "target": "R5",
+            "rule": "quantity_unparseable",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": "3只",
+            "reason": "数量列填了中文单位「只」，解析不出纯数字，演示数量无法识别 Warning（区别于真正留空）。",
+        },
     ],
     "board4": [
         {
@@ -293,6 +301,14 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "field": COL_DESIGNATOR,
             "value": "U9",
             "reason": "电阻参数却改用 U 前缀，演示位号前缀与器件类别不符。",
+        },
+        {
+            "target": "R1",
+            "rule": "footprint_category_mismatch",
+            "action": "set_field",
+            "field": COL_FOOTPRINT,
+            "value": "C0603",
+            "reason": "电阻行挂到电容封装族 C0603，演示封装与器件类别矛盾，提示核对封装是否选错。",
         },
     ],
     "board5": [
