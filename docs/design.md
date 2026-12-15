@@ -27,7 +27,7 @@ EDA 工程 / BOM 文件
 | `easybom.checklist` | 采购核对表 CSV：按核对动作排列列序，中文规则名 + 建议动作，空值统一占位符 |
 | `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` / `checklist` / `audit-project` |
 | `easybom.bridge` | EDA CLI / `.eprj3` 接入：会话复用与回收、跨页遍历导出、跨页去重合并 |
-| `easybom.ai` | 可选大模型解读适配器；未配置密钥时回退本地规则建议，不阻塞主流程 |
+| `easybom.ai` | 可选大模型复核适配器；规则引擎定级为准，模型复核规则结果并在问题相关物料行上补充待核对线索，不新增定级；未配置密钥时回退本地规则建议，不阻塞主流程 |
 | `easybom.supplier` | 供应链数据接入层：`SupplierProvider` 协议 + `NullProvider`（默认，不联网）+ `CatalogProvider`（本地 JSON，格式同接口）；接入商城接口只需实现 `lookup()` |
 
 ## 3. 内部归一字段
@@ -51,7 +51,7 @@ EDA 工程 / BOM 文件
 - **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、封装族与器件类别矛盾（`footprint_category_mismatch`）、位号格式非法（`invalid_designator`）、零数量未标注 DNP/选装（`zero_qty_unmarked`）、替代料缺批准状态与适用条件（`alternative_missing_condition`）、料号疑似只写系列名缺完整后缀（`mpn_series_only`）；
 - **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）、已标注 DNP/选装的装配变体（`dnp_marked`）、电阻电容关键参数不完整（`param_spec_missing`）、极性器件未注明方向（`polarity_note_missing`）。
 
-每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾逐条归纳整改建议，未接入时回退本地规则摘要。
+每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾复核规则命中项、逐条给整改动作，并在问题相关物料行上列出补充观察（仅作待人工核对线索，不作定级），未接入时回退本地规则摘要。
 
 规则集带版本号（`RULESET_VERSION`），各级别条数由登记表实时计算，写进报告的来源追踪段；32 条规则各有中文名（`RULE_TITLES`）和一句建议动作（`RULE_ACTIONS`），供采购核对表使用，报告正文仍保留规则键以便追溯。
 

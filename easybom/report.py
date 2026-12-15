@@ -40,7 +40,7 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
                  supply_status: str = "") -> str:
     counts = summarize_issues(issues)
     # 模型先调用一次：来源追踪段要写清这段解读出自哪家模型，正文再复用同一结果。
-    ai_result = ai_adapter.summarize_issues(issues, source_name) if issues else None
+    ai_result = ai_adapter.summarize_issues(issues, source_name, items) if issues else None
     lines = ["# EasyBOM 物料审计报告", ""]
     if source_name:
         lines.append(f"- 工程/BOM：`{source_name}`")

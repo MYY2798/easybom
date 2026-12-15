@@ -118,7 +118,7 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
     """生成单工程物料审计 HTML 报告。"""
     counts = summarize_issues(issues)
     # 模型只调用一次：来源追踪段与 AI 段共用同一结果。
-    ai_result = ai_adapter.summarize_issues(issues, source_name) if issues else None
+    ai_result = ai_adapter.summarize_issues(issues, source_name, items) if issues else None
     body_parts = ["<h1>EasyBOM 物料审计报告</h1>", '<div class="meta">']
     if source_name:
         body_parts.append(f"<p>工程/BOM：{_esc(source_name)}</p>")

@@ -1,7 +1,8 @@
 """可选大模型解读适配器。
 
 设计原则：
-- 规则审计始终离线运行；模型只负责把规则结果整理成中文解读；
+- 规则审计始终离线运行、定级权在规则引擎；模型只复核规则结果，并在问题相关的
+  物料行上补充值得人工核对的线索，不新增 Error/Warning/Info 定级，也不绕过规则下结论；
 - 未配置环境变量时自动回退，不阻塞 CLI；
 - 支持主用 + 备选两家候选，按顺序尝试：主用失败自动切备选，都失败再回退本地规则摘要；
 - 两家都走 OpenAI 兼容的 `/chat/completions`，因此换厂商只需改环境变量，不改代码；
@@ -13,7 +14,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -126,33 +127,73 @@ def fallback_summary(issues: List[AuditIssue]) -> str:
     )
 
 
-def _build_prompt(issues: List[AuditIssue], context: str = "") -> str:
+def _related_items(issues: List[AuditIssue], items: Optional[List[Any]]) -> List[Any]:
+    """挑出规则命中位号涉及的物料行，作为模型复核的原始上下文。
+
+    大板行数多，不把全部物料塞进提示词；只附问题定位到位号的行，模型补充观察
+    也只在这些行内提出，避免对没看过的物料下判断。规则没定位到位号时，回退取
+    前若干行，保证上下文不是空表。
+    """
+    if not items:
+        return []
+    refs: set = set()
+    for issue in issues:
+        refs.update(issue.designators)
+    related = [item for item in items if refs & set(item.designators)]
+    if not related:
+        related = items[:50]
+    return related
+
+
+def _build_prompt(issues: List[AuditIssue], context: str = "", items: Optional[List[Any]] = None) -> str:
     lines = [
-        "你是硬件 BOM 审计助手。只根据下面的规则审计结果做中文归纳，不要推荐替代料，不要修改电路或 PCB。",
+        "你是硬件 BOM 审计助手。规则引擎已完成定级，你只复核规则结果并在问题相关物料行上补充待核对线索；"
+        "不要新增问题级别，不要推荐替代料，不要修改电路或 PCB。",
     ]
     if context:
         lines.append(f"工程背景：{context}")
-    lines.append("审计结果：")
+    lines.append("规则审计结果（定级以规则引擎为准）：")
     for issue in issues:
         refs = ", ".join(issue.designators) or "—"
         lines.append(f"- [{issue.level}] {issue.rule} | 位号：{refs} | {issue.message} | 规则兜底建议：{issue.suggestion}")
+
+    related = _related_items(issues, items)
+    if related:
+        lines.append("")
+        lines.append("问题相关物料行字段（仅供核对，空值记 —；不得据此编造料号、库存、价格或规格书结论）：")
+        for item in related:
+            qty = item.quantity if item.quantity is not None else "—"
+            lines.append(
+                f"- 位号：{item.designator_text or '—'} | 分类：{item.category or '—'} | "
+                f"备注：{item.comment or '—'} | 值：{item.value or '—'} | 封装：{item.footprint or '—'} | "
+                f"制造商料号：{item.mpn or '—'} | 供应商料号：{item.supplier_pn or '—'} | 数量：{qty}"
+            )
+
+    lines.append("")
+    lines.append("请输出两部分：")
     lines.append(
-        "请输出：1) 风险优先级（按 Error → Warning → Info 排序，说明先处理哪些）；"
-        "2) 需要人工确认的器件及原因；"
-        "3) 整改建议：Error 与 Warning 按位号逐条给出可执行动作（如补料号、核对数量、合并相同料号行、更正位号前缀或格式等）；"
-        "Info 类为规范提示，合并成一段归纳即可，不必逐条展开，控制整体篇幅。"
-        "不要推荐替代料，不要修改电路或 PCB。"
+        "1) 规则复核动作：按 Error → Warning → Info 排序，逐条给出可执行动作"
+        "（如补料号、核对数量、合并相同料号行、更正位号前缀或格式等）；Info 类合并归纳即可。"
+    )
+    lines.append(
+        "2) 补充观察：仅基于上面给出的物料行字段，列出规则未覆盖、但值得人工核对的疑点"
+        "（如备注与参数值矛盾、料号格式可疑、参数文字含糊），每条注明对应位号；没有就写「无补充观察」。"
+    )
+    lines.append(
+        "约束：补充观察只是待人工核对的线索，不是定级结论；不要推荐替代料，"
+        "不要编造库存/价格/规格书结论，不要修改电路或 PCB。"
     )
     return "\n".join(lines)
 
 
-def _payload(provider: _Provider, issues: List[AuditIssue], context: str) -> Dict[str, Any]:
+def _payload(provider: _Provider, issues: List[AuditIssue], context: str,
+             items: Optional[List[Any]] = None) -> Dict[str, Any]:
     """构造 Chat Completions 请求体；厂商专有参数只在对应端点上加。"""
     payload: Dict[str, Any] = {
         "model": provider.model,
         "messages": [
             {"role": "system", "content": "你是严谨的硬件工程物料审计助手，表达简洁、保守。"},
-            {"role": "user", "content": _build_prompt(issues, context)},
+            {"role": "user", "content": _build_prompt(issues, context, items)},
         ],
         "temperature": 0.2,
         # 大板问题较多时逐条建议需要更大额度，避免正文在中途被截断。
@@ -201,8 +242,13 @@ def _exc_text(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
-    """依次尝试主用与备选候选，首个成功即返回；全部失败回退本地摘要。"""
+def summarize_issues(issues: List[AuditIssue], context: str = "",
+                     items: Optional[List[Any]] = None) -> AIResult:
+    """依次尝试主用与备选候选，首个成功即返回；全部失败回退本地摘要。
+
+    ``items`` 为原始物料行列表，可选传入：模型只在规则命中位号相关的行上复核与
+    补充线索；不传时行为与旧版一致，只基于规则结果归纳。
+    """
     providers = _providers()
     if not providers:
         return AIResult(available=False, summary=fallback_summary(issues), provider="offline-rules")
@@ -210,7 +256,7 @@ def summarize_issues(issues: List[AuditIssue], context: str = "") -> AIResult:
     attempts: List[str] = []
     for index, provider in enumerate(providers):
         try:
-            body = _request_chat(provider, _payload(provider, issues, context))
+            body = _request_chat(provider, _payload(provider, issues, context, items))
             summary = body["choices"][0]["message"]["content"].strip()
         except (URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
             # json.JSONDecodeError 是 ValueError 子类，已被一并覆盖。

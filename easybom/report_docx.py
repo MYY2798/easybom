@@ -127,7 +127,7 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
     """生成单工程物料审计 Word 文档。"""
     counts = summarize_issues(issues)
     # 模型只调用一次：来源追踪段与 AI 段共用同一结果，不做重复计费。
-    ai_result = ai_adapter.summarize_issues(issues, source_name) if issues else None
+    ai_result = ai_adapter.summarize_issues(issues, source_name, items) if issues else None
     doc = _new_document()
     _add_title(doc, "EasyBOM 物料审计报告")
 

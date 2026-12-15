@@ -5,7 +5,8 @@ from urllib.error import URLError
 import easybom.ai as ai_module
 from easybom.ai import summarize_issues
 from easybom.io import load_bom
-from easybom.rules import audit_items
+from easybom.model import BomItem
+from easybom.rules import AuditIssue, audit_items
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_KEYS = (
@@ -146,3 +147,56 @@ def test_duplicate_provider_config_collapses(monkeypatch):
     monkeypatch.setenv("EASYBOM_AI_BACKUP_MODEL", "same-model")
 
     assert len(ai_module._providers()) == 1
+
+
+def _board_items():
+    return load_bom(ROOT / "cases" / "problem_board.csv")
+
+
+def test_prompt_includes_related_material_rows(monkeypatch):
+    """传入物料行后，问题相关行的字段进入提示词，并保留两段式复核与约束。"""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("EASYBOM_AI_BASE_URL", "https://primary.example.com/v1")
+    monkeypatch.setenv("EASYBOM_AI_API_KEY", "sk-primary")
+    monkeypatch.setenv("EASYBOM_AI_MODEL", "primary-model")
+
+    captured = {}
+
+    def fake_request(provider, payload):
+        captured["content"] = payload["messages"][1]["content"]
+        return _ok_body("复核输出")
+
+    monkeypatch.setattr(ai_module, "_request_chat", fake_request)
+
+    summarize_issues(_issue_list(), "测试工程", _board_items())
+
+    content = captured["content"]
+    assert "问题相关物料行字段" in content
+    # 命中位号的物料行字段进入提示词
+    assert "R1" in content and "0603" in content
+    # 两段式输出与保守约束保留
+    assert "规则复核动作" in content
+    assert "补充观察" in content
+    assert "不要推荐替代料" in content
+
+
+def test_prompt_without_items_skips_material_table():
+    """不传物料行时不附物料表段，行为与旧版一致。"""
+    prompt = ai_module._build_prompt(_issue_list(), "测试工程")
+    assert "问题相关物料行字段" not in prompt
+    assert "规则复核动作" in prompt
+
+
+def test_related_items_filters_by_designator():
+    """只保留规则命中位号对应的物料行。"""
+    r1 = BomItem(designators=["R1"], value="10k", footprint="0603")
+    c1 = BomItem(designators=["C1"], value="10uF", footprint="0805")
+    issues = [AuditIssue(level="Warning", rule="demo", designators=["R1"], message="m", suggestion="s")]
+    assert ai_module._related_items(issues, [r1, c1]) == [r1]
+
+
+def test_related_items_falls_back_when_no_designator():
+    """规则没定位到位号时，回退取前 50 行，避免上下文空表。"""
+    items = [BomItem(designators=[f"R{i}"]) for i in range(60)]
+    issues = [AuditIssue(level="Info", rule="demo", designators=[], message="m", suggestion="s")]
+    assert len(ai_module._related_items(issues, items)) == 50

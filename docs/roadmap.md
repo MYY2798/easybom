@@ -14,7 +14,7 @@
 
 ### 已确定边界
 
-- 大模型只做**审计结果解读、报告归纳、改进建议润色**；
+- 大模型只做**规则结果复核、报告归纳、补充待人工核对的线索**；定级权始终在离线规则引擎，模型不新增问题级别、不绕过规则下结论；
 - 不让模型自动选料、推荐替代料、改写电路、修改 PCB；
 - 规则引擎离线可跑；未配置模型密钥时，CLI 主流程必须正常输出报告；
 - 模型适配器采用 OpenAI 兼容接口；首选 DeepSeek，备选智谱 GLM（`glm-4-flash`，免费稳定档）；
@@ -29,7 +29,7 @@
 - `EASYBOM_AI_BACKUP_BASE_URL` / `_API_KEY` / `_MODEL` / `_PROVIDER` / `_THINKING`：备选厂商同名字段，留空则不启用备选；
 - `EASYBOM_AI_THINKING`：思考开关 `auto`/`off`/`on`，`auto` 仅对 DeepSeek 端点关思考；
 - `EASYBOM_AI_TIMEOUT`：单次请求超时秒数，默认 45；
-- `easybom.ai.summarize_issues(issues, context)`：返回中文解读；按 主用 → 备选 顺序尝试，全部失败时回退本地规则摘要。
+- `easybom.ai.summarize_issues(issues, context, items=None)`：返回中文解读；`items` 为原始物料行，模型只在规则命中位号相关行上复核与补充线索；按 主用 → 备选 顺序尝试，全部失败时回退本地规则摘要。
 
 ## 3. 五块测试板规划
 
