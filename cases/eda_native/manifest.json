@@ -60,10 +60,17 @@
       "short": "S03_ESP_VoCat",
       "package": "S03_ESP_VoCat.epro2",
       "status": "audited",
-      "materials": 54,
+      "materials": 74,
       "sheets": 6,
       "source_url": "https://oshwhub.com/esp-college/echoear",
-      "local_uuid": "4b2d226c5fb732c541074d3bb9ef7c23e61e3af7a7a5bd9b573c3a6f87a4b50d"
+      "local_uuid": "4b2d226c5fb732c541074d3bb9ef7c23e61e3af7a7a5bd9b573c3a6f87a4b50d",
+      "boards": 3,
+      "board_materials": {
+        "ESP-VoCat-BaseBoard-V1_0": 32,
+        "ESP-VoCat-CoreBoard-V1_0": 33,
+        "ESP-VoCat-MicBoard-V1_0": 9
+      },
+      "bom_source": "primitives-per-board"
     },
     {
       "id": "S04",
