@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 58 passed
+# 跑离线回归测试，预期 61 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -43,7 +43,7 @@ python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.html
 
-# 全规则演示板：v1 埋入全部 16 类问题，修订后 v2 清零，再做改版对比
+# 全规则演示板：v1 埋入演示规则集内的问题，修订后 v2 清零，再做改版对比
 python -m easybom audit cases/demo_all_v1.csv -o output/demo_all_v1_audit.docx
 python -m easybom audit cases/demo_all_v2.csv -o output/demo_all_v2_audit.docx
 python -m easybom diff cases/demo_all_v1.csv cases/demo_all_v2.csv -o output/demo_all_diff.docx
@@ -86,10 +86,10 @@ results, evidences = load_projects_bom(["甲.eprj3", "乙.eprj3"])
 | 干净最小系统板 | `cases/clean_minimal_board.csv` | 展示无明显问题时的审计报告 |
 | 问题板 | `cases/problem_board.csv` | 命中重复位号、缺封装、数量异常、缺参数值 |
 | 改版对比 | `cases/board_v1.csv` / `cases/board_v2.csv` | 展示新增、删除、改值和位号变化 |
-| 全规则演示板 | `cases/demo_all_v1.csv` / `cases/demo_all_v2.csv` | v1 一块极简板埋入全部 16 类问题，v2 逐条修订后清零，用于演示审计→改版→复核→对比闭环 |
+| 全规则演示板 | `cases/demo_all_v1.csv` / `cases/demo_all_v2.csv` | v1 一块极简板埋入演示规则集内的问题，v2 逐条修订后清零，用于演示审计→改版→复核→对比闭环 |
 | 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
 
-缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖全部 16 类审计规则，清单逐条记录规则、目标位号、改动前后与原因：
+缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖已登记审计规则，清单逐条记录规则、目标位号、改动前后与原因：
 
 ```powershell
 # 生成指定板缺陷副本与注入清单（产物落在 output/，不入库）
@@ -137,7 +137,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`58 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中全部规则 / v2 清零的回归断言。
+预期结果：`61 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -149,7 +149,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 58 passed
+pytest -q                      # 预期 61 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
@@ -174,7 +174,7 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 ### 3. 模型解读（可选）
 
 - 适配器走 OpenAI 兼容 `/chat/completions`；已验证一家厂商：DeepSeek `deepseek-flash`。
-- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=1600`，超时 20 秒；Error/Warning 逐条给整改动作、Info 合并归纳，避免大板输出超长截断。未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
+- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=1600`，超时默认 45 秒（`EASYBOM_AI_TIMEOUT` 可调）；Error/Warning 逐条给整改动作、Info 合并归纳，避免大板输出超长截断。未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
 - 密钥只放本地 `.env` 或环境变量，不写入仓库、日记与报告。
 
 ## 推进路线

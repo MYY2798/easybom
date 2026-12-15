@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from easybom.checklist import build_checklist_csv
 from easybom.cli import main
 from easybom.diff import diff_items
@@ -193,6 +195,67 @@ def test_group_issues_aggregates_by_rule():
     assert groups["missing_footprint"].designators == ["C2", "R1"]  # 自然序，前缀 C 先于 R
     assert groups["missing_footprint"].row_numbers == [2, 5]
     assert groups["duplicate_designator"].count == 1
+
+
+def test_passive_value_equivalence():
+    from easybom.rules import (
+        _parse_capacitor,
+        _parse_resistor,
+        _passive_canonical,
+        _passive_equivalent,
+    )
+
+    # 电阻：k/Ω/三位数码法/纯欧姆 写法应归一到同一欧姆值
+    assert _parse_resistor("10k") == 10_000
+    assert _parse_resistor("10kΩ") == 10_000
+    assert _parse_resistor("103") == 10_000
+    assert _parse_resistor("10000Ω") == 10_000
+    # 电容：nF/uF/pF/三位数码法 应归一到同一法拉值（浮点尾差用近似比较）
+    assert _parse_capacitor("100nF") == pytest.approx(100e-9)
+    assert _parse_capacitor("0.1uF") == pytest.approx(100e-9)
+    assert _parse_capacitor("104") == pytest.approx(100e-9)
+
+    # 写法不同但数值等价 -> 等价；1K(1000Ω) 与 10kΩ(10000Ω) 不等价
+    assert _passive_equivalent("10k", "10kΩ", "电阻")
+    assert _passive_equivalent("100nF", "0.1uF", "电容")
+    assert not _passive_equivalent("1K", "10kΩ", "电阻")
+    # 类别不明时不猜，返回 None
+    assert _passive_canonical("10k", "") is None
+
+
+def test_mismatch_ignores_unit_equivalent_passive():
+    # 10k 与 10kΩ、100nF 与 0.1uF 仅单位/写法不同，不应报 comment/value 不一致。
+    items = [
+        BomItem(designators=["R1"], comment="10k", value="10kΩ", footprint="R0402",
+                mpn="RES-A", category="电阻", quantity=1),
+        BomItem(designators=["C1"], comment="100nF", value="0.1uF", footprint="C0402",
+                mpn="CAP-A", category="电容", quantity=1),
+    ]
+    rules = {issue.rule for issue in audit_items(items)}
+    assert "comment_value_mismatch" not in rules
+
+
+def test_footprint_category_mismatch_flags_swap_only():
+    items = [
+        # 电阻却挂电容码封装 C0603 -> 报封装类别矛盾
+        BomItem(designators=["R1"], comment="10kΩ", footprint="C0603",
+                mpn="RES-A", category="电阻", quantity=1),
+        # 电容却挂电阻码封装 R0402 -> 报封装类别矛盾
+        BomItem(designators=["C1"], comment="100nF", footprint="R0402",
+                mpn="CAP-A", category="电容", quantity=1),
+        # 封装与类别一致 -> 不报
+        BomItem(designators=["R2"], comment="10kΩ", footprint="R0603",
+                mpn="RES-B", category="电阻", quantity=1),
+        # SOT 封装被三极管/二极管/逻辑 IC 共用，IC 挂 SOT 不判矛盾
+        BomItem(designators=["U1"], comment="SN74LVC1G14", footprint="SOT-23-5",
+                mpn="IC-A", category="集成电路/模块", quantity=1),
+    ]
+    flagged = {
+        issue.designators[0]: issue.rule
+        for issue in audit_items(items)
+        if issue.rule == "footprint_category_mismatch"
+    }
+    assert set(flagged) == {"R1", "C1"}
 
 
 def test_xlsx_reads_all_sheets(tmp_path):

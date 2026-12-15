@@ -7,7 +7,7 @@ from easybom.rules import audit_items
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "cases"
 
-# 16 类离线规则，演示板 v1 应全部命中
+# 演示板 v1 应命中以下规则集（quantity_unparseable 未纳入演示全集）
 ALL_RULES = {
     "quantity_invalid",
     "missing_purchase_info",
@@ -20,6 +20,7 @@ ALL_RULES = {
     "designator_gap",
     "quantity_ref_mismatch",
     "mpn_conflict",
+    "footprint_category_mismatch",
     "invalid_designator",
     "missing_supplier_pn",
     "missing_category",

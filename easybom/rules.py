@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .model import PREFIX_CATEGORY, BomItem
 
@@ -40,6 +40,66 @@ def _normalize_value(text: str) -> str:
     return re.sub(r"\s+", "", text.lower().replace("Ω", "ohm"))
 
 
+# ---- 被动器件参数归一：电阻(Ω)、电容(F) 不同写法换算成基数单位数值，仅用于一致性比对 ----
+
+_RESISTOR_UNIT = {"m": 1e-3, "k": 1e3, "meg": 1e6, "": 1.0}
+_CAPACITOR_UNIT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0}
+
+
+def _parse_resistor(text: str) -> Optional[float]:
+    """解析电阻文本为欧姆值；识别不出返回 None。
+
+    覆盖写法：10k / 10kΩ / 10K / 10000Ω / 4.7MΩ；三位数码法 103 = 10×10³ Ω。
+    """
+    raw = re.sub(r"\s+", "", text.lower().replace("ω", "ohm"))
+    if not raw:
+        return None
+    code = re.match(r"^(\d{3})$", raw)
+    if code:
+        sig, exp = int(code.group(1)[:2]), int(code.group(1)[2])
+        return sig * 10 ** exp
+    match = re.match(r"^(\d+(?:\.\d+)?)(m|k|meg)?(?:ohm|r)?$", raw)
+    if not match:
+        return None
+    return float(match.group(1)) * _RESISTOR_UNIT[match.group(2) or ""]
+
+
+def _parse_capacitor(text: str) -> Optional[float]:
+    """解析电容文本为法拉值；识别不出返回 None。
+
+    覆盖写法：100nF / 0.1uF / 100000pF / 22uF；三位数码法 104 = 10×10⁴ pF。
+    """
+    raw = re.sub(r"\s+", "", text.lower().replace("µ", "u"))
+    if not raw:
+        return None
+    code = re.match(r"^(\d{3})$", raw)
+    if code:
+        sig, exp = int(code.group(1)[:2]), int(code.group(1)[2])
+        return sig * 10 ** exp * 1e-12
+    match = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)?f?$", raw)
+    if not match:
+        return None
+    return float(match.group(1)) * _CAPACITOR_UNIT[match.group(2) or ""]
+
+
+def _passive_canonical(text: str, category: str) -> Optional[float]:
+    """按器件类别选择电阻/电容解析；类别不明时返回 None，不猜。"""
+    if category == "电阻":
+        return _parse_resistor(text)
+    if category == "电容":
+        return _parse_capacitor(text)
+    return None
+
+
+def _passive_equivalent(left: str, right: str, category: str) -> bool:
+    """两条被动器件参数是否等价（同量级数值一致，容差 2%）；任一解析不出则视为不等价。"""
+    a = _passive_canonical(left, category)
+    b = _passive_canonical(right, category)
+    if a is None or b is None:
+        return False
+    return abs(a - b) <= max(1e-12, 0.02 * max(abs(a), abs(b)))
+
+
 def _prefix_category(designator: str) -> str:
     """按位号字母前缀推断分类；前缀未登记时返回空串。"""
     match = re.match(r"^([A-Za-z]+)", designator)
@@ -58,6 +118,26 @@ def _footprint_family(footprint: str) -> str:
     """取封装主类型（按 -/_ 切分的首段），忽略长宽尺寸与平台序号后缀。"""
     base = _normalize_footprint(footprint)
     return re.split(r"[-_]", base)[0]
+
+
+def _footprint_expected_categories(footprint: str) -> set[str]:
+    """从封装族推断期望器件分类；只有前缀强信号才登记，泛用封装返回空集不判。
+
+    - R#### / C####：贴片阻容码封装（R0402→电阻，C0603→电容）；
+    - IND*：电感；CAP*：电容；
+    - SOT/SOD 等封装三极管、二极管、逻辑 IC 都在使用，不登记为强信号，避免误判。
+    """
+    family = _footprint_family(footprint)
+    expected: set[str] = set()
+    if re.match(r"^r\d{4}$", family):
+        expected.add("电阻")
+    elif re.match(r"^c\d{4}$", family):
+        expected.add("电容")
+    elif family.startswith("ind"):
+        expected.add("电感")
+    elif family.startswith("cap"):
+        expected.add("电容")
+    return expected
 
 
 def _keyword_category(comment: str, value: str) -> str:
@@ -184,13 +264,30 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
                 row_number=item.row_number,
             ))
 
-        if item.comment and item.value and _normalize_value(item.comment) != _normalize_value(item.value):
+        # 备注与参数值比对：先做文本粗比；电阻/电容若仅单位或写法不同（10k 与 10kΩ、
+        # 100nF 与 0.1uF），归一为基数数值后等价则不报不一致。
+        if (item.comment and item.value
+                and _normalize_value(item.comment) != _normalize_value(item.value)
+                and not _passive_equivalent(item.comment, item.value, item.category)):
             issues.append(AuditIssue(
                 level="Warning",
                 rule="comment_value_mismatch",
                 designators=refs,
                 message=f"备注/型号为 `{item.comment}`，参数值为 `{item.value}`，两者不一致。",
                 suggestion="确认哪一列是采购参数，避免电阻容值或型号填写错位。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        expected_categories = _footprint_expected_categories(item.footprint)
+        if expected_categories and item.category and item.category not in expected_categories:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="footprint_category_mismatch",
+                designators=refs,
+                message=f"封装 {item.footprint} 属「{'/'.join(sorted(expected_categories))}」封装族，"
+                        f"但器件分类为「{item.category}」，类别与封装可能挂反。",
+                suggestion="核对位号前缀、参数值与封装：确认是封装选错，还是分类/参数填错位号。",
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))

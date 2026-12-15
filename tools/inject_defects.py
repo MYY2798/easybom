@@ -52,6 +52,7 @@ RULE_LEVEL: Dict[str, str] = {
     "quantity_ref_mismatch": "Warning",
     "quantity_unparseable": "Warning",
     "mpn_conflict": "Warning",
+    "footprint_category_mismatch": "Warning",
     "invalid_designator": "Warning",
     "missing_supplier_pn": "Info",
     "missing_category": "Info",
