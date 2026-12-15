@@ -64,17 +64,27 @@ EDA 工程 / BOM 文件
 
 `audit_items(items, provider=None)` 的 `provider` 不传时走 `NullProvider`，结果与接入前完全一致；报告会标注「供应链校验：未启用/已启用」及核对料号数，避免读者误以为已核过库存与停产状态。
 
-### 4.2 暂不纳入离线规则的判断
+### 4.2 数据边界与 CLI 实测可达性
 
-以下问题受 BOM 数据边界或外部依赖限制，不硬造规则，列入后续路线：
+当前 BOM 审计主链路只读 `eda.sch_ManufactureData.getBomFile` 导出的原理图制造表。2026-12 用真实浇花样例工程对 EDA CLI 接口做了一轮只读探测（未回写工程），按数据可达性分三类：
 
-- **极性方向与焊盘 Pin1 映射**：离线只在 BOM 文本注明缺极性方向时给 `polarity_note_missing` 提示；极性到底焊在哪一脚、符号/封装是否对应，需原理图符号与坐标/封装库数据，BOM 文本无法判定；
-- **耐压/精度/功率等级**：离线只对无制造商料号、靠描述采购的电阻/电容给 `param_spec_missing` 提示；有完整订货号的行参数由料号承载，不重复提示，真实额定值需查料号规格书；
-- **贴片坐标与角度旋转**：贴装偏移、旋转角度、器件方向反贴需坐标文件（Pick&Place）核对，单份 BOM 文本不含坐标；
-- **钢网焊盘尺寸与 Gerber 一致性**：焊盘开窗、钢网厚度、多份 Gerber 版本是否对应同一版 BOM，需板图文件与几何比对；
-- **采购损耗、起订量与备料核算**：备货余量、MOQ 合并、替代料比价依赖库存与商城接口，不做本地猜测；
-- **net 级原理图一致性**：BOM 不含网络连接关系，短路/悬空/上拉缺失等需 EDA 开放网络数据；
-- **料号真实性、库存、价格与生命周期**：依赖官方商城接口，不做本地猜测。
+**A. CLI 已开放、字段齐备（后续可在 bridge 层补读取，不依赖联网）**
+
+- **net 连接关系**：`sch_Netlist.getNetlist()` 返回网络表 JSON，`components[].pinInfoMap` 按引脚号给出网络名，`net` 为空即未连接；`sch_PrimitiveWire.getAll()` 导线带 `net`；PCB 器件 `pads[{padNumber, net}]` 带焊盘号与网络。可落地：悬空/未连接引脚提示、原理图与 PCB 位号对照（漏装/多装）。
+- **器件额定参数**：网络表 `props` 与 PCB `otherProperty` 带额定电流、额定/工作电压、工作温度、封装、MPN、供应商、datasheet。可回填到物料行，让参数完整性规则拿到更全字段；但“额定值是否满足本板工况”仍不在本地判定。
+- **贴片坐标 / 层别 / 角度**：先按 PCB 页 `uuid` 激活 PCB 文档，`pcb_ManufactureData.getPickAndPlaceFile` 可导出坐标 CSV（Designator/Device/Footprint/Mid X/Y/Ref/Pad/Pins/Layer/Rotation/SMD/Value/Supplier/Datasheet）；`pcb_PrimitiveComponent.getAll()` 带 `layer/x/y/rotation/footprint`。可落地：位号在 PCB 缺失/多余、SMD 标志与封装族对照。
+- **焊盘**：`pcb_PrimitivePad.getAll()` 带焊盘号、坐标、安装孔、金属化、焊盘类型、钢网扩展量。可核对焊盘数与封装引脚数是否一致。
+
+**B. CLI 能读到基础数据，但需库几何解析（远期，误报风险高，不纳入保底）**
+
+- **极性方向与 Pin1 映射**：引脚号、器件 `rotation/mirror`、坐标均可读；但二极管/电解电容符号的极性箭头、封装 Pin1 朝向，需解析 `lib_Symbol.getGeometry` / `lib_Footprint.getGeometry`，几何解析成本与误报风险高，竞赛阶段不硬做。离线只保留 BOM 文本缺极性方向时的 `polarity_note_missing` 提示。
+
+**C. CLI 与本地均拿不到，维持外部依赖或仿真范畴**
+
+- **库存、价格、生命周期/EOL**：必须走官方商城接口，凭证未开通前本地不猜测；
+- **降额/功率/温度裕量是否满足工况**：需工况与功耗数据，属仿真范畴；CLI 只能读到器件额定值，不能判定“够不够用”；
+- **多份 Gerber / 钢网版本一致性**：可导出 Gerber、可读焊盘钢网扩展字段，但跨版本几何比对价值低、工作量大，不做；
+- **ERC 短路/开路判定**：网络表能看到连接关系，但 ERC 规则校验接口 CLI 未暴露，不本地推断。
 
 ## 5. 报告与核对表设计
 

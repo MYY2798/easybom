@@ -163,3 +163,8 @@
 - 测试结果：新增 `tests/test_gap_rules.py` 22 条专项回归（含 NC 识别、测试点/RJ45/变压器/跳线收窄边界、DNP 数量 1 仍记变体）；全量 110 passed。五板复核 Error/Warning 零增量，增量全部为 Info；board2/board3 的 14 条 `dnp_marked` 逐行核对均为 comment=NC、值为空的真实预留位；剩余极性提示与真实二极管/LED 数量吻合，参数提示均为未填阻值的占位电阻。
 - 遗留问题：演示视频待本人录屏；本轮 6 条新规则未进五板注入 PLANS，由真实 BOM 复核与专项单测覆盖；在线商城接口待凭证。
 
+- 技术进度：对真实浇花工程做一轮 EDA CLI 边界接口只读探测（未回写工程），确认可读数据：网络表 `sch_Netlist.getNetlist()` 返回 JSON，`components[].pinInfoMap` 按引脚号给网络名（空 net 即未连接），`props` 带额定电流/额定·工作电压/工作温度/封装/MPN/供应商/datasheet；原理图器件 `sch_PrimitiveComponent.getAll()` 带 x/y/rotation/mirror 与 symbol/footprint/component 引用；`sch_PrimitiveWire.getAll()` 导线带 net；按 PCB 页 uuid 激活 PCB 文档后，`pcb_PrimitiveComponent.getAll()` 带 layer/x/y/rotation/footprint/pads（焊盘号+网络），`pcb_PrimitivePad.getAll()` 带焊盘号/坐标/安装孔/金属化/焊盘类型/钢网扩展量，`getPickAndPlaceFile` 导出坐标 CSV（位号/器件/封装/Mid X·Y/层/角度/SMD/值/供应商/datasheet）；库侧 `lib_Symbol`/`lib_Footprint` 的 getGeometry、`lib_Device.search` 接口在位。
+- 关键决策：边界按可达性分三类重写 `design.md` 4.2 与 `roadmap.md` 3.1——A 类 CLI 已开放、字段齐备（net 一致性、额定参数回填、位号-PCB 对照、PnP 坐标层别、焊盘数核对），下阶段在 bridge 层以新增只读 JS 脚本+读取函数接入，现有 BOM 主链路不动；B 类需解析符号/封装库几何（极性 Pin1 朝向），远期、误报风险高，不纳入保底；C 类库存/价格/EOL、降额工况、ERC 短路判定、多版本 Gerber 比对，属外部依赖或仿真范畴，本地不猜。
+- 测试结果：本轮只更正文档边界口径，未动业务代码；全量 `110 passed`。
+- 遗留问题：A 类增强尚未接主链路；极性 Pin1 与符号/封装朝向映射待库几何解析；`tools/` 下 probe 脚本赛后归档；商城接口待凭证；演示视频待本人录屏。
+
