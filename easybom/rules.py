@@ -12,6 +12,52 @@ from .supplier import SupplierProvider, fetch_infos
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECASE)
 
+# 规则集版本：报告里带上它，读报告的人能确认“这份结论是哪套规则跑出来的”。
+# 新增/删除规则或调整严重程度时递增版本号，并同步下面的登记表。
+RULESET_VERSION = "1.1.0"
+
+# 离线规则登记表（规则名 -> 严重级别），只用于报告标注与一致性自检，
+# 判定逻辑仍在各自规则函数里，不从这里驱动。
+RULESET_LEVELS: Dict[str, str] = {
+    "quantity_invalid": "Error",
+    "quantity_unparseable": "Warning",
+    "missing_purchase_info": "Error",
+    "unresolved_placeholder": "Warning",
+    "missing_manufacturer_pn": "Warning",
+    "missing_supplier_pn": "Info",
+    "missing_footprint": "Warning",
+    "missing_value": "Warning",
+    "comment_value_mismatch": "Warning",
+    "footprint_category_mismatch": "Warning",
+    "missing_category": "Info",
+    "quantity_ref_mismatch": "Warning",
+    "designator_prefix_mismatch": "Info",
+    "invalid_designator": "Warning",
+    "duplicate_designator": "Error",
+    "designator_gap": "Warning",
+    "duplicate_part_row": "Info",
+    "mpn_conflict": "Warning",
+}
+
+
+def ruleset_info() -> str:
+    """返回可写进报告的规则集说明，例如 ``v1.1.0（离线 18 条 / 供应链 8 条）``。
+
+    各级别条数按登记表现算，避免版本号与统计手工维护后对不上。
+    """
+    # SUPPLY_RULE_LEVEL 在本模块下方定义，调用时已存在，直接引用即可。
+    levels = ("Error", "Warning", "Info")
+    offline = "、".join(
+        f"{level} {sum(1 for v in RULESET_LEVELS.values() if v == level)}" for level in levels
+    )
+    supply = "、".join(
+        f"{level} {sum(1 for v in SUPPLY_RULE_LEVEL.values() if v == level)}" for level in levels
+    )
+    return (
+        f"v{RULESET_VERSION}（离线 {len(RULESET_LEVELS)} 条：{offline}；"
+        f"供应链 {len(SUPPLY_RULE_LEVEL)} 条：{supply}）"
+    )
+
 
 @dataclass
 class AuditIssue:

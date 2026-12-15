@@ -16,6 +16,7 @@ from typing import List
 from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
+from .report import provenance_lines
 from .rules import AuditIssue, group_issues, summarize_issues
 from .summary import MergedItem, category_statistics
 
@@ -88,9 +89,11 @@ def _frame(title: str, body: str) -> str:
     )
 
 
-def _ai_section(issues: List[AuditIssue], source_name: str) -> str:
-    """追加 AI 整改建议段；模型不可用时回退本地规则摘要。"""
-    ai_result = ai_adapter.summarize_issues(issues, source_name)
+def _ai_section(issues: List[AuditIssue], source_name: str, ai_result) -> str:
+    """追加 AI 整改建议段；模型不可用时回退本地规则摘要。
+
+    ``ai_result`` 由调用方预先算好，来源追踪段需要标注模型，避免重复调用。
+    """
     if ai_result.available:
         heading = "AI 整改建议"
         meta = f"模型：{_esc(ai_result.provider)}"
@@ -114,6 +117,8 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
                      supply_status: str = "") -> str:
     """生成单工程物料审计 HTML 报告。"""
     counts = summarize_issues(issues)
+    # 模型只调用一次：来源追踪段与 AI 段共用同一结果。
+    ai_result = ai_adapter.summarize_issues(issues, source_name) if issues else None
     body_parts = ["<h1>EasyBOM 物料审计报告</h1>", '<div class="meta">']
     if source_name:
         body_parts.append(f"<p>工程/BOM：{_esc(source_name)}</p>")
@@ -123,6 +128,9 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
     )
     if supply_status:
         body_parts.append(f"<p>{_esc(supply_status)}</p>")
+    model_line = ai_result.provider if ai_result is not None else "未调用（无问题命中）"
+    for line in provenance_lines("", model_line):
+        body_parts.append(f"<p>{_esc(line[2:] if line.startswith('- ') else line)}</p>")
     body_parts.append("</div>")
 
     if not issues:
@@ -166,7 +174,7 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
         block.append("</div>")
         body_parts.append("".join(block))
 
-    body_parts.append(_ai_section(issues, source_name))
+    body_parts.append(_ai_section(issues, source_name, ai_result))
     return _frame("EasyBOM 物料审计报告", "".join(body_parts))
 
 
@@ -176,6 +184,8 @@ def build_merge_html(merged: List[MergedItem], source_files: List[str]) -> str:
     body_parts = ["<h1>EasyBOM 多板汇总报告</h1>", '<div class="meta">']
     body_parts.append(f"<p>来源工程：{_esc(', '.join(source_files) if source_files else '—')}</p>")
     body_parts.append(f"<p>归并后物料种类：{len(merged)}</p>")
+    for line in provenance_lines("、".join(source_files), with_rules=False):
+        body_parts.append(f"<p>{_esc(line[2:] if line.startswith('- ') else line)}</p>")
     body_parts.append("</div>")
 
     body_parts.append("<h2>分类统计</h2><ul>")
@@ -218,7 +228,28 @@ def build_diff_html(result: DiffResult, old_name: str, new_name: str) -> str:
     body_parts.append(f"<p>新增物料：{len(result.added_items)}</p>")
     body_parts.append(f"<p>删除物料：{len(result.removed_items)}</p>")
     body_parts.append(f"<p>变更物料：{len(result.changed_items)}</p>")
+    risk_counts = result.risk_counts()
+    body_parts.append(
+        f"<p>风险项：高风险 {risk_counts['高风险']}，中风险 {risk_counts['中风险']}，"
+        f"提示 {risk_counts['提示']}</p>"
+    )
+    for line in provenance_lines(f"{old_name} → {new_name}", with_rules=False):
+        body_parts.append(f"<p>{_esc(line[2:] if line.startswith('- ') else line)}</p>")
     body_parts.append("</div>")
+
+    # 高风险变化前置：评审先看需人工复核的项，再看增删明细。
+    body_parts.append("<h2>高风险变化</h2>")
+    risky = [r for r in result.risks if r["level"] in ("高风险", "中风险")]
+    if risky:
+        body_parts.append("<ul>")
+        for risk in risky:
+            refs = ", ".join(risk["designators"]) or "—"
+            body_parts.append(
+                f"<li><strong>{_esc(risk['level'])}</strong> {_esc(refs)}：{_esc(risk['reason'])}</li>"
+            )
+        body_parts.append("</ul>")
+    else:
+        body_parts.append('<p class="section-empty">无高风险或中风险变化</p>')
 
     body_parts.append("<h2>新增</h2>")
     if result.added_items:

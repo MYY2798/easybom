@@ -104,6 +104,10 @@ def build_parser() -> argparse.ArgumentParser:
     checklist = subparsers.add_parser("checklist", help="导出采购核对表 CSV")
     checklist.add_argument("bom", help="BOM CSV/XLSX 文件")
     checklist.add_argument("-o", "--output", help="CSV 输出路径")
+    checklist.add_argument(
+        "--catalog",
+        help="供应链目录 JSON（可选）；传了才把供应链规则并入待确认项",
+    )
 
     # 从嘉立创 EDA 工程（.eprj3）直接审计：桥接导出 BOM 后复用 audit 流程。
     project = subparsers.add_parser(
@@ -191,7 +195,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "checklist":
         items = load_bom(args.bom)
-        _write_output(build_checklist_csv(items), args.output)
+        # 传 --catalog 时把供应链命中项一并写进“待确认项”，让核对表覆盖到库存/停产类问题。
+        provider = open_provider(getattr(args, "catalog", None))
+        issues = audit_items(items, provider=provider)
+        _write_output(build_checklist_csv(items, issues), args.output)
         return 0
 
     if args.command == "audit-project":

@@ -17,6 +17,7 @@ from docx.shared import Pt
 from . import ai as ai_adapter
 from .diff import DiffResult
 from .model import BomItem
+from .report import provenance_lines
 from .rules import AuditIssue, group_issues, summarize_issues
 from .summary import MergedItem, category_statistics
 
@@ -99,9 +100,11 @@ def _add_table(doc: Document, headers: List[str], rows: List[List[str]]) -> None
             _apply_font(run, BODY_FONT, size=10)
 
 
-def _add_ai_section(doc: Document, issues: List[AuditIssue], source_name: str) -> None:
-    """追加 AI 整改建议段；模型不可用时回退本地规则摘要。"""
-    ai_result = ai_adapter.summarize_issues(issues, source_name)
+def _add_ai_section(doc: Document, issues: List[AuditIssue], source_name: str, ai_result) -> None:
+    """追加 AI 整改建议段；模型不可用时回退本地规则摘要。
+
+    ``ai_result`` 由调用方预先算好：来源追踪段也要标注模型，避免重复请求同一家模型。
+    """
     if ai_result.available:
         _add_heading(doc, "AI 整改建议")
         _add_paragraph(doc, f"模型：{ai_result.provider}")
@@ -123,6 +126,8 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
                      supply_status: str = "") -> Document:
     """生成单工程物料审计 Word 文档。"""
     counts = summarize_issues(issues)
+    # 模型只调用一次：来源追踪段与 AI 段共用同一结果，不做重复计费。
+    ai_result = ai_adapter.summarize_issues(issues, source_name) if issues else None
     doc = _new_document()
     _add_title(doc, "EasyBOM 物料审计报告")
 
@@ -135,6 +140,9 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
     )
     if supply_status:
         _add_paragraph(doc, _text(supply_status))
+    model_line = ai_result.provider if ai_result is not None else "未调用（无问题命中）"
+    for line in provenance_lines("", model_line):
+        _add_paragraph(doc, line[2:] if line.startswith("- ") else line)
 
     if not issues:
         _add_heading(doc, "审计结果")
@@ -171,7 +179,7 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
             _add_paragraph(doc, f"另有 {len(group.messages) - 1} 条同类问题，参数/位号见物料明细。")
         _add_paragraph(doc, f"规则兜底建议：{group.suggestion}")
 
-    _add_ai_section(doc, issues, source_name)
+    _add_ai_section(doc, issues, source_name, ai_result)
     return doc
 
 
@@ -182,6 +190,8 @@ def build_merge_docx(merged: List[MergedItem], source_files: List[str]) -> Docum
     _add_title(doc, "EasyBOM 多板汇总报告")
     _add_paragraph(doc, f"来源工程：{', '.join(source_files) if source_files else '—'}")
     _add_paragraph(doc, f"归并后物料种类：{len(merged)}")
+    for line in provenance_lines("、".join(source_files), with_rules=False):
+        _add_paragraph(doc, line[2:] if line.startswith("- ") else line)
 
     _add_heading(doc, "分类统计")
     for category, stat in stats.items():
@@ -223,6 +233,23 @@ def build_diff_docx(result: DiffResult, old_name: str, new_name: str) -> Documen
     _add_paragraph(doc, f"新增物料：{len(result.added_items)}")
     _add_paragraph(doc, f"删除物料：{len(result.removed_items)}")
     _add_paragraph(doc, f"变更物料：{len(result.changed_items)}")
+    risk_counts = result.risk_counts()
+    _add_paragraph(
+        doc,
+        f"风险项：高风险 {risk_counts['高风险']}，中风险 {risk_counts['中风险']}，提示 {risk_counts['提示']}",
+    )
+    for line in provenance_lines(f"{old_name} → {new_name}", with_rules=False):
+        _add_paragraph(doc, line[2:] if line.startswith("- ") else line)
+
+    # 高风险变化前置：评审先看需要人工复核的项，再看增删明细。
+    _add_heading(doc, "高风险变化")
+    risky = [r for r in result.risks if r["level"] in ("高风险", "中风险")]
+    if risky:
+        for risk in risky:
+            refs = ", ".join(risk["designators"]) or "—"
+            _add_paragraph(doc, f"[{risk['level']}] {refs}：{risk['reason']}")
+    else:
+        _add_paragraph(doc, "无高风险或中风险变化")
 
     _add_heading(doc, "新增")
     if result.added_items:
