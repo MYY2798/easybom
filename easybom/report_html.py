@@ -14,6 +14,7 @@ import html as _html
 from typing import List
 
 from . import ai as ai_adapter
+from .aitable import split_summary
 from .diff import DiffResult
 from .model import BomItem
 from .report import provenance_lines
@@ -106,10 +107,13 @@ def _ai_section(issues: List[AuditIssue], source_name: str, ai_result) -> str:
         parts.append(f"<p>说明：{_esc(ai_result.note)}</p>")
     if ai_result.error:
         parts.append(f"<p>说明：{_esc(ai_result.error)}</p>")
-    # 模型返回的多行文本按换行拆成独立段落，避免挤成一大段。
-    for part in (ai_result.summary or "").splitlines():
-        if part.strip():
-            parts.append(f"<p>{_esc(part.strip())}</p>")
+    # 模型按固定格式返回「结论概览 + Markdown 表格」：文字走段落，表格转成 <table>，
+    # 让待确认清单在网页里保持列结构，便于逐列核对。
+    for segment in split_summary(ai_result.summary or ""):
+        if segment[0] == "table":
+            parts.append(_table(segment[1], segment[2]))
+        else:
+            parts.append(f"<p>{_esc(segment[1])}</p>")
     return "".join(parts)
 
 

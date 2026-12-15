@@ -28,6 +28,7 @@ EDA 工程 / BOM 文件
 | `easybom.cli` | 命令行入口：`audit` / `merge` / `diff` / `checklist` / `audit-project` |
 | `easybom.bridge` | EDA CLI / `.eprj3` 接入：会话复用与回收、跨页遍历导出、跨页去重合并 |
 | `easybom.ai` | 可选大模型复核适配器；规则引擎定级为准，模型复核规则结果并在问题相关物料行上补充待核对线索，不新增定级；未配置密钥时回退本地规则建议，不阻塞主流程 |
+| `easybom.aitable` | 把模型返回的「结论概览 + Markdown 表格」切成文字段与表格段，供 Markdown/Word/HTML 三种报告分别渲染，避免三处各写一遍解析 |
 | `easybom.supplier` | 供应链数据接入层：`SupplierProvider` 协议 + `NullProvider`（默认，不联网）+ `CatalogProvider`（本地 JSON，格式同接口）；接入商城接口只需实现 `lookup()` |
 
 ## 3. 内部归一字段

@@ -15,6 +15,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 
 from . import ai as ai_adapter
+from .aitable import split_summary
 from .diff import DiffResult
 from .model import BomItem
 from .report import provenance_lines
@@ -116,10 +117,13 @@ def _add_ai_section(doc: Document, issues: List[AuditIssue], source_name: str, a
         _add_paragraph(doc, f"状态：{ai_result.provider}")
         if ai_result.error:
             _add_paragraph(doc, f"说明：{ai_result.error}")
-    # 模型返回的多行文本按换行拆成独立段落，避免挤成一大段。
-    for part in (ai_result.summary or "").splitlines():
-        if part.strip():
-            _add_paragraph(doc, part.strip())
+    # 模型按固定格式返回「结论概览 + Markdown 表格」：文字走段落，表格转成真实表格，
+    # 这样待确认清单在 Word 里能按列读，不必把表格挤成一行行文字。
+    for segment in split_summary(ai_result.summary or ""):
+        if segment[0] == "table":
+            _add_table(doc, segment[1], segment[2])
+        else:
+            _add_paragraph(doc, segment[1])
 
 
 def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name: str = "",

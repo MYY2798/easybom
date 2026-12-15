@@ -21,9 +21,10 @@ def test_cli_audit_exports_docx(tmp_path):
     assert "EasyBOM 物料审计报告" in text
     assert "duplicate_designator" in text
 
-    # 明细表：表头一行 + 五行物料
-    assert len(doc.tables) == 1
-    table = doc.tables[0]
+    # 明细表：表头一行 + 五行物料；按表头定位，避免依赖表格总数
+    detail = [t for t in doc.tables if [c.text.strip() for c in t.rows[0].cells][:2] == ["位号", "分类"]]
+    assert detail, "未生成物料明细表"
+    table = detail[0]
     assert len(table.rows) == 6
     cell_text = "\n".join(
         cell.text for row in table.rows for cell in row.cells

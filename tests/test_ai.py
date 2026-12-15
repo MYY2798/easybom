@@ -174,9 +174,10 @@ def test_prompt_includes_related_material_rows(monkeypatch):
     assert "问题相关物料行字段" in content
     # 命中位号的物料行字段进入提示词
     assert "R1" in content and "0603" in content
-    # 两段式输出与保守约束保留
-    assert "规则复核动作" in content
-    assert "补充观察" in content
+    # 固定输出格式与保守约束保留
+    assert "| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |" in content
+    assert "明确错误" in content and "风险疑点" in content and "信息不足" in content
+    assert "无法判断" in content
     assert "不要推荐替代料" in content
 
 
@@ -184,7 +185,7 @@ def test_prompt_without_items_skips_material_table():
     """不传物料行时不附物料表段，行为与旧版一致。"""
     prompt = ai_module._build_prompt(_issue_list(), "测试工程")
     assert "问题相关物料行字段" not in prompt
-    assert "规则复核动作" in prompt
+    assert "| 位号 | 类别 |" in prompt
 
 
 def test_related_items_filters_by_designator():
