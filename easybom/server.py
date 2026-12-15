@@ -26,8 +26,10 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -40,9 +42,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from . import ai as ai_adapter
+from . import userconfig
+from .diff import diff_items
 from .io import load_bom
 from .model import BomItem
 from .rules import (
+    RULESET_LEVELS,
     AuditIssue,
     audit_items,
     rule_action,
@@ -57,16 +62,35 @@ _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
 
 MAX_BODY = 32 * 1024 * 1024  # 32MB，够放一块大板的 BOM，也挡住异常请求
 
-# 最近一次审计的会话：EDA 扩展「先发 BOM、再弹 iframe」需要一个进程内中转站，
+# 审计会话：EDA 扩展「先发 BOM、再弹 iframe」需要一个进程内中转站，
 # 否则页面拿不到工程 BOM（iframe 与扩展不在同一个 JS 上下文，没法直接传值）。
-_LOCK = threading.Lock()
-_SESSION: Dict[str, Any] = {
-    "name": "",
-    "items": [],
-    "issues": [],
-    "payload": None,
-    "order_url": "",
-}
+#
+# 按「工程/BOM 名」分桶：改版场景是同一个工程先后审两次，要能取到上一次的结果做对比；
+# 单个全局槽位会让第二个工程把第一个的历史直接覆盖掉。
+# RLock：_current() 自己也会加锁，调用方常在外层 already 持锁（rerun/导出/diff），用普通 Lock 会自锁
+_LOCK = threading.RLock()
+_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_HISTORY: Dict[str, List[Dict[str, Any]]] = {}
+_HISTORY_LIMIT = 3
+_CURRENT: Dict[str, str] = {"key": ""}
+_ORDER_URL = ""
+
+
+def _session_key(name: str) -> str:
+    return (name or "当前工程").strip() or "当前工程"
+
+
+def _current() -> Dict[str, Any]:
+    with _LOCK:
+        return dict(_SESSIONS.get(_CURRENT.get("key", "")) or {})
+
+
+def _filter_issues(issues: List[AuditIssue]) -> List[AuditIssue]:
+    """按用户配置的「停用规则」过滤；没配就原样返回。"""
+    disabled = set(userconfig.disabled_rules())
+    if not disabled:
+        return issues
+    return [issue for issue in issues if issue.rule not in disabled]
 
 
 def _normalize_mode(value: Any) -> str:
@@ -83,9 +107,24 @@ def _normalize_mode(value: Any) -> str:
 
 
 def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
-                   payload: Dict[str, Any]) -> None:
+                   payload: Dict[str, Any], text: str = "") -> None:
+    key = _session_key(name)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _LOCK:
-        _SESSION.update({"name": name, "items": items, "issues": issues, "payload": payload})
+        entry = {
+            "name": key,
+            "items": items,
+            "issues": issues,
+            "payload": payload,
+            "text": text,
+            "at": stamp,
+        }
+        _SESSIONS[key] = entry
+        history = _HISTORY.setdefault(key, [])
+        history.append({"name": key, "items": items, "issues": list(issues),
+                        "text": text, "at": stamp})
+        del history[:-_HISTORY_LIMIT]  # 只留最近几次，够做改版对比就行
+        _CURRENT["key"] = key
 
 
 def _item_payload(item: BomItem) -> Dict[str, Any]:
@@ -203,9 +242,10 @@ def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
         for item in items:
             # 临时路径没有信息量，报告里显示用户上传的文件名更有用
             item.source_file = name
-        issues = audit_items(items)
+        issues = _filter_issues(audit_items(items))
     payload = build_payload(items, issues, name, mode, batch_size, max_batches)
-    _store_session(name, items, issues, payload)
+    text = data.decode("utf-8", "ignore") if suffix in {".csv", ".txt", ".tsv"} else ""
+    _store_session(name, items, issues, payload, text)
     return payload
 
 
@@ -216,18 +256,18 @@ def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MOD
 
 def latest_payload() -> Optional[Dict[str, Any]]:
     """最近一次审计结果；扩展刚发完 BOM、iframe 立刻来取的就是它。"""
-    with _LOCK:
-        return _SESSION.get("payload")
+    return _current().get("payload")
 
 
 def set_order_url(url: str) -> None:
+    global _ORDER_URL
     with _LOCK:
-        _SESSION["order_url"] = url
+        _ORDER_URL = url
 
 
 def get_order_url() -> str:
     with _LOCK:
-        return _SESSION.get("order_url") or ""
+        return _ORDER_URL
 
 
 def _download_dir() -> Path:
@@ -266,6 +306,128 @@ def save_download(name: str, text: str) -> str:
     return str(target)
 
 
+def save_download_bytes(name: str, data: bytes) -> str:
+    """二进制导出（Word 报告）：与文本版同样的「不覆盖同名」规则。"""
+    allowed = {".docx", ".xlsx", ".pdf", ".zip", ".png"}
+    base = Path(str(name or "easybom-export.bin").replace("\\", "/")).name or "easybom-export.bin"
+    if Path(base).suffix.lower() not in allowed:
+        base += ".bin"
+
+    folder = _download_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / base
+    if target.exists():
+        stem, suffix = target.stem, target.suffix
+        for index in range(2, 100):
+            candidate = folder / f"{stem}-{index}{suffix}"
+            if not candidate.exists():
+                target = candidate
+                break
+    target.write_bytes(data)
+    return str(target)
+
+
+def _report_stem() -> str:
+    """报告文件名的主干：优先用工程/BOM 名，去掉扩展名与非法字符。"""
+    name = _current().get("name") or "BOM"
+    stem = Path(str(name).replace("\\", "/")).stem or "BOM"
+    cleaned = "".join(ch for ch in stem if ch not in '\\/:*?"<>|').strip()
+    return cleaned or "BOM"
+
+
+def build_report(fmt: str = "html") -> str:
+    """按当前会话生成报告文件，返回落盘路径。
+
+    HTML 用 ``skip_ai``：页面里已经有一份模型结论，导出时再调一次既费钱也可能措辞不同。
+    """
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+        name = _current().get("name") or ""
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+
+    stem = _report_stem()
+    if (fmt or "html").lower() == "docx":
+        # 延迟导入：装不上 python-docx 时不影响其它功能
+        from . import report_docx
+
+        document = report_docx.build_audit_docx(items, issues, name, "")
+        buffer = io.BytesIO()
+        document.save(buffer)
+        return save_download_bytes(f"{stem}-审计报告.docx", buffer.getvalue())
+
+    from . import report_html
+
+    html = report_html.build_audit_html(items, issues, name, "", skip_ai=True)
+    return save_download(f"{stem}-审计报告.html", html)
+
+
+def config_payload() -> Dict[str, Any]:
+    """返回给页面的配置视图：Key 只回「有没有」，不回明文。"""
+    saved = userconfig.ai_settings()
+    key = (os.getenv("EASYBOM_AI_API_KEY", "") or saved.get("api_key", "")).strip()
+    return {
+        "ai": {
+            "provider": (os.getenv("EASYBOM_AI_PROVIDER", "") or saved.get("provider", "")).strip(),
+            "base_url": (os.getenv("EASYBOM_AI_BASE_URL", "") or saved.get("base_url", "")).strip(),
+            "model": (os.getenv("EASYBOM_AI_MODEL", "") or saved.get("model", "")).strip(),
+            "has_key": bool(key),
+            "masked": (key[:4] + "…" + key[-4:]) if len(key) >= 12 else ("已配置" if key else ""),
+            "source": "环境变量" if os.getenv("EASYBOM_AI_API_KEY") else ("配置文件" if key else ""),
+        },
+        "rules": {"disabled": userconfig.disabled_rules()},
+        "configPath": str(userconfig.config_path()),
+    }
+
+
+def save_config(req: Dict[str, Any]) -> Dict[str, Any]:
+    if isinstance(req.get("ai"), dict):
+        values = dict(req["ai"])
+        # 空 key 表示「不要改」，否则页面上每次保存都会把已存 Key 抹掉
+        if not str(values.get("api_key") or "").strip():
+            values.pop("api_key", None)
+        userconfig.update_ai(values)
+    if "disabled" in req:
+        userconfig.update_rules(req.get("disabled"))
+    return config_payload()
+
+
+def rules_catalog() -> Dict[str, Any]:
+    """规则清单：页面上的开关列表用它渲染。"""
+    disabled = set(userconfig.disabled_rules())
+    rows = [{"id": rule_id, "title": rule_title(rule_id), "level": level,
+             "disabled": rule_id in disabled}
+            for rule_id, level in RULESET_LEVELS.items()]
+    rows.sort(key=lambda row: ({"Error": 0, "Warning": 1, "Info": 2}.get(row["level"], 3), row["id"]))
+    return {"rules": rows, "disabled": sorted(disabled), "ruleset": ruleset_info()}
+
+
+def diff_last_two() -> Dict[str, Any]:
+    """同一工程最近两次审计的改版对比。
+
+    改版评审的真实流程就是「改之前审一次、改之后再审一次」，所以对比基线取同一个
+    工程名的上一次结果，而不是让用户再拖一个文件——少一步操作，少一次拿错版本。
+    """
+    with _LOCK:
+        key = _CURRENT.get("key", "")
+        history = list(_HISTORY.get(key) or [])
+    if len(history) < 2:
+        raise ValueError("这个工程只审过一次；改版对比需要同一工程先后审两次（例如改版前后各审一次）")
+
+    before, after = history[-2], history[-1]
+    result = diff_items(before["items"], after["items"])
+    return {
+        "before": {"name": before["name"], "at": before["at"], "rows": len(before["items"])},
+        "after": {"name": after["name"], "at": after["at"], "rows": len(after["items"])},
+        "added": [_item_payload(item) for item in result.added_items],
+        "removed": [_item_payload(item) for item in result.removed_items],
+        "changed": result.changed_items,
+        "risks": result.risks,
+        "riskCounts": result.risk_counts(),
+    }
+
+
 def order_bom_csv() -> str:
     """导出下单用 BOM：只留采购要看的列，同料合并，位号按自然序。
 
@@ -273,7 +435,7 @@ def order_bom_csv() -> str:
     只包含真正要贴的料，位号已排序，方便和立创商城下单页逐行核对。
     """
     with _LOCK:
-        items = list(_SESSION.get("items") or [])
+        items = list(_current().get("items") or [])
     if not items:
         return ""
 
@@ -309,14 +471,27 @@ def rerun_mode(mode: Any, batch_size: int = 40, max_batches: int = 12) -> Dict[s
     返回新的 payload 并写回会话；没有会话时报错，让页面提示「先做一次审计」。
     """
     with _LOCK:
-        items = list(_SESSION.get("items") or [])
-        issues = list(_SESSION.get("issues") or [])
-        name = _SESSION.get("name") or ""
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+        name = _current().get("name") or ""
+        raw = _current().get("text") or ""
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
     payload = build_payload(items, issues, name, mode, batch_size, max_batches)
-    _store_session(name, items, issues, payload)
+    _store_session(name, items, issues, payload, raw)
     return payload
+
+
+def rerun_rules() -> Dict[str, Any]:
+    """规则开关变了以后，用同一份 BOM 原文重跑一遍（不用用户再拖一次文件）。"""
+    with _LOCK:
+        text = _current().get("text") or ""
+        name = _current().get("name") or ""
+        payload = _current().get("payload") or {}
+    if not text:
+        raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新拖一次文件")
+    mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
+    return audit_text(text, name, mode)
 
 
 def apply_pasted_reply(text: str) -> Dict[str, Any]:
@@ -328,7 +503,7 @@ def apply_pasted_reply(text: str) -> Dict[str, Any]:
     if not rows:
         raise ValueError("没在这段文本里找到八列表格，请确认贴回的是模型回复的正文（含表头）")
     with _LOCK:
-        payload = _SESSION.get("payload")
+        payload = _current().get("payload")
         if not payload:
             raise ValueError("还没有审计结果，请先审计一次 BOM")
         payload = json.loads(json.dumps(payload))
@@ -344,7 +519,8 @@ def apply_pasted_reply(text: str) -> Dict[str, Any]:
                      "baseline": "网页版粘贴回填，不产生 API 费用"},
             "note": f"已解析 {len(rows)} 行；结论来自用户粘贴的网页版模型回复。",
         }
-        _SESSION["payload"] = payload
+        key = _session_key(_current().get("name") or "")
+        _SESSIONS.setdefault(key, {}).update({"payload": payload})
     return payload
 
 
@@ -478,6 +654,18 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 return
             self._send(200, csv_text.encode("utf-8"), "text/csv; charset=utf-8")
             return
+        if path == "/api/config":
+            self._json(200, config_payload())
+            return
+        if path == "/api/rules":
+            self._json(200, rules_catalog())
+            return
+        if path == "/api/diff":
+            try:
+                self._json(200, diff_last_two())
+            except ValueError as exc:   # 只审过一次：让页面拿到可读的原因，而不是断开连接
+                self._error(400, str(exc))
+            return
         self._error(404, "未知路径：" + path)
 
     def do_POST(self) -> None:  # noqa: N802
@@ -548,6 +736,27 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 self._json(200, {"path": path})
                 return
 
+            if parsed.path == "/api/config":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, save_config(req))
+                return
+
+            if parsed.path == "/api/rules":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                userconfig.update_rules(req.get("disabled"))
+                payload = rerun_rules()  # 规则变了立刻用原 BOM 重算，页面不用再拖一次文件
+                self._json(200, {"rules": rules_catalog(), "audit": payload})
+                return
+
+            if parsed.path == "/api/report":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                path = build_report(str(req.get("format") or "html"))
+                self._json(200, {"path": path})
+                return
+
             self._error(404, "未知路径：" + parsed.path)
         except ValueError as exc:
             self._error(400, str(exc))
@@ -560,9 +769,40 @@ def make_server(host: str = "127.0.0.1", port: int = 8787) -> ThreadingHTTPServe
     return ThreadingHTTPServer((host, port), EasyBOMHandler)
 
 
+def _port_in_use(host: str, port: int) -> bool:
+    """端口是不是已经有人在监听。
+
+    Windows 上 SO_REUSEADDR 允许两个进程绑同一个端口（后绑的会把流量抢走），
+    所以光靠 bind 抛不抛错判断不可靠，先真的连一下。
+    """
+    try:
+        with socket.create_connection((host, port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def bind_server(host: str = "127.0.0.1", port: int = 8787, tries: int = 5) -> ThreadingHTTPServer:
+    """从 port 起往后试 tries 个端口，返回第一个真正能用的服务实例。
+
+    用户装扩展后点菜单，看到的只有「打开成功」或「连不上」；端口被占时自动换一个
+    并打印出来，比让他自己查是哪个程序占了 8787 更省事。
+    """
+    for candidate in range(port, port + tries):
+        if _port_in_use(host, candidate):
+            print(f"端口 {candidate} 被占用，换下一个…", flush=True)
+            continue
+        try:
+            return make_server(host, candidate)
+        except OSError as exc:
+            print(f"端口 {candidate} 起不来（{exc}），换下一个…", flush=True)
+    raise SystemExit(f"{port}-{port + tries - 1} 都被占用，请先关掉占用端口的程序，或用 --port 指定别的端口")
+
+
 def serve(host: str = "127.0.0.1", port: int = 8787, open_browser: bool = True) -> None:
-    """阻塞式启动服务；Ctrl+C 结束。"""
-    httpd = make_server(host, port)
+    """阻塞式启动服务；Ctrl+C 结束。端口被占时自动往后找。"""
+    httpd = bind_server(host, port)
+
     actual = httpd.server_address[1]
     url = f"http://{host}:{actual}/"
     print(f"EasyBOM 审计台已启动：{url}", flush=True)

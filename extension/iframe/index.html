@@ -31,7 +31,7 @@
   <p id="sub">EasyBOM 的规则与 AI 逻辑跑在本机 Python 服务上，这个页面只是它的界面。</p>
 
   <div id="fail" style="display:none">
-    <p>没连上 <code>127.0.0.1:8787</code>。在命令行里启动一次即可（窗口保持开着）：</p>
+    <p>没连上 <code>127.0.0.1:8787</code>（到 8791 都试过了）。在命令行里启动一次即可（窗口保持开着）：</p>
     <span class="cmd">easybom serve</span>
     <p>第一次用、还没装过命令的话：</p>
     <span class="cmd">python -m venv .venv
@@ -43,6 +43,9 @@ pip install -e .</span>
 </div>
 
 <script>
+  /* 服务端从 8787 起最多试 5 个端口（8787 被占会自动换 8788-8791），
+     这里按同样顺序探一遍，探到哪个就在哪个上跑 */
+  var PORTS = [8787, 8788, 8789, 8790, 8791];
   var SERVER = 'http://127.0.0.1:8787';
   var tries = 0;
 
@@ -51,26 +54,34 @@ pip install -e .</span>
    * 实测 EDA 的扩展 iframe 不允许把 frame 导航到 http:// 地址，会落到
    * chrome-error://chromewebdata。所以改成「取回页面 HTML，在本 frame 里重写文档」。
    *
-   * 重写时必须插入 <base href="127.0.0.1:8787/">：审计台里的 /api/... 都是相对地址，
+   * 重写时必须插入 <base href="127.0.0.1:端口/">：审计台里的 /api/... 都是相对地址，
    * 不注入 base 就会打到扩展自身 origin，全部 404。
    */
-  async function load(){
-    tries++;
+  async function tryPort(base){
     try{
       var c = new AbortController();
-      var t = setTimeout(function(){ c.abort(); }, 4000);
-      var r = await fetch(SERVER + '/?embed=1', {cache:'no-store', signal: c.signal});
+      var t = setTimeout(function(){ c.abort(); }, 2500);
+      var r = await fetch(base + '/?embed=1', {cache:'no-store', signal: c.signal});
       clearTimeout(t);
       if(!r.ok) throw new Error('HTTP ' + r.status);
       var html = await r.text();
-      html = html.replace(/<head([^>]*)>/i, '<head$1><base href="' + SERVER + '/">');
+      html = html.replace(/<head([^>]*)>/i, '<head$1><base href="' + base + '/">');
       document.open();
       document.write(html);
       document.close();
+      SERVER = base;
       return true;
     }catch(e){
       return false;
     }
+  }
+
+  async function load(){
+    tries++;
+    for(var i = 0; i < PORTS.length; i++){
+      if(await tryPort('http://127.0.0.1:' + PORTS[i])) return true;
+    }
+    return false;
   }
 
   document.getElementById('retry').onclick = async function(){

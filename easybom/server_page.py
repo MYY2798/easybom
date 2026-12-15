@@ -97,7 +97,16 @@ PAGE_HTML = """<!doctype html>
          border-radius:8px;opacity:0;transition:.2s;font-size:13px;max-width:60vw}
   #toast.on{opacity:.95}
   .foot{color:var(--muted);font-size:12px;margin-top:10px}
-  @media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}}
+  /* 规则开关：32 条一屏数得清，勾选框左对齐，级别用现成 badge 配色 */
+  .rules{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 18px;
+         max-height:340px;overflow:auto;padding:4px 2px}
+  .rule{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:3px 4px;border-radius:6px}
+  .rule:hover{background:#fafbfc}
+  .rule code{color:var(--muted)}
+  @media (max-width:760px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .rules{grid-template-columns:1fr}
+  }
 </style>
 </head>
 <body>
@@ -122,13 +131,55 @@ PAGE_HTML = """<!doctype html>
       <span class="grow"></span>
       <button id="readEda" style="display:none">从当前工程读取 BOM</button>
       <button id="togglePaste">直接粘贴 BOM 文本</button>
+      <button id="openKey">设置 Key</button>
+      <button id="openRules">规则开关</button>
     </div>
+    <div class="foot" id="keyState">③ 模式未配置 Key：点「设置 Key」填自己的，或改用 ① ② 两种不花钱的方式</div>
     <div id="pasteBox" style="display:none;margin-top:12px">
       <textarea id="paste" placeholder="从 EDA 导出的 BOM（Tab 或逗号分隔，含表头）粘贴到这里"></textarea>
       <div class="row" style="margin-top:8px">
         <button class="primary" id="runPaste">审计这段 BOM</button>
       </div>
     </div>
+  </div>
+
+  <div id="keyPanel" class="card" style="display:none">
+    <div class="row" style="margin-bottom:10px">
+      <b>③ 自带 Key 联网 · 模型设置</b>
+      <span class="grow"></span>
+      <span class="muted" id="keyWhere">存在本机 %APPDATA%\\easybom\\config.json，不进仓库</span>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <span class="muted" style="width:76px">厂商</span>
+      <input type="text" id="cfgProvider" placeholder="deepseek" style="min-width:160px">
+      <span class="muted" style="width:76px">模型</span>
+      <input type="text" id="cfgModel" placeholder="deepseek-chat" style="min-width:200px">
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <span class="muted" style="width:76px">接口地址</span>
+      <input type="text" id="cfgBase" placeholder="https://api.deepseek.com/v1" style="min-width:420px">
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <span class="muted" style="width:76px">API Key</span>
+      <input type="text" id="cfgKey" placeholder="留空＝不修改已保存的 Key" style="min-width:420px">
+      <span class="muted" id="cfgKeyHint"></span>
+    </div>
+    <div class="row">
+      <button class="primary" id="saveKey">保存</button>
+      <button id="testKey">保存并试跑当前工程</button>
+      <span class="muted">只存在本机；页面不回显明文，日志也不打印</span>
+    </div>
+  </div>
+
+  <div id="rulesPanel" class="card" style="display:none">
+    <div class="row" style="margin-bottom:8px">
+      <b>规则开关</b>
+      <span class="muted">勾掉＝这条规则不参与审计（改完立即用原 BOM 重算）</span>
+      <span class="grow"></span>
+      <button id="saveRules" class="primary">保存并重算</button>
+      <button id="closeRules">收起</button>
+    </div>
+    <div id="rulesList" class="rules"></div>
   </div>
 
   <div id="result" style="display:none">
@@ -143,6 +194,7 @@ PAGE_HTML = """<!doctype html>
       <div class="tab on" data-tab="issues">问题清单</div>
       <div class="tab" data-tab="items">物料明细</div>
       <div class="tab" data-tab="ai">AI 审计表</div>
+      <div class="tab" data-tab="diff">改版对比</div>
     </div>
     <div class="panel">
       <div class="filters" id="filters">
@@ -155,6 +207,8 @@ PAGE_HTML = """<!doctype html>
         <button id="expCsv">导出 CSV</button>
         <button id="expMd">导出 Markdown</button>
         <button id="expAi">导出 AI 审计表</button>
+        <button id="expReport">导出 HTML 报告</button>
+        <button id="expDocx">导出 Word 报告</button>
       </div>
       <div id="view"></div>
     </div>
@@ -283,6 +337,9 @@ function match(it){
       .toLowerCase().includes(q);
 }
 function render(){
+  // 改版对比不依赖当前结果，靠服务端的两次历史；没审过也要能点开看提示
+  $('filters').style.display = S.tab === 'diff' ? 'none' : 'flex';
+  if(S.tab === 'diff'){ renderDiff(); return; }
   if(!S.data) return;
   if(S.tab === 'issues') renderIssues();
   else if(S.tab === 'items') renderItems();
@@ -568,6 +625,166 @@ $('parseReply').onclick = async () => {
   toast('已解析 ' + (data.ai.rows || []).length + ' 行');
 };
 
+/* ---------- 报告导出（HTML / Word） ---------- */
+/* 报告走服务端生成：页面里没有完整模板，而且 docx 得靠 python-docx 写盘。
+   导出时 skip_ai：报告只落已经算出来的结论，不会为了导出再付一次模型钱。 */
+async function exportReport(fmt, btn){
+  if(!S.data){ toast('先做一次审计'); return; }
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '生成中…';
+  try{
+    const r = await fetch('/api/report', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({format: fmt})});
+    const d = await r.json();
+    if(!r.ok || d.error){ toast('导出失败：' + (d.error || r.status)); return; }
+    toast('报告已生成：' + d.path, 8000);
+  }catch(e){ toast('导出失败：服务未响应'); }
+  finally{ btn.disabled = false; btn.textContent = old; }
+}
+$('expReport').onclick = (e) => exportReport('html', e.currentTarget);
+$('expDocx').onclick = (e) => exportReport('docx', e.currentTarget);
+
+/* ---------- ③ 模式：Key 配置 ---------- */
+/* 只回「有没有 Key」和掩码，页面永远拿不到明文——配置面板贴在共享屏幕上也不怕 */
+async function loadConfig(){
+  try{
+    const r = await fetch('/api/config');
+    const d = await r.json();
+    if(!r.ok) return;
+    const a = d.ai || {};
+    $('cfgProvider').value = a.provider || '';
+    $('cfgModel').value = a.model || '';
+    $('cfgBase').value = a.base_url || '';
+    $('cfgKeyHint').textContent = a.has_key ? '已保存 ' + (a.masked || '') + '（' + (a.source || '') + '）'
+                                            : '还没保存 Key';
+    if(d.configPath) $('keyWhere').textContent = '存在本机 ' + d.configPath + '，不进仓库';
+    $('keyState').textContent = a.has_key
+      ? '③ 模式已配置：' + (a.provider || '—') + ' / ' + (a.model || '—') + (a.masked ? ' · Key ' + a.masked : '')
+      : '③ 模式未配置 Key：点「设置 Key」填自己的，或改用 ①② 两种不花钱的方式';
+  }catch(e){}
+}
+$('openKey').onclick = () => {
+  const p = $('keyPanel');
+  p.style.display = p.style.display === 'none' ? 'block' : 'none';
+  if(p.style.display === 'block') loadConfig();
+};
+$('saveKey').onclick = () => saveKey(false);
+$('testKey').onclick = () => saveKey(true);
+async function saveKey(rerun){
+  const body = {ai: {
+    provider: $('cfgProvider').value.trim(),
+    model: $('cfgModel').value.trim(),
+    base_url: $('cfgBase').value.trim(),
+    api_key: $('cfgKey').value.trim()      // 空＝不改已存的 Key
+  }};
+  try{
+    const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body)});
+    const d = await r.json();
+    if(!r.ok || d.error){ toast('保存失败：' + (d.error || r.status)); return; }
+    $('cfgKey').value = '';
+    const a = d.ai || {};
+    $('cfgKeyHint').textContent = a.has_key ? '已保存 ' + (a.masked || '') : '还没保存 Key';
+    $('keyState').textContent = a.has_key
+      ? '③ 模式已配置：' + (a.provider || '—') + ' / ' + (a.model || '—') + (a.masked ? ' · Key ' + a.masked : '')
+      : '③ 模式未配置 Key';
+    toast(rerun ? '已保存，正在用 ③ 模式重跑当前工程…' : '已保存到本机配置');
+    if(!rerun) return;
+    setModeVisual('api');
+    if(!S.data){ toast('还没有审计结果，先导入 BOM'); return; }
+    const resp = await fetch('/api/mode', {method:'POST', headers:{'Content-Type':'application/json'},
+                                            body: JSON.stringify({mode:'api'})});
+    const data = await resp.json();
+    if(!resp.ok || data.error){ toast('试跑失败：' + (data.error || resp.status)); return; }
+    apply(data);
+  }catch(e){ toast('保存失败：服务未响应'); }
+}
+
+/* ---------- 规则开关 ---------- */
+/* 关掉的规则不进审计，也不会在报告里出现：审计标准是「你认可的规则集」，不是软件内置的那一版 */
+$('openRules').onclick = async () => {
+  const p = $('rulesPanel');
+  if(p.style.display === 'block'){ p.style.display = 'none'; return; }
+  p.style.display = 'block';
+  try{
+    const r = await fetch('/api/rules');
+    const d = await r.json();
+    if(!r.ok){ toast('读取规则失败：' + (d.error || r.status)); return; }
+    renderRules(d.rules || []);
+  }catch(e){ toast('读取规则失败：服务未响应'); }
+};
+$('closeRules').onclick = () => { $('rulesPanel').style.display = 'none'; };
+function renderRules(rows){
+  let html = '';
+  for(const r of rows){
+    html += '<label class="rule"><input type="checkbox" data-rule="' + esc(r.id) + '"' +
+            (r.disabled ? '' : ' checked') + '>' +
+            '<span class="badge ' + r.level + '">' + r.level + '</span>' +
+            '<code>' + esc(r.id) + '</code> <span>' + esc(r.title) + '</span></label>';
+  }
+  $('rulesList').innerHTML = html;
+}
+$('saveRules').onclick = async () => {
+  const disabled = [];
+  $('rulesList').querySelectorAll('input[data-rule]').forEach(cb => { if(!cb.checked) disabled.push(cb.dataset.rule); });
+  try{
+    const r = await fetch('/api/rules', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({disabled: disabled})});
+    const d = await r.json();
+    if(!r.ok || d.error){ toast('保存失败：' + (d.error || r.status)); return; }
+    if(d.audit) apply(d.audit);
+    toast(disabled.length ? '已停用 ' + disabled.length + ' 条规则并重算' : '已恢复全部规则并重算');
+  }catch(e){ toast('保存失败：服务未响应'); }
+};
+
+/* ---------- 改版对比 ---------- */
+/* 不用再拖一个旧文件：同一工程名前后各审一次，这里自动拿最近两次做对比 */
+async function renderDiff(){
+  $('view').innerHTML = '<div class="empty">正在对比最近两次审计…</div>';
+  try{
+    const r = await fetch('/api/diff');
+    const d = await r.json();
+    if(!r.ok || d.error){ $('view').innerHTML = '<div class="empty">' + esc(d.error || '还没有可对比的记录') + '</div>'; return; }
+    const rc = d.riskCounts || {};
+    const counts = ['高风险','中风险','提示'].map(k => '<b>' + k + '</b> ' + (rc[k] || 0)).join(' · ');
+    let html = '<div class="ai"><h3>基线 ' + esc(d.before.name) + '（' + esc(d.before.at) + '，' + d.before.rows + ' 行）' +
+      ' → 当前 ' + esc(d.after.name) + '（' + esc(d.after.at) + '，' + d.after.rows + ' 行）</h3>' +
+      '<div class="foot">变化：新增 ' + d.added.length + ' 行 · 删除 ' + d.removed.length + ' 行 · 改料号/参数 ' + d.changed.length + ' 行 · 风险 ' + counts + '</div>';
+    if(!d.risks.length && !d.added.length && !d.removed.length && !d.changed.length){
+      html += '<p class="muted">两次 BOM 完全一致，没有改版差异。</p></div>';
+      $('view').innerHTML = html; return;
+    }
+    if(d.risks.length){
+      html += '<h3>要先人眼确认的风险</h3><table><thead><tr><th style="width:90px">级别</th><th style="width:130px">位号</th><th>原因</th></tr></thead><tbody>';
+      for(const k of d.risks){
+        html += '<tr><td>' + esc(k.level) + '</td><td class="mono">' + esc((k.designators || []).join(', ')) + '</td>' +
+                '<td>' + esc(k.reason) + (k.changes && k.changes.length ? '<div class="foot">' + esc(k.changes.join('；')) + '</div>' : '') + '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    if(d.changed.length){
+      html += '<h3>改动的物料</h3><table><thead><tr><th style="width:130px">位号</th><th>变化</th></tr></thead><tbody>';
+      for(const c of d.changed){
+        html += '<tr><td class="mono">' + esc((c.designators || []).join(', ')) + '</td>' +
+                '<td>' + esc((c.changes || []).join('；')) + '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    for(const [label, rows] of [['新增物料', d.added], ['删除物料', d.removed]]){
+      if(!rows.length) continue;
+      html += '<h3>' + label + '（' + rows.length + ' 行）</h3><table><thead><tr><th style="width:150px">位号</th><th>型号</th><th style="width:150px">封装</th><th style="width:70px">用量</th></tr></thead><tbody>';
+      for(const it of rows){
+        html += '<tr><td class="mono">' + esc((it.designators || []).join(', ')) + '</td>' +
+                '<td>' + esc(it.mpn || it.value || '') + '</td><td class="muted">' + esc(it.footprint || '') + '</td>' +
+                '<td>' + (it.quantity != null ? it.quantity : '') + '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    html += '</div>';
+    $('view').innerHTML = html;
+  }catch(e){ $('view').innerHTML = '<div class="empty">对比失败：服务未响应</div>'; }
+}
+
 /* ---------- 下单 ---------- */
 $('goOrder').onclick = () => {
   if(S.orderUrl){
@@ -613,6 +830,9 @@ $('expAi').onclick = () => {
 
 /* 静态快照（easybom render 生成的文件）自带结果，打开即看，不必连服务 */
 if(window.__EASY_DATA__) apply(window.__EASY_DATA__);
+
+/* 页头那行「③ 模式配置状态」：连服务时才查，静态快照不查 */
+if(!window.__EASY_DATA__ ) loadConfig();
 </script>
 </body>
 </html>

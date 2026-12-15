@@ -20,6 +20,18 @@ from easybom.server import serve_in_thread
 REPO = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _reset_server_state():
+    """会话与历史是模块级全局：每个用例前清空，避免上一个用例的审计结果串进来。"""
+    from easybom import server as server_mod
+
+    server_mod._SESSIONS.clear()
+    server_mod._HISTORY.clear()
+    server_mod._CURRENT["key"] = ""
+    server_mod._ORDER_URL = ""
+    yield
+
+
 @pytest.fixture()
 def base_url():
     httpd, url = serve_in_thread(port=0)
@@ -250,3 +262,132 @@ def test_cors_only_allows_eda_and_local(base_url):
     assert _cors_probe(base_url, "https://client") == "https://client"
     assert _cors_probe(base_url, "http://127.0.0.1:8787") == "http://127.0.0.1:8787"
     assert _cors_probe(base_url, "https://evil.example") is None
+
+
+# ---------- 本轮新增：配置文件 / 规则开关 / 报告导出 / 改版对比 / 端口回退 ----------
+
+BOM_CSV = (REPO / "cases" / "problem_board.csv").read_text(encoding="utf-8-sig")
+
+
+def _audit(base_url: str, name: str = "改版测试板.csv"):
+    status, data = _post(base_url + "/api/audit",
+                         json.dumps({"bomText": BOM_CSV, "name": name, "mode": "offline"}).encode("utf-8"))
+    assert status == 200 and data["counts"]["items"] > 0
+    return data
+
+
+def _get(url: str):
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+
+def test_config_hides_plain_key(base_url, tmp_path, monkeypatch):
+    """页面拿到的配置里绝不能出现 Key 明文，只能有掩码。"""
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("EASYBOM_AI_API_KEY", raising=False)
+    status, data = _get(base_url + "/api/config")
+    assert status == 200 and data["ai"]["has_key"] is False
+
+    status, data = _post(base_url + "/api/config",
+                         json.dumps({"ai": {"provider": "deepseek", "model": "deepseek-chat",
+                                            "base_url": "https://api.deepseek.com/v1",
+                                            "api_key": "sk-test-1234567890abcd"}}).encode("utf-8"))
+    assert status == 200
+    assert data["ai"]["has_key"] is True
+    assert "1234567890abcd" not in json.dumps(data)
+    assert data["ai"]["masked"].startswith("sk-t")
+    assert (tmp_path / "config.json").exists()
+
+    # 再保存一次空 Key：不能把已存的 Key 抹掉
+    _post(base_url + "/api/config", json.dumps({"ai": {"provider": "deepseek", "api_key": ""}}).encode("utf-8"))
+    _, again = _get(base_url + "/api/config")
+    assert again["ai"]["has_key"] is True
+
+
+def test_rules_toggle_reruns_and_filters_issues(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    before = _audit(base_url)
+    status, catalog = _get(base_url + "/api/rules")
+    assert status == 200 and len(catalog["rules"]) >= 20
+    assert all({"id", "title", "level", "disabled"} <= set(r) for r in catalog["rules"])
+
+    # 找一条本次真的命中的规则关掉，重算后它的问题必须消失
+    hit = before["issues"][0]["rule"]
+    status, data = _post(base_url + "/api/rules", json.dumps({"disabled": [hit]}).encode("utf-8"))
+    assert status == 200
+    after = data["audit"]
+    assert all(it["rule"] != hit for it in after["issues"])
+    assert after["counts"]["items"] == before["counts"]["items"]
+
+    # 关掉全部规则 → 零问题，但不能把物料也吃掉
+    all_ids = [r["id"] for r in catalog["rules"]]
+    _, data = _post(base_url + "/api/rules", json.dumps({"disabled": all_ids}).encode("utf-8"))
+    assert data["audit"]["counts"]["Error"] == 0 and data["audit"]["counts"]["Info"] == 0
+
+    # 恢复：问题回来
+    _, data = _post(base_url + "/api/rules", json.dumps({"disabled": []}).encode("utf-8"))
+    assert data["audit"]["counts"]["items"] == before["counts"]["items"]
+
+
+def test_report_export_html_and_docx(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("EASYBOM_DOWNLOAD_DIR", str(tmp_path))
+    _audit(base_url)
+    for fmt, suffix in (("html", ".html"), ("docx", ".docx")):
+        status, data = _post(base_url + "/api/report", json.dumps({"format": fmt}).encode("utf-8"))
+        assert status == 200
+        path = Path(data["path"])
+        assert path.exists() and path.suffix == suffix and path.stat().st_size > 0
+    html = next(tmp_path.glob("*.html")).read_text(encoding="utf-8")
+    assert "EasyBOM" in html
+    # 导出报告不重新调模型：跳过 AI 段，避免再花一次钱
+    assert "未调用" in html or "跳过" in html
+
+
+def test_report_requires_audit(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(base_url + "/api/report", json.dumps({"format": "html"}).encode("utf-8"))
+    assert exc.value.code == 400
+
+
+def test_diff_needs_two_audits(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    _audit(base_url)
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _get(base_url + "/api/diff")
+    assert exc.value.code == 400
+    assert "两次" in exc.value.read().decode("utf-8")
+
+
+def test_diff_reports_added_removed_changed(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path))
+    _audit(base_url)
+    lines = BOM_CSV.strip().splitlines()
+    head, rows = lines[0], lines[1:]
+    edited = "\n".join([head] + rows[1:] + ["R9999,10k,1%,0402,UNI-ROYAL,RC0402FR-0710KL,1"])  # 删一行加一行
+    status, data = _post(base_url + "/api/audit",
+                         json.dumps({"bomText": edited, "name": "改版测试板.csv", "mode": "offline"}).encode("utf-8"))
+    assert status == 200
+    status, diff = _get(base_url + "/api/diff")
+    assert status == 200
+    assert diff["before"]["rows"] and diff["after"]["rows"]
+    assert diff["removed"] and diff["added"]
+    assert "riskCounts" in diff and sum(diff["riskCounts"].values()) == len(diff["risks"])
+
+
+def test_bind_server_falls_back_when_port_busy():
+    """8787 被别的程序占了要自动换端口，不然用户只看到「连不上」。"""
+    from easybom import server as server_mod
+
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    port = busy.getsockname()[1]
+    try:
+        httpd = server_mod.bind_server(port=port)
+        assert httpd.server_address[1] != port            # 换到了后面的端口
+        assert httpd.server_address[1] in range(port + 1, port + 5)
+        httpd.server_close()
+    finally:
+        busy.close()

@@ -24,3 +24,20 @@ jobs:
       - name: 运行离线回归测试
         # 测试不依赖本地 .env 与网络：模型层在无密钥时走本地回退路径。
         run: python -m pytest -q
+
+      - name: 校验扩展安装包能打出来
+        # 扩展是手写 IIFE + zip 打包，不跑 npm；这一步保证「clone 下来就能装」
+        # 的承诺没被改坏：打得出包，且包根目录必须有 extension.json。
+        run: |
+          python tools/package_extension.py
+          python - <<'PY'
+          import glob, zipfile
+          pkgs = sorted(glob.glob("build/*.eext"))
+          assert pkgs, "没打出 .eext"
+          for pkg in pkgs:
+              with zipfile.ZipFile(pkg) as zf:
+                  names = zf.namelist()
+              assert "extension.json" in names, f"{pkg} 根目录缺 extension.json"
+              assert any(n.endswith("index.js") or n.endswith("index.html") for n in names), f"{pkg} 里没有入口文件"
+              print(pkg, len(names), "个文件 OK")
+          PY

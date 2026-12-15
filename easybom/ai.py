@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from . import userconfig
 from .rules import AuditIssue, summarize_issues as count_issues
 
 
@@ -90,13 +91,22 @@ def _timeout() -> int:
 
 
 def _providers() -> List[_Provider]:
-    """按 主用 → 备选 的顺序返回可用候选；同族重复配置只保留一次，避免重复计费。"""
+    """按 主用 → 备选 的顺序返回可用候选；同族重复配置只保留一次，避免重复计费。
+
+    取值顺序：环境变量（含 .env）优先，缺项再看用户配置文件（页面里填的 Key）。
+    这样老用户原来的配置照常生效，新用户不必去改文件。
+    """
+    saved = userconfig.ai_settings()
+
+    def pick(env_key: str, cfg_key: str, default: str = "") -> str:
+        return (os.getenv(env_key, "") or saved.get(cfg_key, "") or default).strip()
+
     candidates = [
         _Provider(
-            label=os.getenv("EASYBOM_AI_PROVIDER", "deepseek").strip() or "deepseek",
-            base_url=os.getenv("EASYBOM_AI_BASE_URL", "").rstrip("/"),
-            api_key=os.getenv("EASYBOM_AI_API_KEY", ""),
-            model=os.getenv("EASYBOM_AI_MODEL", ""),
+            label=pick("EASYBOM_AI_PROVIDER", "provider", "deepseek"),
+            base_url=pick("EASYBOM_AI_BASE_URL", "base_url").rstrip("/"),
+            api_key=pick("EASYBOM_AI_API_KEY", "api_key"),
+            model=pick("EASYBOM_AI_MODEL", "model"),
             thinking=os.getenv("EASYBOM_AI_THINKING", "auto").strip().lower() or "auto",
         ),
         _Provider(

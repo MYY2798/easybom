@@ -118,11 +118,17 @@ def _ai_section(issues: List[AuditIssue], source_name: str, ai_result) -> str:
 
 
 def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name: str = "",
-                     supply_status: str = "") -> str:
-    """生成单工程物料审计 HTML 报告。"""
+                     supply_status: str = "", skip_ai: bool = False) -> str:
+    """生成单工程物料审计 HTML 报告。
+
+    ``skip_ai=True`` 时不调用模型：页面里「导出报告」已经有一份现成的 AI 结论，
+    再调一次既费钱又可能给出不一样的措辞，报告只保留规则部分更稳。
+    """
     counts = summarize_issues(issues)
     # 模型只调用一次：来源追踪段与 AI 段共用同一结果。
-    ai_result = ai_adapter.summarize_issues(issues, source_name, items) if issues else None
+    ai_result = None
+    if issues and not skip_ai:
+        ai_result = ai_adapter.summarize_issues(issues, source_name, items)
     body_parts = ["<h1>EasyBOM 物料审计报告</h1>", '<div class="meta">']
     if source_name:
         body_parts.append(f"<p>工程/BOM：{_esc(source_name)}</p>")
@@ -132,7 +138,10 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
     )
     if supply_status:
         body_parts.append(f"<p>{_esc(supply_status)}</p>")
-    model_line = ai_result.provider if ai_result is not None else "未调用（无问题命中）"
+    if skip_ai:
+        model_line = "未调用（导出报告时跳过，页面上已有 AI 结论）"
+    else:
+        model_line = ai_result.provider if ai_result is not None else "未调用（无问题命中）"
     for line in provenance_lines("", model_line):
         body_parts.append(f"<p>{_esc(line[2:] if line.startswith('- ') else line)}</p>")
     body_parts.append("</div>")
@@ -178,7 +187,8 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
         block.append("</div>")
         body_parts.append("".join(block))
 
-    body_parts.append(_ai_section(issues, source_name, ai_result))
+    if not skip_ai:
+        body_parts.append(_ai_section(issues, source_name, ai_result))
     return _frame("EasyBOM 物料审计报告", "".join(body_parts))
 
 

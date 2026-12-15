@@ -205,3 +205,16 @@
 - 关键决策：审计逻辑不复制到前端——页面只负责展示与筛选，规则与 AI 仍在 Python 侧，`serve` 与 CLI 共用 `audit_items`；后续 EDA 扩展用 `sys_IFrame.openIFrame` 指向同一地址即可在编辑器内弹出同一张表，规则只有一份。数据边界：文件只在浏览器与 127.0.0.1 之间传输，不落外网；未勾选 AI 时不调用模型，响应里 `ai.available=false` 如实标注。
 - 测试结果：新增 `tests/test_server.py` 6 条（健康检查、页面关键元素与占位符替换、文本审计计数与字段、文件字节约审计、空请求体 400、未知路径 404）；全量 `134 passed`。手工验证：`easybom render` 对 S10 主模块产出 109 行 / Error 20 / Warning 6 / Info 12 的页面，表格分级配色与规则分组正常。
 - 遗留问题：EDA 扩展壳（菜单 + iframe + `.eext` 打包）未做，待第二步；页面暂不支持两版对比与多板汇总的可视化，仍走 CLI；演示视频待本人录屏；商城接口待凭证。
+## 2026-12-16
+
+- 技术进度：审计台的「离线页面」补齐四件日常操作，全部在 EDA 弹窗里完成，不用回命令行。
+  - 报告导出：问题清单右上新增「导出 HTML 报告 / 导出 Word 报告」，`POST /api/report` 由本机服务生成并落盘，toast 回显完整路径。导出走 `skip_ai=True`，不再为了出报告付一次模型钱（meta 里注明「未调用」）。
+  - 改版对比：新增 Tab，`GET /api/diff` 取同一工程最近两次审计做对比，先列高风险（封装/料号变化、删除物料），再列改动物料与新增/删除行；只审过一次时返回可读提示而不是断连。
+  - Key 配置：页头「设置 Key」面板读写 `/api/config`，配置落 `%APPDATA%\easybom\config.json`；页面只回 `has_key` + 掩码（`sk-2…5453`），空 Key 保存表示「不改」，不抹已存值。`EASYBOM_AI_*` 环境变量仍优先。
+  - 规则开关：页头「规则开关」列出 32 条规则（id + 标题 + 级别），勾掉的规则不进审计也不进报告，保存后服务端用存下的 BOM 原文立即重算并回推新结果。
+- 关键决策：会话从单槽改成分桶（`_SESSIONS[key]` + `_HISTORY[key]` 最近 3 次），否则「同一工程先后审两次」会被第二次覆盖，diff 永远只有一条基线；`_LOCK` 从 `Lock` 改 `RLock`——`_current()` 自己也加锁，rerun/导出/diff 在持锁时再调用会自锁死（实测 5 条用例 TimeoutError，改 RLock 后恢复）。
+- 关键决策：端口不再写死。服务端 `bind_server()` 从 8787 起试 5 个端口，先 `socket.create_connection` 探活再 bind——Windows 的 `SO_REUSEADDR` 允许两个进程抢同一端口，只靠 bind 抛错判断会误判「端口空闲」。扩展的启动页按同一顺序（8787–8791）探测，探到哪个就在哪个上重写文档并注入对应 `<base>`。
+- 技术进度：仓库里放预打包扩展 `release/easybom_v0.2.2.eext`，clone 下来不用装 node、不用打包，EDA 里「扩展管理器 → 导入」即可；CI 增加「校验扩展安装包能打出来」步骤（打包 + 断言 zip 根目录有 `extension.json` 和入口文件）。README 补两张 EDA 内实拍截图（`docs/shots/`）与「页面里能直接改的东西」一节。
+- 测试结果：新增 7 条用例（配置掩码与空 Key 不覆盖、规则开关关闭后命中消失/全关剩物料/恢复后回归、HTML+Word 报告落盘与 skip_ai、未审计时导出 400、diff 单次审计 400、diff 增删行与风险计数、端口被占自动换端口）；全量 `162 passed`。页面脚本 `node --check` 通过；`render_page()` 无转义告警。
+- EDA 内实测（S10 XMPowerKit v2，V4.1.128）：菜单「高级 → EasyBOM → BOM 审计…」弹出新页面，自动读工程 109 物料 / Error 0 / Warning 6 / Info 9；「导出 HTML 报告」toast `C:\Users\myy\Downloads\当前工程-审计报告.html`（21 KB，含「未调用」标注）、「导出 Word 报告」生成 45 KB `.docx`；「改版对比」正确显示 01:10:11 → 01:10:26 两次审计、`两次 BOM 完全一致`；「规则开关」勾掉一条后 toast「已停用 1 条规则并重算」，恢复后「已恢复全部规则并重算」；「设置 Key」显示 `已保存 sk-2…5453（环境变量）`，配置目录 `%APPDATA%\easybom\config.json`。
+- 遗留问题：GitHub push 仍受本地网络影响（Connection reset/443 超时），本轮先 commit；演示视频待本人录屏；`.eext` 同时保留 `release/` 与 `build/` 两份（后者 gitignore），后续发版以 `release/` 为准。
