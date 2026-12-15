@@ -11,6 +11,7 @@ from .io import load_bom
 from .report import audit_report, diff_report, merge_report
 from . import report_docx, report_html
 from .rules import audit_items
+from .supplier import open_provider, collect_part_numbers
 from .summary import build_merge_csv, merge_items
 
 
@@ -49,6 +50,10 @@ def build_parser() -> argparse.ArgumentParser:
     audit = subparsers.add_parser("audit", help="审计单个 BOM 文件")
     audit.add_argument("bom", help="BOM CSV/XLSX 文件")
     audit.add_argument("-o", "--output", help="报告输出路径，默认打印到终端")
+    audit.add_argument(
+        "--catalog",
+        help="供应链目录 JSON（可选）；不传则只跑离线规则，不做在线核对",
+    )
 
     merge = subparsers.add_parser("merge", help="多板 BOM 归并汇总")
     merge.add_argument("boms", nargs="+", help="多个 BOM CSV/XLSX 文件")
@@ -71,13 +76,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "audit":
         items = load_bom(args.bom)
-        issues = audit_items(items)
+        # 供应链数据源默认关闭（NullProvider）；传 --catalog 才做在线/离线核对。
+        provider = open_provider(getattr(args, "catalog", None))
+        issues = audit_items(items, provider=provider)
         source_name = Path(args.bom).name
+        supply_status = provider.status_line(len(collect_part_numbers(items)))
         _write_report(
-            audit_report(items, issues, source_name),
-            lambda: report_docx.build_audit_docx(items, issues, source_name),
+            audit_report(items, issues, source_name, supply_status),
+            lambda: report_docx.build_audit_docx(items, issues, source_name, supply_status),
             args.output,
-            html_builder=lambda: report_html.build_audit_html(items, issues, source_name),
+            html_builder=lambda: report_html.build_audit_html(items, issues, source_name, supply_status),
         )
         return 0
 

@@ -110,7 +110,8 @@ def _ai_section(issues: List[AuditIssue], source_name: str) -> str:
     return "".join(parts)
 
 
-def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name: str = "") -> str:
+def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name: str = "",
+                     supply_status: str = "") -> str:
     """生成单工程物料审计 HTML 报告。"""
     counts = summarize_issues(issues)
     body_parts = ["<h1>EasyBOM 物料审计报告</h1>", '<div class="meta">']
@@ -120,6 +121,8 @@ def build_audit_html(items: List[BomItem], issues: List[AuditIssue], source_name
     body_parts.append(
         f"<p>Error：{counts['Error']}，Warning：{counts['Warning']}，Info：{counts['Info']}</p>"
     )
+    if supply_status:
+        body_parts.append(f"<p>{_esc(supply_status)}</p>")
     body_parts.append("</div>")
 
     if not issues:

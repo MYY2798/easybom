@@ -1,0 +1,13 @@
+{
+  "_说明": "离线供应链目录样例：格式与商城接口返回一致，供 --catalog 演示与测试使用，非真实库存数据",
+  "C123": {"stock": 5000, "lifecycle": "active", "price": 0.01, "moq": 100, "lead_time_days": 3, "rohs": true, "alternatives": 3, "package": "0603"},
+  "C456": {"stock": 1200, "lifecycle": "active", "price": 0.02, "moq": 100, "lead_time_days": 3, "rohs": true, "alternatives": 2, "package": "0603"},
+  "C789": {"stock": 300, "lifecycle": "active", "price": 0.05, "moq": 100, "lead_time_days": 5, "rohs": true, "alternatives": 1, "package": "0805"},
+  "C111": {"stock": 8000, "lifecycle": "active", "price": 0.02, "moq": 100, "rohs": true, "alternatives": 2, "package": "0603"},
+  "C222": {"stock": 50, "lifecycle": "nrnd", "price": 0.02, "moq": 100, "lead_time_days": 20, "rohs": true, "alternatives": 0, "package": "0603"},
+  "C333": {"stock": 0, "lifecycle": "eol", "price": 0.03, "moq": 500, "rohs": false, "alternatives": 0, "package": "0603"},
+  "C444": {"stock": 2000, "lifecycle": "active", "price": 0.08, "moq": 100, "rohs": true, "alternatives": 2, "package": "SOD-123"},
+  "C555": {"stock": 600, "lifecycle": "active", "price": 0.03, "moq": 100, "rohs": true, "alternatives": 1, "package": "0603"},
+  "C666": {"stock": 4000, "lifecycle": "active", "price": 0.01, "moq": 100, "rohs": true, "alternatives": 3, "package": "0603"},
+  "C888": {"stock": 20, "lifecycle": "active", "moq": 1, "rohs": true, "alternatives": 1}
+}

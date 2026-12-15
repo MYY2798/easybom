@@ -58,6 +58,15 @@ RULE_LEVEL: Dict[str, str] = {
     "missing_category": "Info",
     "designator_prefix_mismatch": "Info",
     "duplicate_part_row": "Info",
+    # 供应链类：仅在接入数据源（--catalog）时才会命中，离线审计不产生
+    "part_not_found": "Warning",
+    "part_lifecycle_risk": "Warning",
+    "stock_insufficient": "Warning",
+    "single_source": "Warning",
+    "footprint_supplier_mismatch": "Warning",
+    "moq_below": "Info",
+    "price_missing": "Info",
+    "rohs_risk": "Warning",
 }
 
 

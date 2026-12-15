@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from .model import PREFIX_CATEGORY, BomItem
+from .supplier import SupplierProvider, fetch_infos
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECASE)
@@ -162,8 +163,143 @@ def _keyword_category(comment: str, value: str) -> str:
     return ""
 
 
-def audit_items(items: List[BomItem]) -> List[AuditIssue]:
-    """对 BOM 行执行规则审计，返回问题列表。"""
+# 供应链类规则的级别，单独表出便于文档与注入器对齐
+SUPPLY_RULE_LEVEL = {
+    "part_not_found": "Warning",
+    "part_lifecycle_risk": "Warning",
+    "stock_insufficient": "Warning",
+    "single_source": "Warning",
+    "footprint_supplier_mismatch": "Warning",
+    "moq_below": "Info",
+    "price_missing": "Info",
+    "rohs_risk": "Warning",
+}
+
+
+def _audit_supply(items: List[BomItem], provider: SupplierProvider) -> List[AuditIssue]:
+    """供应链校验：仅在接入数据源后启用，逐料号核对可获得性、生命周期与合规。
+
+    每条判定的前提是**接口真的给了该项数据**；接口不提供的字段留空即跳过，
+    不做推测，避免把"未知"当成"有问题"。同一料号在多行出现时只查一次。
+    """
+    issues: List[AuditIssue] = []
+    infos = fetch_infos(items, provider)
+    if not infos:
+        return issues
+
+    for item in items:
+        part = (item.supplier_pn or "").strip()
+        if not part:
+            continue
+        # part_not_found 只对"确实查过且查不到"的料号判定；查过但接口异常返回 None 同样记为查不到。
+        info = infos.get(part.upper())
+        refs = item.designators
+        if info is None:
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["part_not_found"],
+                rule="part_not_found",
+                designators=refs,
+                message=f"供应商料号 {part} 在{database_name(provider)}中未查到，可能料号写错、已下架或不在该库。",
+                suggestion="核对供应商料号是否复制错误；确认该料号在目标商城仍可售，或改用可采购的替代料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+            continue
+
+        if info.is_eol or info.is_nrnd:
+            state = "已停产（EOL）" if info.is_eol else "不推荐用于新设计（NRND）"
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["part_lifecycle_risk"],
+                rule="part_lifecycle_risk",
+                designators=refs,
+                message=f"供应商料号 {part} 状态为{state}，量产与后续维护有断料风险。",
+                suggestion="尽早确认替代料或备货量；新品设计不要选用停产料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        need = item.quantity
+        if info.stock is not None and need is not None and info.stock < need:
+            extra = f"，交期约 {info.lead_time_days} 天" if info.lead_time_days else ""
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["stock_insufficient"],
+                rule="stock_insufficient",
+                designators=refs,
+                message=f"供应商料号 {part} 当前库存 {info.stock}，本行需求 {need:g}，库存不足{extra}。",
+                suggestion="提前下单订货或分批备料；关键物料建议保留安全库存。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if info.moq is not None and need is not None and need < info.moq:
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["moq_below"],
+                rule="moq_below",
+                designators=refs,
+                message=f"供应商料号 {part} 最小起订量 {info.moq}，本行需求 {need:g}，需凑单或按整卷采购。",
+                suggestion="确认是否接受按起订量采购；否则与同板其他料号合并下单或改用小包装规格。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if info.price is None:
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["price_missing"],
+                rule="price_missing",
+                designators=refs,
+                message=f"供应商料号 {part} 未取得价格，成本核算不完整。",
+                suggestion="补充价格或在采购前询价，避免投板后成本失控。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if info.alternatives == 0:
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["single_source"],
+                rule="single_source",
+                designators=refs,
+                message=f"供应商料号 {part} 无可用替代料，属单一来源物料。",
+                suggestion="评估是否需要第二来源；关键物料建议在设计中预留兼容封装。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        if info.rohs is False:
+            issues.append(AuditIssue(
+                level=SUPPLY_RULE_LEVEL["rohs_risk"],
+                rule="rohs_risk",
+                designators=refs,
+                message=f"供应商料号 {part} 标注为非 RoHS 合规，出口或认证场景存在风险。",
+                suggestion="确认产品认证要求；需合规时改用 RoHS 版本料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        # 料号与封装交叉核对：官方封装与 BOM 封装族不一致时，贴片几乎必然出错。
+        if info.package and item.footprint:
+            if _footprint_family(info.package) != _footprint_family(item.footprint):
+                issues.append(AuditIssue(
+                    level=SUPPLY_RULE_LEVEL["footprint_supplier_mismatch"],
+                    rule="footprint_supplier_mismatch",
+                    designators=refs,
+                    message=f"供应商料号 {part} 官方封装为 {info.package}，BOM 填的是 {item.footprint}，封装可能挂错。",
+                    suggestion="在 EDA 中核对封装是否与料号匹配，避免贴片焊盘不匹配导致整板返工。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+    return issues
+
+
+def database_name(provider: SupplierProvider) -> str:
+    """报告里描述数据来源；未接入时给出可读说法。"""
+    return getattr(provider, "name", "器件库") or "器件库"
+
+
+def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) -> List[AuditIssue]:
+    """对 BOM 行执行规则审计，返回问题列表。
+
+    ``provider`` 为供应链数据源；不传时只用离线规则，结果与接入前一致。
+    """
     issues: List[AuditIssue] = []
     seen_designators: Dict[str, BomItem] = {}
     prefix_numbers: Dict[str, List[int]] = {}
@@ -401,6 +537,10 @@ def audit_items(items: List[BomItem]) -> List[AuditIssue]:
                 source_file=group[0].source_file,
                 row_number=group[0].row_number,
             ))
+
+    # 供应链校验仅在接入数据源时追加，未接入时这一步不产生任何结果。
+    if provider is not None and getattr(provider, "enabled", False):
+        issues.extend(_audit_supply(items, provider))
 
     issues.sort(key=lambda issue: ({"Error": 0, "Warning": 1, "Info": 2}.get(issue.level, 3), issue.rule))
     return issues

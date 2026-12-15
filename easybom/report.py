@@ -19,7 +19,8 @@ def _format_quantity(quantity: object) -> str:
         return str(quantity)
 
 
-def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: str = "") -> str:
+def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: str = "",
+                 supply_status: str = "") -> str:
     counts = summarize_issues(issues)
     lines = ["# EasyBOM 物料审计报告", ""]
     if source_name:
@@ -27,8 +28,11 @@ def audit_report(items: List[BomItem], issues: List[AuditIssue], source_name: st
     lines.extend([
         f"- 物料行数：{len(items)}",
         f"- Error：{counts['Error']}，Warning：{counts['Warning']}，Info：{counts['Info']}",
-        "",
     ])
+    # 如实标注供应链校验是否启用：未接入商城接口时明确写"未启用"，避免读者误以为已核对库存与停产。
+    if supply_status:
+        lines.append(f"- {supply_status}")
+    lines.append("")
 
     if not issues:
         lines.append("## 审计结果")

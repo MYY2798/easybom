@@ -119,7 +119,8 @@ def _add_ai_section(doc: Document, issues: List[AuditIssue], source_name: str) -
             _add_paragraph(doc, part.strip())
 
 
-def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name: str = "") -> Document:
+def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name: str = "",
+                     supply_status: str = "") -> Document:
     """生成单工程物料审计 Word 文档。"""
     counts = summarize_issues(issues)
     doc = _new_document()
@@ -132,6 +133,8 @@ def build_audit_docx(items: List[BomItem], issues: List[AuditIssue], source_name
         doc,
         f"Error：{counts['Error']}，Warning：{counts['Warning']}，Info：{counts['Info']}",
     )
+    if supply_status:
+        _add_paragraph(doc, _text(supply_status))
 
     if not issues:
         _add_heading(doc, "审计结果")

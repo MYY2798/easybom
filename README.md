@@ -33,7 +33,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 61 passed
+# 跑离线回归测试，预期 71 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -107,6 +107,52 @@ docs/           设计方案、验收表、路线、合规对照
 output/         生成的报告与清单（默认不纳入版本库）
 ```
 
+## 供应链校验（接口已预留，默认未接入）
+
+审计分两层：**离线规则层**始终运行、不依赖任何外部服务；**供应链校验层**默认关闭，接入数据源后才会核对料号可获得性。这样保证离线可复现，也为后续接嘉立创商城接口留好位置。
+
+当前状态：**未接入商城接口**，报告会明确标注「供应链校验：未启用」，不会假装核对过库存与停产状态。
+
+接入后新增的 8 条检查（接口不给的字段自动跳过，不猜）：
+
+| 规则 | 级别 | 检查内容 |
+|---|---|---|
+| `part_not_found` | Warning | 料号在库中查不到（写错、下架或不在该库） |
+| `part_lifecycle_risk` | Warning | 已停产（EOL）或不推荐用于新设计（NRND） |
+| `stock_insufficient` | Warning | 当前库存低于本行需求（附交期） |
+| `single_source` | Warning | 无替代料，属单一来源 |
+| `footprint_supplier_mismatch` | Warning | 官方封装与 BOM 封装族不一致 |
+| `moq_below` | Info | 需求低于最小起订量，需凑单 |
+| `price_missing` | Info | 取不到价格，成本核算不完整 |
+| `rohs_risk` | Warning | 标注为非 RoHS 合规 |
+
+**离线试用**（不需要任何账号，用本地目录模拟接口返回）：
+
+```powershell
+python -m easybom audit cases/demo_all_v1.csv --catalog cases/supply_catalog_sample.json -o output/supply_demo.md
+```
+
+本地目录格式见 `cases/supply_catalog_sample.json`，字段与真实接口返回一致（`stock`/`lifecycle`/`price`/`moq`/`rohs`/`alternatives`/`package`）。
+
+**接入真实商城接口**只需实现一个类，规则层不用改：
+
+```python
+from easybom.supplier import PartInfo, SupplierProvider
+
+class JlcApiProvider:
+    name = "嘉立创商城"
+    enabled = True
+
+    def lookup(self, part_number: str) -> PartInfo | None:
+        # 调官方接口，把返回字段映射进 PartInfo；查不到返回 None
+        ...
+
+    def close(self) -> None:
+        ...
+```
+
+然后把该实例传给 `audit_items(items, provider=provider)` 即可，8 条规则自动生效。
+
 ## 可选大模型解读
 
 主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：可在项目根放本地 `.env`（样例见 `.env.example`，已被忽略），或直接设环境变量：
@@ -137,7 +183,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`61 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换，以及全规则演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`71 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -149,7 +195,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 61 passed
+pytest -q                      # 预期 71 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
