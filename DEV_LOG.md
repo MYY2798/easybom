@@ -200,3 +200,8 @@
 - 关键发现：EDA 侧三个约束——`readFileFromFileSystem` 只能在客户端允许目录（桌面/下载）读文件，重打包包写到仓库目录会读空；按路径打开的 `.eprj3` 工程树异步加载，未就绪时读图元得 0 个器件，需 `wait_ready` 并重试；headless 会话读按路径工程图元不稳定，改可见会话后稳定。离线工程的 uuid 只在导入它的会话内可寻址，导入与导出必须同会话完成。
 - 测试结果：全量 `128 passed`；S10 按板重出报告后 20 条 Error 保留，S20 主控板剩 1 条 `NC1`。
 - 遗留问题：`duplicate_designator` 目前对所有非空位号判定，未区分 `NC`/`TP`/`MH` 这类非电气位号，S20 的 `NC1` 落在此区间待人工确认，后续按图元类型收窄；逐页导出存在重复劳动（`getBomFile` 返回全工程 BOM，各页 CSV 内容相同），性能优化未落地；演示视频待本人录屏；商城接口待凭证。
+
+- 技术进度：产品形态从「命令行 + 文件报告」推进到「可视化审计台」。新增 `pyproject.toml`（`pip install -e .` 后可全局使用 `easybom` 命令）；新增 `easybom serve`（stdlib `ThreadingHTTPServer`，`GET /` 出页面、`POST /api/audit` 收文本、`POST /api/audit-file` 收文件字节、`GET /api/health` 探活，默认只监听 127.0.0.1:8787）；新增 `easybom render`（把结果内联进单文件 HTML，双击即看，相当于可分享的静态快照）。页面为单文件 HTML（`server_page.py`），含统计卡、按规则分组可折叠的分级问题表、位号搜索、物料明细、AI 复核三块，支持导出 CSV/Markdown。
+- 关键决策：审计逻辑不复制到前端——页面只负责展示与筛选，规则与 AI 仍在 Python 侧，`serve` 与 CLI 共用 `audit_items`；后续 EDA 扩展用 `sys_IFrame.openIFrame` 指向同一地址即可在编辑器内弹出同一张表，规则只有一份。数据边界：文件只在浏览器与 127.0.0.1 之间传输，不落外网；未勾选 AI 时不调用模型，响应里 `ai.available=false` 如实标注。
+- 测试结果：新增 `tests/test_server.py` 6 条（健康检查、页面关键元素与占位符替换、文本审计计数与字段、文件字节约审计、空请求体 400、未知路径 404）；全量 `134 passed`。手工验证：`easybom render` 对 S10 主模块产出 109 行 / Error 20 / Warning 6 / Info 12 的页面，表格分级配色与规则分组正常。
+- 遗留问题：EDA 扩展壳（菜单 + iframe + `.eext` 打包）未做，待第二步；页面暂不支持两版对比与多板汇总的可视化，仍走 CLI；演示视频待本人录屏；商城接口待凭证。
