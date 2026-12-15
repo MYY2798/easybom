@@ -196,9 +196,9 @@ const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
 const MODE_LABEL = { offline:'离线规则', paste:'网页粘贴回填', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
-function toast(msg){
+function toast(msg, ms){
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('on'), 2600);
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('on'), ms || 2600);
 }
 function esc(s){
   return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -390,18 +390,38 @@ function renderAi(){
 }
 
 /* ---------- 导出 ---------- */
-function download(name, text, mime){
-  const blob = new Blob([text], {type: mime || 'text/plain;charset=utf-8'});
+/* 在 EDA 的 iframe 里：浏览器下载权限被收走（实测只落一个 .tmp），改用本机服务写盘 */
+async function download(name, text){
+  const root = (typeof edaRoot === 'function') ? edaRoot() : null;
+  if(root && IN_FRAME){
+    try{
+      const r = await fetch('/api/save', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({name:name, text:text})});
+      const d = await r.json();
+      if(r.ok && d.path){ toast('已保存到 ' + d.path, 6000); return; }
+      toast('保存失败：' + ((d && d.error) || r.status)); return;
+    }catch(e){ /* 掉回浏览器下载 */ }
+  }
+  const blob = new Blob([text], {type: 'text/plain;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 1500);
+}
+/* 打开外链：EDA 里 window.open 会被拦，要用扩展 API 的 sys_Window.open */
+function openUrl(url){
+  const root = (typeof edaRoot === 'function') ? edaRoot() : null;
+  if(root && root.sys_Window && typeof root.sys_Window.open === 'function'){
+    try{ root.sys_Window.open(url, '_blank'); return true; }catch(e){}
+  }
+  try{ if(window.open(url, '_blank')) return true; }catch(e){}
+  return false;
 }
 function csvCell(v){ const s = String(v==null?'':v); return /[",\\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s; }
 $('expCsv').onclick = () => {
   if(!S.data){ toast('先做一次审计'); return; }
   const rows = [['级别','规则','位号','问题','建议','行号']];
   groups().forEach(g => g.rows.filter(match).forEach(r => rows.push([r.level, g.title, r.designators.join(' '), r.message, r.suggestion||r.action||'', r.row||''])));
-  download('easybom-issues.csv', '\\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\\r\\n'), 'text/csv;charset=utf-8');
+  download('easybom-issues.csv', '\\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\\r\\n'));
 };
 $('expMd').onclick = () => {
   if(!S.data){ toast('先做一次审计'); return; }
@@ -411,7 +431,7 @@ $('expMd').onclick = () => {
            '\\n- 规则集：' + S.data.ruleset + '\\n- 生成时间：' + S.data.generatedAt + '\\n\\n' +
            '| 级别 | 规则 | 条数 | 位号 |\\n|---|---|---|---|\\n';
   groups().forEach(g => { const rs = g.rows.filter(match); if(rs.length) md += '| ' + g.level + ' | ' + g.title + ' | ' + rs.length + ' | ' + rs.map(r=>r.designators.join(' ')).join(' ') + ' |\\n'; });
-  download('easybom-summary.md', md, 'text/markdown;charset=utf-8');
+  download('easybom-summary.md', md);
 };
 
 /* ---------- 交互 ---------- */
@@ -530,7 +550,7 @@ $('copyPrompt').onclick = async () => {
 };
 $('savePrompt').onclick = () => {
   const text = $('promptBox').textContent || '';
-  download('easybom-prompt.txt', text, 'text/plain;charset=utf-8');
+  download('easybom-prompt.txt', text);
 };
 $('parseReply').onclick = async () => {
   const text = $('replyBox').value.trim();
@@ -550,12 +570,19 @@ $('parseReply').onclick = async () => {
 
 /* ---------- 下单 ---------- */
 $('goOrder').onclick = () => {
-  if(S.orderUrl){ window.open(S.orderUrl, '_blank'); return; }
+  if(S.orderUrl){
+    if(!openUrl(S.orderUrl)) toast('没能自动打开，请手动访问：' + S.orderUrl, 8000);
+    return;
+  }
   toast('还没拿到下单页地址：请在 EDA 里用扩展打开，或点「导出下单用 BOM」自行上传');
 };
-$('expBom').onclick = () => {
+$('expBom').onclick = async () => {
   if(!S.data){ toast('先做一次审计'); return; }
-  window.open('/api/export/bom.csv', '_blank');
+  try{
+    const r = await fetch('/api/export/bom.csv');
+    if(!r.ok){ toast('导出失败：' + r.status); return; }
+    download('easybom-order-bom.csv', await r.text());
+  }catch(e){ toast('导出失败，请确认本地服务在运行'); }
 };
 $('expAi').onclick = () => {
   const rows = (S.data && S.data.ai && S.data.ai.rows) || [];
@@ -563,8 +590,7 @@ $('expAi').onclick = () => {
   const head = ['位号','类别','检查项','发现','证据','风险','建议动作','人工确认'];
   const body = rows.map(r => [r.designator,r.category,r.check,r.finding,r.evidence,r.risk,r.action,r.confirm]);
   download('easybom-ai-audit.csv',
-    '\\ufeff' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\\r\\n'),
-    'text/csv;charset=utf-8');
+    '\\ufeff' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\\r\\n'));
 };
 
 /* 从扩展进来时：页面自己把「最近一次审计」和「下单页地址」取回来 */

@@ -213,3 +213,40 @@ def test_audit_accepts_chunked_body(base_url):
     text = bytes(raw).decode("utf-8", "replace")
     assert text.startswith("HTTP/1.") and " 200 " in text.splitlines()[0]
     assert '"items"' in text
+
+def test_save_writes_into_download_dir(base_url, tmp_path, monkeypatch):
+    """EDA 的 iframe 里 a.download 只会留下 .tmp，所以导出改由本机服务写盘。"""
+    monkeypatch.setenv("EASYBOM_DOWNLOAD_DIR", str(tmp_path))
+    status, data = _post(base_url + "/api/save",
+                         json.dumps({"name": "easybom-issues.csv",
+                                     "text": "a,b\r\n1,2\r\n"}).encode("utf-8"))
+    assert status == 200
+    saved = tmp_path / "easybom-issues.csv"
+    assert saved.read_bytes() == "a,b\r\n1,2\r\n".encode("utf-8")
+    assert data["path"].endswith("easybom-issues.csv")
+
+    # 同名再导一次不覆盖上一次的结果
+    _post(base_url + "/api/save", json.dumps({"name": "easybom-issues.csv", "text": "x"}).encode("utf-8"))
+    assert (tmp_path / "easybom-issues-2.csv").read_text(encoding="utf-8") == "x"
+
+
+def test_save_rejects_path_tricks(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_DOWNLOAD_DIR", str(tmp_path))
+    _post(base_url + "/api/save",
+          json.dumps({"name": "..\\..\\evil.exe", "text": "x"}).encode("utf-8"))
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["evil.exe.txt"]  # 只取文件名，且不认识的类型补成 .txt
+
+
+
+def _cors_probe(base_url: str, origin: str):
+    req = urllib.request.Request(base_url + "/api/health", headers={"Origin": origin})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.headers.get("Access-Control-Allow-Origin")
+
+
+def test_cors_only_allows_eda_and_local(base_url):
+    """本机服务能被 EDA 读，但不能被随便一个网页读走 BOM。"""
+    assert _cors_probe(base_url, "https://client") == "https://client"
+    assert _cors_probe(base_url, "http://127.0.0.1:8787") == "http://127.0.0.1:8787"
+    assert _cors_probe(base_url, "https://evil.example") is None

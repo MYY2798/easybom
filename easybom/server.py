@@ -27,6 +27,7 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -229,6 +230,42 @@ def get_order_url() -> str:
         return _SESSION.get("order_url") or ""
 
 
+def _download_dir() -> Path:
+    """导出文件的落地目录：默认系统「下载」，可用 EASYBOM_DOWNLOAD_DIR 覆盖（测试用）。"""
+    override = os.getenv("EASYBOM_DOWNLOAD_DIR", "").strip()
+    return Path(override) if override else Path.home() / "Downloads"
+
+
+def save_download(name: str, text: str) -> str:
+    """把导出内容写到本机下载目录，返回落盘的绝对路径。
+
+    为什么不用页面里的 ``a.download``：在 EDA 的 iframe 里浏览器的下载权限被收走，
+    点「导出」只会在下载目录留下一个没名字的 ``*.tmp``，用户拿不到文件
+    （2026-12-16 在 V4.1.128 实测）。改成由本机服务写盘，路径直接回显给用户。
+    """
+    allowed = {".csv", ".md", ".txt", ".json", ".html"}
+    base = Path(str(name or "easybom-export.txt").replace("\\", "/")).name or "easybom-export.txt"
+    if Path(base).suffix.lower() not in allowed:
+        base += ".txt"
+
+    folder = _download_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / base
+    if target.exists():  # 不覆盖同名文件，让用户能看出这是第几次导出
+        stem, suffix = target.stem, target.suffix
+        for index in range(2, 100):
+            candidate = folder / f"{stem}-{index}{suffix}"
+            if not candidate.exists():
+                target = candidate
+                break
+
+    data = str(text or "")
+    # CSV 的 BOM 由前端提前写好，这里统一按 utf-8 落盘，避免出现两个 BOM；
+    # newline="" 关掉换行转换，否则 Windows 上 \r\n 会被写成 \r\r\n
+    target.write_text(data, encoding="utf-8", newline="")
+    return str(target)
+
+
 def order_bom_csv() -> str:
     """导出下单用 BOM：只留采购要看的列，同料合并，位号按自然序。
 
@@ -326,16 +363,33 @@ def render_page_with_data(payload: Dict[str, Any]) -> str:
 
 class EasyBOMHandler(BaseHTTPRequestHandler):
     server_version = "EasyBOM/" + __version__
-    # 页面由本机服务提供，EDA 扩展的 iframe 跨源访问也要放行
-    _cors = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-        # Chrome 的私有网络访问（PNA）策略：EDA 渲染进程是 https origin，
-        # 请求 127.0.0.1 属于「公网→本地网络」，预检里没有这个头就会被直接拦掉，
-        # 表现为扩展里 fetch 一直失败、但浏览器直接打开页面却正常。
-        "Access-Control-Allow-Private-Network": "true",
-    }
+    # 页面由本机服务提供；EDA 桌面端的渲染进程是 https://client，属于跨源访问，要放行。
+    # 只放行这几个来源，别用 "*"：否则任意网页都能 fetch 本机的 /api/latest 读走你的 BOM。
+    _ALLOWED_ORIGINS = ("https://client", "https://pro.lceda.cn", "https://easyeda.com")
+    _ALLOWED_LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
+    def _cors_headers(self) -> Dict[str, str]:
+        headers = {
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            # Chrome 的私有网络访问（PNA）策略：EDA 渲染进程是 https origin，
+            # 请求 127.0.0.1 属于「公网→本地网络」，预检里没有这个头就会被直接拦掉，
+            # 表现为扩展里 fetch 一直失败、但浏览器直接打开页面却正常。
+            "Access-Control-Allow-Private-Network": "true",
+            "Vary": "Origin",
+        }
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:  # 同源请求（直接打开 127.0.0.1:8787）不需要头
+            return headers
+        allowed = origin.startswith(self._ALLOWED_ORIGINS)
+        if not allowed:
+            try:
+                allowed = (urlparse(origin).hostname or "") in self._ALLOWED_LOCAL_HOSTS
+            except ValueError:
+                allowed = False
+        if allowed:
+            headers["Access-Control-Allow-Origin"] = origin
+        return headers
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
         # 默认日志太吵：只留一行简短访问记录，方便排查扩展调用是否打到服务上
@@ -346,7 +400,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        for key, value in self._cors.items():
+        for key, value in self._cors_headers().items():
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
@@ -394,7 +448,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
     # ---- 路由 ----
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
-        for key, value in self._cors.items():
+        for key, value in self._cors_headers().items():
             self.send_header(key, value)
         self.end_headers()
 
@@ -485,6 +539,13 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 req = json.loads(body.decode("utf-8") or "{}")
                 set_order_url(str(req.get("url") or ""))
                 self._json(200, {"ok": True})
+                return
+
+            if parsed.path == "/api/save":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                path = save_download(str(req.get("name") or ""), str(req.get("text") or ""))
+                self._json(200, {"path": path})
                 return
 
             self._error(404, "未知路径：" + parsed.path)
