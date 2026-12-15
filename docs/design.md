@@ -87,6 +87,18 @@ EDA 工程 / BOM 文件
 - **多份 Gerber / 钢网版本一致性**：可导出 Gerber、可读焊盘钢网扩展字段，但跨版本几何比对价值低、工作量大，不做；
 - **ERC 短路/开路判定**：网络表能看到连接关系，但 ERC 规则校验接口 CLI 未暴露，不本地推断。
 
+**D. CLI 写回能力探测（2026-12-15 只读枚举方法名，未回写工程）**
+
+CLI 命名空间下存在写回 RPC 通道，但竞赛保底链路仍保持只读，写回仅作为远期研究项：
+
+- **已见到的写回入口**：`dmt_Project.createProject/openProject/copyProject`、`dmt_Schematic.createSchematic/createSchematicPage`、`dmt_Board.createBoard`、`sch_PrimitiveComponent.create/modify/delete`、`sch_PrimitiveWire.create`、`lib_Device.search/getByLcscIds`、`sys_FileManager.importProjectByProjectFile`。
+- **实测限制**：
+  - `lib_Device.batchSearchDevices` 在 CLI 直接抛 `UNSUPPORTED: ... unavailable in cli`，批量取库器件不可用，只能单条检索；
+  - `sys_FileSystem` 的 `saveFileToFileSystem/readFileFromFileSystem/getProjectsPaths` 受 `extensionUuid` 与外部交互白名单门控，CLI 下工程目录直读直写不一定放开；
+  - `sch_PrimitiveComponent.create` 的位号/坐标/旋转/镜像/属性/入 BOM/入 PCB 等参数尚未逐项实测；脚本生成大板需逐个取库器件、摆放、连线，批量链路受限；
+  - `importProjectByProjectFile` 可承接已有工程包，但工程包本身仍需先从平台下载（登录态）或在 GUI 另存，CLI 不能凭空生成完整工程。
+- **定位**：不自动摆器件、不自动绕线、不改板；写回能力不纳入本轮交付，样例工程以平台真实包导入或 GUI 另存为主。
+
 ## 5. 报告与核对表设计
 
 ### 5.1 来源追踪
@@ -112,7 +124,14 @@ EDA 工程 / BOM 文件
 3. 改版对比板：旧备份与新版差异；
 4. 可选开源丰富板：扩大器件覆盖面。
 
-实际收集五块开源板，物料种类 16 / 76 / 132 / 193 / 317；原始工程保持不变，缺陷在 BOM 副本中按规则注入，manifest 逐条断言命中规则。
+实际收集五块开源板，物料种类 16 / 76 / 132 / 193 / 317（合计 734 行）；原始工程保持不变，缺陷在 BOM 副本中按规则注入，manifest 逐条断言命中规则。
+
+### 6.1 样例分层
+
+样例按用途分两层，AI 复核的直接输入是物料行（L1），完整工程只用于验证 CLI 提取链路（L2）：
+
+- **L1 BOM 样例（离线，审计与 AI 复核输入）**：`cases/openhardware/` 五板 XLSX 与 `cases/` 下 CSV 演示板。目标扩充到 10–20 块、总器件 1000+，覆盖更多分类与参数档位；平台导出 BOM 表即可，不要求复刻原理图/PCB。
+- **L2 工程样例（CLI 提取链路验证）**：当前仅浇花 `.eprj3` 一块（18 物料、2 图页，回归通过）。本机两块老格式 `.eprj/.eprj2`（51 单片机核心板、GD32F103CBT6 最小系统）会话能建立但 `getAllSchematicPagesInfo` 返回 0 页，CLI 读不到图页，不纳入样例链；如需其 BOM，在 EDA GUI 打开后另存为 `.eprj3` 再走桥接。新增工程以平台下载包经 `importProjectByProjectFile` 导入，或 GUI 另存 `.eprj3`。
 
 ## 7. 风险与边界
 

@@ -122,6 +122,8 @@ results, evidences = load_projects_bom(["甲.eprj3", "乙.eprj3"])
 | 全规则演示板 | `cases/demo_all_v1.csv` / `cases/demo_all_v2.csv` | v1 一块极简板埋入演示规则集内的问题，v2 逐条修订后清零，用于演示审计→改版→复核→对比闭环 |
 | 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
 
+全部样例按 L1 BOM 样例 / L2 EDA 工程样例两层登记，名称、规模、CLI 状态与来源见 [`cases/SAMPLES.md`](cases/SAMPLES.md)。
+
 缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖既有离线规则，清单逐条记录规则、目标位号、改动前后与原因；本轮新增的 6 条变体/参数/极性提示规则由五板真实 BOM 复核误报量并以专项单测覆盖；8 条供应链规则依赖数据源字段，由 `cases/supply_catalog_sample.json` 本地目录样例在离线测试中逐条复现，不在五板 XLSX 注入方案内。
 
 ```powershell

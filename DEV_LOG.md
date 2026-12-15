@@ -179,3 +179,8 @@
 - 测试结果：新增 `tests/test_ai_table.py` 6 条（段落与表格切分、无表格回退、只有表头回退、HTML 渲染表格、Word 渲染表格、提示词固定表头）；全量 `119 passed`。真实 DeepSeek 端到端复跑 problem_board：输出 2 条明确错误、6 条风险疑点、4 条信息不足，Word 与 HTML 均生成 8 列 15 行真实表格。
 - 遗留问题：指南里「已有结果的历史 BOM 做对照评估（漏报/误报统计）」需要样例支撑，等样例补齐后做；阶段二工程级新旧板对比与 3D 挂载核对待排；商城接口待凭证；演示视频待本人录屏。
 
+- 技术进度：启动样例库扩充阶段。盘点本机 `Desktop\嘉立创` 全部工程；验证 CLI 格式支持——仅新版 `.eprj3` 目录工程可读，浇花工程回归 18 物料 / 2 图页通过；两块老格式 SQLite 工程（51 单片机核心板 `.eprj`、GD32F103CBT6 最小系统 `.eprj2`）会话能建立，但 `getAllSchematicPagesInfo` 返回 0 页，CLI 读不到图页，不纳入样例链。只读枚举 119 个 CLI 命名空间的方法名，确认写回 RPC 通道存在（`createProject/createSchematicPage/createBoard/component.create/wire.create/importProjectByProjectFile` 等），并记下限制：`lib_Device.batchSearchDevices` 在 CLI 抛 `UNSUPPORTED ... unavailable in cli`，批量取库器件不可用；`sys_FileSystem` 直读直写受扩展白名单门控；器件 `create` 的位号/坐标/属性参数尚未逐项实测。
+- 关键决策：样例分两层登记到 `cases/SAMPLES.md`——L1 BOM 样例（CSV/XLSX，离线喂规则审计与 AI 复核，是模型直接输入），L2 工程样例（`.eprj3`，只验证 CLI 提取链路）；保底链路保持只读，写回仅作远期研究项，不自动摆器件/绕线/改板；完整工程以平台下载包导入或 GUI 另存 `.eprj3` 为主，不脚本批量生成大板。
+- 测试结果：本轮只新增清单文档与边界口径，未动业务代码；全量 `119 passed`。真实 DeepSeek 端到端复跑 board1（16 行）：输出 0 条明确错误、4 条风险疑点、1 条信息不足，八列审计表正常生成。
+- 遗留问题：L1 五板合计 734 行，距 10–20 板 / 1000+ 仍需补若干板；L2 第二块工程待平台登录下载后经 `importProjectByProjectFile` 导入；写回方法参数签名待逐项实测（仅作研究）；漏报/误报对照评估待样例补齐后做；商城接口待凭证；演示视频待本人录屏。
+
