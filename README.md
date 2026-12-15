@@ -53,7 +53,7 @@ easybom serve --no-open
 
 | 模式 | 联网 | 费用 | 适用 |
 | --- | --- | --- | --- |
-| ① 离线规则 | 否 | 0 元 | 32 条规则秒出分级问题表，日常自查 |
+| ① 离线规则 | 否 | 0 元 | 25 条离线规则秒出分级问题表，日常自查 |
 | ② 网页粘贴回填 | 只在你自己浏览器里贴 | 0 元 | 页面生成提示词 → 贴到 DeepSeek 网页版 → 回复贴回来 → 自动解析成八列审计表 |
 | ③ 自带 Key 联网 | 是 | 约 1 分钱/千条（DeepSeek 价） | 超大工程分批送模型，用你自己的 key 和额度 |
 
@@ -66,7 +66,7 @@ easybom serve --no-open
 装好扩展后，日常用的操作全部在审计台页面里，不用回命令行：
 
 - **设置 Key**（页头「设置 Key」）：填厂商 / 模型 / 接口地址 / API Key，存在本机 `%APPDATA%\easybom\config.json`。页面只显示掩码（`sk-a…cd12`），不回传明文；留空保存表示「不改已存的 Key」。环境变量 `EASYBOM_AI_*` 优先级更高，适合 CI。
-- **规则开关**（页头「规则开关」）：32 条规则逐条勾选，关掉的规则不参与审计、也不进报告，改完立刻用原 BOM 重算——审计标准跟着你团队的口径走，而不是跟着软件版本走。
+- **规则开关**（页头「规则开关」）：25 条离线规则逐条勾选，关掉的规则不参与审计、也不进报告，改完立刻用原 BOM 重算——审计标准跟着你团队的口径走，而不是跟着软件版本走。
 - **报告导出**（问题清单右上「导出 HTML 报告 / 导出 Word 报告」）：落盘到下载目录并回显完整路径。导出时跳过 AI 段，不会为了生成报告再付一次模型钱。
 - **改版对比**（Tab「改版对比」）：同一工程名前后各审一次，自动拿最近两次做对比，先列高风险（封装/料号变化、删除物料），再列改动物料与新增/删除行。
 
@@ -101,7 +101,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 跑离线回归测试，预期 162 passed
+# 跑离线回归测试，预期 173 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -178,6 +178,16 @@ results, evidences = load_projects_bom(["甲.eprj3", "乙.eprj3"])
 | 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
 
 全部样例按 L1 BOM 样例 / L2 EDA 工程样例两层登记，名称、规模、CLI 状态与来源见 [`cases/SAMPLES.md`](cases/SAMPLES.md)。
+
+### 46 块真实开源板的回归结论
+
+20 个嘉立创开源工程、46 块板、1757 行物料，用同一套脚本跑了改前/改后两遍（只换规则代码，不换数据）：
+**Error 21→20、Warning 267→125（-53%）、Info 508→495**。降下去的主要是误报（缺 MPN 但能下单、
+极性逐行刷屏、位号跳号、库命名差异），同时新增 `purchase_key_missing` 和继电器/蜂鸣器参数检查，
+真问题没有被一起放过——S18/S15/S20 三块板各抓到一处「同料号不同容值/尺寸」的贴片错料风险。
+
+逐条改动依据、每块板明细、仍未解决项见 [`docs/results-20boards.md`](docs/results-20boards.md)；
+复现：`python tools/audit_samples.py --tag after && python tools/compare_audits.py`。
 
 缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖既有离线规则，清单逐条记录规则、目标位号、改动前后与原因；本轮新增的 6 条变体/参数/极性提示规则由五板真实 BOM 复核误报量并以专项单测覆盖；8 条供应链规则依赖数据源字段，由 `cases/supply_catalog_sample.json` 本地目录样例在离线测试中逐条复现，不在五板 XLSX 注入方案内。
 
@@ -285,7 +295,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 162 passed
+pytest -q                      # 预期 173 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

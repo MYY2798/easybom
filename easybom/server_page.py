@@ -97,7 +97,7 @@ PAGE_HTML = """<!doctype html>
          border-radius:8px;opacity:0;transition:.2s;font-size:13px;max-width:60vw}
   #toast.on{opacity:.95}
   .foot{color:var(--muted);font-size:12px;margin-top:10px}
-  /* 规则开关：32 条一屏数得清，勾选框左对齐，级别用现成 badge 配色 */
+  /* 规则开关：全部离线规则一屏列出，勾选框左对齐，级别用现成 badge 配色 */
   .rules{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 18px;
          max-height:340px;overflow:auto;padding:4px 2px}
   .rule{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:3px 4px;border-radius:6px}
@@ -122,7 +122,7 @@ PAGE_HTML = """<!doctype html>
     </div>
     <input id="file" type="file" accept=".csv,.xlsx,.xls" hidden>
     <div class="modes" id="modes">
-      <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 32 条规则，秒出</span></button>
+      <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 全部离线规则，秒出</span></button>
       <button class="mode" data-mode="paste"><b>② 网页粘贴回填</b><span>DeepSeek 网页版 · 0 元 · 复制提示词再贴回来</span></button>
       <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>大工程分批送模型 · 约 1 分钱/千条</span></button>
     </div>

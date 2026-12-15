@@ -313,8 +313,8 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "rule": "footprint_category_mismatch",
             "action": "set_field",
             "field": COL_FOOTPRINT,
-            "value": "C0603",
-            "reason": "电阻行挂到电容封装族 C0603，演示封装与器件类别矛盾，提示核对封装是否选错。",
+            "value": "IND-4X4",
+            "reason": "电阻行挂到电感封装族 IND-4X4（强信号封装），演示封装与器件类别矛盾，提示核对封装是否选错。",
         },
     ],
     "board5": [

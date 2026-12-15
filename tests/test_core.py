@@ -92,7 +92,8 @@ def test_real_bom_rules_catch_placeholder_and_mismatch():
     rules = {issue.rule for issue in issues}
     assert "unresolved_placeholder" in rules
     assert "comment_value_mismatch" in rules
-    assert "missing_manufacturer_pn" in rules
+    # 该行既无制造商料号也无供应商编号，归到“没有任何可采购料号”（Warning）。
+    assert "purchase_key_missing" in rules
 
 
 def test_new_rules_catch_part_and_designator_issues():
@@ -238,12 +239,12 @@ def test_mismatch_ignores_unit_equivalent_passive():
 
 def test_footprint_category_mismatch_flags_swap_only():
     items = [
-        # 电阻却挂电容码封装 C0603 -> 报封装类别矛盾
-        BomItem(designators=["R1"], comment="10kΩ", footprint="C0603",
+        # 电阻挂在电感封装族 IND-* 上 -> 报封装类别矛盾（强信号封装族）
+        BomItem(designators=["R1"], comment="10kΩ", footprint="IND-4X4",
                 mpn="RES-A", category="电阻", quantity=1),
-        # 电容却挂电阻码封装 R0402 -> 报封装类别矛盾
-        BomItem(designators=["C1"], comment="100nF", footprint="R0402",
-                mpn="CAP-A", category="电容", quantity=1),
+        # 电感挂在电容封装族 CAP-* 上 -> 报
+        BomItem(designators=["L1"], comment="10uH", footprint="CAP-1206",
+                mpn="IND-A", category="电感", quantity=1),
         # 封装与类别一致 -> 不报
         BomItem(designators=["R2"], comment="10kΩ", footprint="R0603",
                 mpn="RES-B", category="电阻", quantity=1),
@@ -253,13 +254,17 @@ def test_footprint_category_mismatch_flags_swap_only():
         # 钽电容（电容族子类）挂电容码封装 C0805：归一到电容族，不判矛盾
         BomItem(designators=["C3"], comment="10uF 钽电容", footprint="C0805",
                 mpn="CAP-T", category="钽电容", quantity=1),
+        # 嘉立创工程常见写法：电容沿用 R0402 命名。尺寸一致、焊盘一致，
+        # 不能按“封装与类别矛盾”报，否则真实样板会刷出上千条误报。
+        BomItem(designators=["C9"], comment="680pF", footprint="R0402",
+                mpn="CAP-B", category="电容", quantity=1),
     ]
     flagged = {
         issue.designators[0]: issue.rule
         for issue in audit_items(items)
         if issue.rule == "footprint_category_mismatch"
     }
-    assert set(flagged) == {"R1", "C1"}
+    assert set(flagged) == {"R1", "L1"}
 
 
 def test_xlsx_reads_all_sheets(tmp_path):

@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .model import (
     PREFIX_CATEGORY,
+    EXTRA_PREFIX_CATEGORY,
     BomItem,
     CAPACITOR_CATEGORIES,
     DIODE_CATEGORIES,
@@ -20,10 +21,12 @@ from .supplier import SupplierProvider, fetch_infos
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECASE)
+# 料号列里表达“不装/无”的占位值，不参与任何料号级判定。
+_NON_PART_MPN = {"NC", "N/C", "N.C.", "DNP", "NF", "N/A", "NA", "NO FIT"}
 
 # 规则集版本：报告里带上它，读报告的人能确认“这份结论是哪套规则跑出来的”。
 # 新增/删除规则或调整严重程度时递增版本号，并同步下面的登记表。
-RULESET_VERSION = "1.2.0"
+RULESET_VERSION = "1.3.0"
 
 # 离线规则登记表（规则名 -> 严重级别），只用于报告标注与一致性自检，
 # 判定逻辑仍在各自规则函数里，不从这里驱动。
@@ -32,7 +35,8 @@ RULESET_LEVELS: Dict[str, str] = {
     "quantity_unparseable": "Warning",
     "missing_purchase_info": "Error",
     "unresolved_placeholder": "Warning",
-    "missing_manufacturer_pn": "Warning",
+    "missing_manufacturer_pn": "Info",
+    "purchase_key_missing": "Warning",
     "missing_supplier_pn": "Info",
     "missing_footprint": "Warning",
     "missing_value": "Warning",
@@ -43,7 +47,7 @@ RULESET_LEVELS: Dict[str, str] = {
     "designator_prefix_mismatch": "Info",
     "invalid_designator": "Warning",
     "duplicate_designator": "Error",
-    "designator_gap": "Warning",
+    "designator_gap": "Info",
     "duplicate_part_row": "Info",
     "mpn_conflict": "Warning",
     "zero_qty_unmarked": "Warning",
@@ -63,6 +67,7 @@ RULE_TITLES: Dict[str, str] = {
     "missing_purchase_info": "缺少采购信息",
     "unresolved_placeholder": "料号未回填",
     "missing_manufacturer_pn": "缺少制造商料号",
+    "purchase_key_missing": "没有任何可采购料号",
     "missing_supplier_pn": "缺少供应商料号",
     "missing_footprint": "缺少封装",
     "missing_value": "缺少参数值",
@@ -106,6 +111,7 @@ RULE_ACTIONS: Dict[str, str] = {
     "missing_purchase_info": "补封装与料号",
     "unresolved_placeholder": "回填真实料号",
     "missing_manufacturer_pn": "补制造商料号",
+    "purchase_key_missing": "补制造商料号或立创编号",
     "missing_supplier_pn": "补供应商料号",
     "missing_footprint": "补封装",
     "missing_value": "补参数值",
@@ -188,6 +194,37 @@ def _normalize_value(text: str) -> str:
     return re.sub(r"\s+", "", text.lower().replace("Ω", "ohm"))
 
 
+def _value_key(item: BomItem) -> str:
+    """把参数值归一成可比较的键：阻容按数值，其余按去空白文本。
+
+    10k 与 10kΩ、100nF 与 0.1uF 是同一颗料的不同写法，不能当成“参数不同”。
+    """
+    value = (item.value or "").strip()
+    if not value:
+        return ""
+    canonical = _passive_canonical(value, base_category(item.category))
+    if canonical is not None:
+        return f"{canonical:.12g}"
+    return _normalize_value(value)
+
+
+def _looks_like_part_number(text: str) -> bool:
+    """粗判一列内容是不是完整料号（如 SY8089AAAC、XL2EL89COI-111YLC-24M）。
+
+    嘉立创 EDA 常把料号写在 Comment 列、把参数写在 Value 列，这种“料号 vs 参数”
+    本来就不是同一维度，不该按“备注与参数不一致”报错。只有两边都是参数写法
+    （10kΩ、100nF、SS34）时才比对。
+    """
+    blob = (text or "").strip()
+    if len(blob) < 6 or " " in blob:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-_./+]*", blob):
+        return False
+    digits = sum(ch.isdigit() for ch in blob)
+    letters = sum(ch.isalpha() for ch in blob)
+    return digits >= 2 and letters >= 2
+
+
 # ---- 被动器件参数归一：电阻(Ω)、电容(F) 不同写法换算成基数单位数值，仅用于一致性比对 ----
 
 _RESISTOR_UNIT = {"m": 1e-3, "k": 1e3, "meg": 1e6, "": 1.0}
@@ -252,11 +289,29 @@ def _passive_equivalent(left: str, right: str, category: str) -> bool:
 
 
 def _prefix_category(designator: str) -> str:
-    """按位号字母前缀推断分类；前缀未登记时返回空串。"""
+    """按位号字母前缀推断分类；前缀未登记时返回空串。
+
+    与 model.infer_category 用同一套前缀表（含 EXTRA：USB/CN/LDO/BZ…），
+    否则 USB1 这类位号会因“前缀表没有”而漏掉真正的类别冲突。
+    """
     match = re.match(r"^([A-Za-z]+)", designator)
     if not match:
         return ""
-    return PREFIX_CATEGORY.get(match.group(1).upper(), "")
+    token = match.group(1).upper()
+    return PREFIX_CATEGORY.get(token, "") or EXTRA_PREFIX_CATEGORY.get(token, "")
+
+
+def _footprint_size(footprint: str) -> str:
+    """取封装的尺寸码（0402/0603/SOT23…），取不到时退回封装族名。
+
+    同一料号挂在 C0603 与 R0603 上不是封装冲突——尺寸一样、焊盘一样，只是库命名不同；
+    挂在 0402 与 0603 上才是真冲突（贴片机会贴错位置）。
+    """
+    base = _normalize_footprint(footprint)
+    match = re.search(r"(?<!\d)(\d{4})(?!\d)", base) or re.search(r"(?<!\d)(\d{3})(?!\d)", base)
+    if match:
+        return match.group(1)
+    return _footprint_family(footprint)
 
 
 def _normalize_footprint(footprint: str) -> str:
@@ -272,19 +327,18 @@ def _footprint_family(footprint: str) -> str:
 
 
 def _footprint_expected_categories(footprint: str) -> set[str]:
-    """从封装族推断期望器件分类；只有前缀强信号才登记，泛用封装返回空集不判。
+    """从封装族推断期望器件分类；只认强信号，泛用封装返回空集不判。
 
-    - R#### / C####：贴片阻容码封装（R0402→电阻，C0603→电容）；
-    - IND*：电感；CAP*：电容；
-    - SOT/SOD 等封装三极管、二极管、逻辑 IC 都在使用，不登记为强信号，避免误判。
+    - IND*：电感；CAP*：电容。
+
+    刻意不再把 R0402/C0603 这类“R/C+尺寸码”当证据：嘉立创生态里有大量工程沿用
+    R0402 命名放电容（实测 47 块样板里 1000+ 行），按封装名判类别会把正常板刷成
+    上千条误报。真正的“位号与参数不符”由 ``designator_prefix_mismatch`` 抓，
+    真正的“同料号跨尺寸”由 ``mpn_conflict`` 抓，各司其职。
     """
     family = _footprint_family(footprint)
     expected: set[str] = set()
-    if re.match(r"^r\d{4}$", family):
-        expected.add("电阻")
-    elif re.match(r"^c\d{4}$", family):
-        expected.add("电容")
-    elif family.startswith("ind"):
+    if family.startswith("ind"):
         expected.add("电感")
     elif family.startswith("cap"):
         expected.add("电容")
@@ -325,6 +379,8 @@ _ALT_CONDITION_KEYS = ("批准", "认可", "条件", "适用", "验证", "approv
 
 
 _CONNECTOR_CATEGORIES = {"连接器", "连接器/排针", "连接器/接口"}
+# 这些品类本来就不进商城采购单（铜点、铜柱、螺丝），不按“缺采购料号”报。
+_NO_PURCHASE_CATEGORIES = {"测试点", "结构件"}
 # 这些封装族虽可能在网络名/封装名里带 LED 字样（如 RJ45_LED、变压器、测试点），
 # 但不是需要单独核对极性的独立器件。
 _NON_POLARIZED_FOOTPRINT = ("test-point", "test point", "rj45", "tran", "header", "connector")
@@ -506,13 +562,17 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
     seen_designators: Dict[str, BomItem] = {}
     prefix_numbers: Dict[str, List[int]] = {}
     mpn_groups: Dict[str, List[BomItem]] = defaultdict(list)
+    polarity_refs: List[str] = []
+    polarity_row = 0
+    polarity_source = ""
 
     for item in items:
         refs = item.designators
         is_dnp = item.assembly_status == "dnp"
         is_optional = item.assembly_status == "optional"
 
-        if item.mpn:
+        if item.mpn and item.mpn.strip().upper() not in _NON_PART_MPN \
+                and item.assembly_status not in {"dnp", "optional"}:
             mpn_groups[item.mpn.strip().upper()].append(item)
 
         if item.quantity is not None and item.quantity < 0:
@@ -583,13 +643,26 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 row_number=item.row_number,
             ))
 
-        if not item.mpn and (item.value or item.comment):
+        # 有制造商料号、缺供应商料号：采购能按料号找货，只是下单前多一步核编号。
+        # 测试点/结构件本来就没有商城料号（铜点、铜柱、螺丝），不按采购缺项报。
+        if (not item.mpn and not item.supplier_pn and (item.value or item.comment)
+                and not is_dnp and item.category not in _NO_PURCHASE_CATEGORIES):
             issues.append(AuditIssue(
                 level="Warning",
+                rule="purchase_key_missing",
+                designators=refs,
+                message="既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+                suggestion="补制造商完整料号或立创商城编号（C 开头），否则无法直接下单、也无法核对替代料。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+        elif not item.mpn and not is_dnp:
+            issues.append(AuditIssue(
+                level="Info",
                 rule="missing_manufacturer_pn",
                 designators=refs,
-                message="缺少制造商料号；当前只能按参数和封装核对。",
-                suggestion="补充制造商料号，便于替代料和采购复核。",
+                message="缺少制造商料号；已有供应商编号可下单，但跨商城比价和替代料核对要人工补。",
+                suggestion="补制造商料号，便于替代料和采购复核。",
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
@@ -630,7 +703,8 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
         # 备注与参数值比对：先做文本粗比；电阻/电容若仅单位或写法不同（10k 与 10kΩ、
         # 100nF 与 0.1uF），归一为基数数值后等价则不报。备注包含型号（如 “SS34 注意负极”）
         # 属补充说明而非冲突，也不报。
-        if (item.comment and item.value):
+        if (item.comment and item.value
+                and not _looks_like_part_number(item.comment)):
             left = _normalize_value(item.comment)
             right = _normalize_value(item.value)
             contains = left in right or right in left
@@ -647,7 +721,8 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 ))
 
         # 料号只写了纯字母系列名（如 RES/CAP/LED），缺完整订货号后缀，采购无法唯一识别。
-        if item.mpn and _SERIES_ONLY_RE.match(item.mpn.strip()):
+        if item.mpn and item.mpn.strip().upper() not in _NON_PART_MPN \
+                and _SERIES_ONLY_RE.match(item.mpn.strip()):
             issues.append(AuditIssue(
                 level="Warning",
                 rule="mpn_series_only",
@@ -697,19 +772,41 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
-
-        # 有极性器件（二极管/LED/电解钽电容）未在文本注明极性，提示对照封装与装配图确认。
-        if (not is_dnp and _is_polarized_device(item) and not _has_polarity_note(
-                f"{item.comment} {item.value} {item.footprint}")):
+        # 继电器/蜂鸣器：线圈电压、额定电压决定能不能直接替换，是这两个品类的首要参数。
+        if (not skip_spec and not item.mpn and item.category == "继电器"
+                and not _VOLTAGE_RE.search(desc_text)):
             issues.append(AuditIssue(
                 level="Info",
-                rule="polarity_note_missing",
+                rule="param_spec_missing",
                 designators=refs,
-                message="有极性器件未在 BOM 注明极性方向，反贴会导致功能异常或损坏。",
-                suggestion="对照数据手册 Pin 1、PCB 封装与装配图确认极性；BOM 备注中补充极性/方向要求。",
+                message="继电器描述未见线圈电压（如 5V/12V），无法确定驱动电路是否匹配。",
+                suggestion="补充线圈电压、触点形式（常开/常闭）与触点容量，或补完整料号。",
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
+        if (not skip_spec and not item.mpn and item.category == "蜂鸣器"
+                and not _VOLTAGE_RE.search(desc_text)):
+            issues.append(AuditIssue(
+                level="Info",
+                rule="param_spec_missing",
+                designators=refs,
+                message="蜂鸣器描述未见额定电压，无法确定是有源/无源及驱动方式。",
+                suggestion="补充额定电压、有源/无源与尺寸，或补完整料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        # 有极性器件（二极管/LED/电解钽电容）未注明方向：按板汇总成一条。
+        # 单颗二极管不写“阴极朝哪”是行业常态，逐行提示会把 100+ 条有效信息淹掉；
+        # 汇总后仍然是可执行的核对清单（列出全部位号），信息量不减、噪声大降。
+        if (not is_dnp and _is_polarized_device(item) and not _has_polarity_note(
+                f"{item.comment} {item.value} {item.footprint}")):
+            for ref in refs or [""]:
+                if ref not in polarity_refs:
+                    polarity_refs.append(ref)
+            if not polarity_row:
+                polarity_row = item.row_number
+                polarity_source = item.source_file
 
         expected_categories = _footprint_expected_categories(item.footprint)
         # 子类先归一到父类再比封装族：如钽电容挂 C0603 封装，仍属电容族，不误报挂反。
@@ -754,8 +851,12 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
         if refs:
             prefix_cat = _prefix_category(refs[0])
             keyword_cat = _keyword_category(item.comment, item.value, item.footprint)
+            # X 前缀在国产图纸里既可能是晶振也可能是 FPC/排线座；此时类别指向连接器
+            # 就不算冲突，避免把 FPC 座全刷成“位号前缀与类别不符”。
+            x_as_connector = prefix_cat == "晶振" and base_category(keyword_cat) == "连接器"
             # 前缀只到父类，关键词可能返回子类；两边都归一到父类再比较，避免同族误报。
-            if prefix_cat and keyword_cat and base_category(prefix_cat) != base_category(keyword_cat):
+            if (prefix_cat and keyword_cat and not x_as_connector
+                    and base_category(prefix_cat) != base_category(keyword_cat)):
                 issues.append(AuditIssue(
                     level="Info",
                     rule="designator_prefix_mismatch",
@@ -785,8 +886,9 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                     level="Error",
                     rule="duplicate_designator",
                     designators=[designator],
-                    message=f"位号 {designator} 重复出现。",
-                    suggestion="合并重复行或修正位号，避免贴片重复投料。",
+                    message=f"位号 {designator} 重复出现（两行都用它）。",
+                    suggestion="单板内重复会重复投料，必须改位号；若这份 BOM 是多个 PCB 合并导出的，"
+                               "请按板分开审计——不同板的 R1 本来就会重名。",
                     source_file=item.source_file,
                     row_number=item.row_number,
                 ))
@@ -798,6 +900,18 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 prefix, number = parsed
                 prefix_numbers.setdefault(prefix, []).append(number)
 
+    # 有极性器件汇总（每个位号只列一次）：贴装前按封装丝印与装配图核对方向。
+    if polarity_refs:
+        issues.append(AuditIssue(
+            level="Info",
+            rule="polarity_note_missing",
+            designators=list(polarity_refs),
+            message=f"本板 {len(polarity_refs)} 个有极性器件未在 BOM 注明方向（二极管/LED/电解钽电容）。",
+            suggestion="贴装前按封装丝印、Pin 1 与装配图核对方向；需交接给贴片厂时在备注补极性要求。",
+            source_file=polarity_source,
+            row_number=polarity_row,
+        ))
+
     for prefix, numbers in prefix_numbers.items():
         if len(numbers) < 3:
             continue
@@ -805,24 +919,29 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
         if missing:
             missing_refs = [f"{prefix}{n}" for n in missing]
             issues.append(AuditIssue(
-                level="Warning",
+                level="Info",
                 rule="designator_gap",
                 designators=missing_refs,
                 message=f"{prefix} 系列位号存在跳号：{', '.join(missing_refs)}。",
-                suggestion="确认是删除器件后未改位号，还是 BOM 漏料。",
+                suggestion="多为删件后未重排位号；确认没有整行漏料即可。",
             ))
 
     for mpn, group in mpn_groups.items():
         if len(group) < 2:
             continue
         designators = sorted({d for g in group for d in g.designators})
-        families = {_footprint_family(g.footprint) for g in group}
-        if len(families) == 1:
+        # 判“能不能合并”看三件事：料号相同、参数文本相同、封装尺寸相同。
+        # 库命名差异（C0603 与 R0603）尺寸一致、焊盘一致，按可合并处理，不报冲突。
+        sizes = {_footprint_size(g.footprint) or _footprint_family(g.footprint) for g in group}
+        # 只用“真的写了参数”的行比参数：有些行把料号写在备注列、参数列留空，
+        # 空值不能当成“参数不同”，否则同料号会被误报成冲突。
+        values = {_value_key(g) for g in group if g.value}
+        if len(sizes) == 1 and len(values) <= 1:
             issues.append(AuditIssue(
                 level="Info",
                 rule="duplicate_part_row",
                 designators=designators,
-                message=f"料号 {mpn} 拆成 {len(group)} 行，参数与封装相同，可合并。",
+                message=f"料号 {mpn} 拆成 {len(group)} 行，参数与封装尺寸相同，可合并。",
                 suggestion="将相同料号、参数、封装的多行位号合并到一行，便于多板汇总与采购。",
                 source_file=group[0].source_file,
                 row_number=group[0].row_number,

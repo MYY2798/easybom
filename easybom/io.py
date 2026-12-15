@@ -2,11 +2,33 @@
 from __future__ import annotations
 
 import csv
+import re
 from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .model import BomItem, _clean_text, infer_category, parse_assembly_status, parse_quantity, split_designators
+from .model import (BomItem, _clean_text, infer_category, parse_assembly_status,
+                    parse_designators, parse_quantity, split_designators)
+
+# 料号/参数列里出现这些值代表“不装这颗”，不是真实料号；留在 mpn 里会被后续规则
+# 当成系列名（如 NC 被判“料号疑似系列名”）或多行冲突，必须归到装配状态。
+_NC_TOKENS = {"nc", "n/c", "n.c.", "n c", "dnp", "nf", "nofit", "no fit",
+              "do not fit", "不贴", "不贴装", "禁贴", "勿贴", "dnc"}
+
+# 参数/备注里跟在值后面的状态括注：15kΩ(NC)、100nF（选装）——值本身要留，括注是状态。
+_STATUS_SUFFIX_RE = re.compile(
+    r"[\s]*[\(（]\s*(nc|n/c|n\.c\.|dnp|nf|不贴|不贴装|禁贴|选装|optional)\s*[\)）]",
+    re.IGNORECASE,
+)
+
+
+def _strip_status_suffix(text: str) -> tuple[str, str]:
+    """剥离值末尾的 (NC)/(选装) 状态括注，返回 ``(干净的值, 状态)``。"""
+    status = ""
+    for matched in _STATUS_SUFFIX_RE.finditer(text or ""):
+        status = "optional" if matched.group(1).lower() in {"选装", "optional"} else "dnp"
+    cleaned = _STATUS_SUFFIX_RE.sub("", text or "").strip()
+    return cleaned, status
 
 HEADER_ALIASES: Dict[str, List[str]] = {
     "designator": ["位号", "位号标识", "designator", "designators", "reference", "reference designator", "refdes", "refs", "comment 旁位号"],
@@ -48,9 +70,11 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
         header = mapping.get(field_name)
         return row.get(header, "") if header else ""
 
-    designators = split_designators(get("designator"))
+    designators, ref_status = parse_designators(get("designator"))
     comment = _clean_text(get("comment"))
     value = _clean_text(get("value"))
+    comment, comment_status = _strip_status_suffix(comment)
+    value, value_status = _strip_status_suffix(value)
     quantity_raw = _clean_text(get("quantity"))
     quantity = parse_quantity(quantity_raw)
     unit_price = parse_quantity(get("unit_price"))
@@ -58,15 +82,35 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
     category = _clean_text(get("category")) or infer_category(designators, comment, value, footprint)
     alternative = _clean_text(get("alternative"))
     # 状态列与备注一起识别：EDA 常把 DNP/选装写在备注而不是独立列。
-    assembly_status = parse_assembly_status(get("assembly_status"), comment)
+    assembly_status = (parse_assembly_status(get("assembly_status"), comment)
+                      or ref_status or comment_status or value_status)
+
+    mpn = _clean_text(get("mpn"))
+    supplier_pn = _clean_text(get("supplier_pn"))
+    # “NC”写在料号列表示不装，不是料号；写在参数列表示该位不贴、没有参数。
+    # 两处都要转成 DNP 状态，否则会被当成真料号继续参与系列名/冲突判定。
+    if mpn.lower() in _NC_TOKENS:
+        mpn = ""
+        assembly_status = assembly_status or "dnp"
+    if supplier_pn.lower() in _NC_TOKENS:
+        supplier_pn = ""
+    if value.lower() in _NC_TOKENS:
+        value = ""
+        assembly_status = assembly_status or "dnp"
+    # “NC/0Ω”这类写法：默认不贴、可换 0Ω，按 DNP 处理但保留 0Ω 参数。
+    nc_prefix = re.match(r"^(?:nc|dnp|nf)\s*[/／\-]\s*(.+)$", value, re.IGNORECASE)
+    if nc_prefix:
+        value = nc_prefix.group(1).strip()
+        assembly_status = assembly_status or "dnp"
+
     return BomItem(
         designators=designators,
         comment=comment,
         value=value,
         footprint=footprint,
         manufacturer=_clean_text(get("manufacturer")),
-        mpn=_clean_text(get("mpn")),
-        supplier_pn=_clean_text(get("supplier_pn")),
+        mpn=mpn,
+        supplier_pn=supplier_pn,
         quantity=quantity,
         quantity_raw=quantity_raw,
         category=category,
