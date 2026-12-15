@@ -137,3 +137,9 @@
 - 关键决策：建议动作只写动作、不重复规则名与参数，保持列窄可读；动作与规则的中文名一起放进 `rules.py` 统一维护，未登记规则回退空串而不是硬编「请人工确认」，避免用套话糊住未知情况。
 - 测试结果：核对表结构断言由 13 列更新为 14 列，「中文名与建议动作覆盖全部 26 条规则」守护测试同时校验两张表；全量 `87 passed`。
 
+## 2026-12-15
+
+- 技术进度：补齐赛前 P0 三件——新增 MIT LICENSE；新增 GitHub Actions 测试工作流 `.github/workflows/test.yml`（Ubuntu + Python 3.12，安装 requirements.txt 后跑 `pytest -q`，push 与 PR 触发），README 标题下加测试状态徽章；`docs/design.md` 同步到当前代码现状：模块划分补 `checklist` 与 `audit-project`，新增「报告与核对表设计」小节（来源追踪、改版风险分级、核对表 14 列与中文规则名/建议动作），案例规划补五板实际物料数 16/76/132/193/317。
+- 测试结果：本轮只改文档/许可/工作流，未动业务代码；离线 pytest 基线仍为 `87 passed`。CI 跑同一离线套件，模型层在无密钥环境走本地回退路径，工作流内不配置任何模型密钥。
+- 关键决策：LICENSE 选用 MIT，版权人写 `EasyBOM contributors`，不写真实姓名/手机号；CI 只跑离线回归，真实商城与模型接口不进工作流。
+- 遗留问题：演示视频未录（分镜脚本已在仓库，需本人录屏）；五板注入方案仍缺 `quantity_unparseable`、`footprint_category_mismatch` 与 8 条供应链规则；`tools/` 下 4 个早期 probe 脚本待清理或归档。

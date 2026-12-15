@@ -1,5 +1,7 @@
 # EasyBOM · 硬件工程物料与改版审计助手
 
+![Test](https://github.com/MYY2798/easybom/actions/workflows/test.yml/badge.svg)
+
 面向嘉立创 EDA 专业版工程的本地 CLI 工具。读取工程 BOM 数据，完成物料审计、多板汇总、改版对比与采购核对报告生成。
 
 > 赛道：工具生态赛道。模型接入为可选增强；主流程离线可跑。
