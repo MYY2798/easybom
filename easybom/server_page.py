@@ -75,6 +75,24 @@ PAGE_HTML = """<!doctype html>
   .ai{padding:16px 18px;line-height:1.7}
   .ai table{margin:10px 0;border:1px solid var(--line)}
   .ai h3{margin:14px 0 6px;font-size:14px}
+  /* 三档审计模式：一眼看出「花不花钱、要不要联网」，避免用户误以为默认在调模型 */
+  .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+  .mode{text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;
+        padding:10px 12px;cursor:pointer;line-height:1.5}
+  .mode b{display:block;font-size:13.5px}
+  .mode span{color:var(--muted);font-size:12px}
+  .mode.on{border-color:var(--accent);background:#f0f6ff;box-shadow:inset 0 0 0 1px var(--accent)}
+  .mode.on b{color:var(--accent)}
+  .airows{overflow:auto;max-height:520px}
+  .airows table{min-width:900px}
+  .promptbox{background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:10px;
+             max-height:220px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;
+             white-space:pre-wrap;word-break:break-all}
+  .orderbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;
+            padding:12px 14px;background:#f7fbff;border:1px solid #d6e6ff;border-radius:10px}
+  .orderbar .t{font-weight:600}
+  .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;
+        background:#eef4ff;color:var(--accent);border:1px solid #cfe0ff}
   #toast{position:fixed;right:18px;bottom:18px;background:#1f2328;color:#fff;padding:10px 14px;
          border-radius:8px;opacity:0;transition:.2s;font-size:13px;max-width:60vw}
   #toast.on{opacity:.95}
@@ -94,10 +112,16 @@ PAGE_HTML = """<!doctype html>
       <div class="foot">文件只发到本机服务 127.0.0.1，不上传外网</div>
     </div>
     <input id="file" type="file" accept=".csv,.xlsx,.xls" hidden>
+    <div class="modes" id="modes">
+      <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 32 条规则，秒出</span></button>
+      <button class="mode" data-mode="paste"><b>② 网页粘贴回填</b><span>DeepSeek 网页版 · 0 元 · 复制提示词再贴回来</span></button>
+      <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>大工程分批送模型 · 约 1 分钱/千条</span></button>
+    </div>
     <div class="row" style="margin-top:12px">
-      <label class="muted"><input id="useai" type="checkbox"> 启用大模型复核（需服务端已配置密钥）</label>
+      <span class="muted">当前模式：<b id="modeName">离线规则</b> · 规则结论三档完全一致，只有 AI 复核的来源不同</span>
       <span class="grow"></span>
-      <button id="togglePaste">粘贴 BOM 文本</button>
+      <button id="readEda" style="display:none">从当前工程读取 BOM</button>
+      <button id="togglePaste">直接粘贴 BOM 文本</button>
     </div>
     <div id="pasteBox" style="display:none;margin-top:12px">
       <textarea id="paste" placeholder="从 EDA 导出的 BOM（Tab 或逗号分隔，含表头）粘贴到这里"></textarea>
@@ -118,7 +142,7 @@ PAGE_HTML = """<!doctype html>
     <div class="tabs">
       <div class="tab on" data-tab="issues">问题清单</div>
       <div class="tab" data-tab="items">物料明细</div>
-      <div class="tab" data-tab="ai">AI 复核</div>
+      <div class="tab" data-tab="ai">AI 审计表</div>
     </div>
     <div class="panel">
       <div class="filters" id="filters">
@@ -130,16 +154,46 @@ PAGE_HTML = """<!doctype html>
         <span class="grow"></span>
         <button id="expCsv">导出 CSV</button>
         <button id="expMd">导出 Markdown</button>
+        <button id="expAi">导出 AI 审计表</button>
       </div>
       <div id="view"></div>
     </div>
+    <div class="orderbar" id="orderbar">
+      <span class="t">审计完了，下一步：</span>
+      <button class="primary" id="goOrder">打开立创商城下单页</button>
+      <button id="expBom">导出下单用 BOM</button>
+      <span class="muted" id="orderHint">BOM 已合并同料、位号按自然序排好，可直接对照下单页逐行核对</span>
+    </div>
     <div class="foot" id="srcLine"></div>
+  </div>
+
+  <div id="pasteBack" class="card" style="display:none">
+    <div class="row" style="margin-bottom:8px">
+      <b>网页粘贴回填 · 第 2 步：把提示词贴到 DeepSeek 网页版，再把它的回复贴回下面</b>
+      <span class="grow"></span>
+      <span class="pill" id="packCost">0 元</span>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <span class="muted">提示词（点「复制」后直接粘到网页对话里）：</span>
+      <span class="grow"></span>
+      <button id="copyPrompt">复制提示词</button>
+      <button id="savePrompt">存成 txt</button>
+    </div>
+    <div class="promptbox" id="promptBox"></div>
+    <div style="margin:12px 0 6px" class="muted">把模型回复（含那张八列表）整段贴回这里：</div>
+    <textarea id="replyBox" placeholder="粘贴模型回复的完整内容，必须包含「| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |」这张表"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" id="parseReply">解析成审计表</button>
+      <span class="muted">解析只在本机做，不会把回复再发给任何服务</span>
+    </div>
   </div>
 </main>
 <div id="toast"></div>
 
 <script>
-const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set() };
+const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
+            mode:'offline', orderUrl:'' };
+const MODE_LABEL = { offline:'离线规则', paste:'网页粘贴回填', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
 function toast(msg){
@@ -152,16 +206,14 @@ function esc(s){
 
 /* ---------- 发起审计 ---------- */
 async function runFile(file){
-  const ai = $('useai').checked ? '&ai=1' : '';
-  const url = '/api/audit-file?name=' + encodeURIComponent(file.name) + ai;
+  const url = '/api/audit-file?name=' + encodeURIComponent(file.name) + '&mode=' + S.mode;
   const resp = await fetch(url, {method:'POST', body: await file.arrayBuffer()});
   await handle(resp);
 }
 async function runText(text, name){
-  const ai = $('useai').checked;
   const resp = await fetch('/api/audit', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({bomText:text, name:name||'粘贴的BOM', useAi:ai})
+    body: JSON.stringify({bomText:text, name:name||'粘贴的BOM', mode:S.mode})
   });
   await handle(resp);
 }
@@ -174,14 +226,43 @@ async function handle(resp){
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
   S.data = data; S.collapsed.clear();
+  const ai = data.ai || {};
+  // 结果里带了模式就以结果为准（切换模式后刷新、或从扩展进来时都是这种情况）
+  if(ai.mode) setModeVisual(ai.mode);
   $('s-items').textContent = data.counts.items;
   $('s-error').textContent = data.counts.Error;
   $('s-warning').textContent = data.counts.Warning;
   $('s-info').textContent = data.counts.Info;
+
+  let engine = '引擎：离线规则（未联网）';
+  if(ai.available && ai.provider) engine = '引擎：' + ai.provider;
+  else if(ai.mode === 'api') engine = '引擎：联网复核未成功，已回退规则摘要';
+  else if(ai.mode === 'paste') engine = '引擎：规则已出表，等待网页版回复回填';
+
+  const cost = ai.cost && ai.cost.yuan != null
+      ? ' · ' + (ai.cost.yuan > 0 ? '估算 ¥' + ai.cost.yuan : 'API 费用 ¥0')
+      : '';
+  const spent = ai.elapsed ? ' · 用时 ' + ai.elapsed + 's' : '';
   $('srcLine').textContent = '来源：' + data.source + ' · 规则集 ' + data.ruleset
-      + ' · ' + data.generatedAt + (data.ai && data.ai.available ? ' · 模型 ' + data.ai.provider : ' · 未调用模型');
+      + ' · ' + data.generatedAt + ' · ' + engine + cost + spent;
+
+  // 粘贴模式：把要复制的提示词摆出来；联网模式：不显示这一块
+  const pack = ai.prompt || '';
+  $('pasteBack').style.display = pack ? 'block' : 'none';
+  if(pack){
+    $('promptBox').textContent = pack;
+    const est = ai.cost || {};
+    $('packCost').textContent = '本机 API 费用 ¥0 · 网页版约 ' +
+      (est.tokensIn ? est.tokensIn + ' tokens' : '—') + '（由平台承担）';
+  }
+
   $('result').style.display = 'block';
   render();
+}
+function setModeVisual(mode){
+  S.mode = mode;
+  $('modeName').textContent = MODE_LABEL[mode] || mode;
+  document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
 }
 
 /* ---------- 渲染 ---------- */
@@ -275,8 +356,35 @@ function mdToHtml(md){
   return out.join('');
 }
 function renderAi(){
-  const ai = S.data.ai;
-  if(!ai || !ai.summary){ $('view').innerHTML = '<div class="empty">未获取模型复核输出。</div>'; return; }
+  const ai = S.data.ai || {};
+  const rows = ai.rows || [];
+  if(rows.length){
+    // 结构化八列表：三档模式（回填 / 联网）统一按这张表展示，方便逐行核对
+    let html = '<div class="airows"><table><thead><tr>' +
+      '<th style="width:110px">位号</th><th style="width:80px">类别</th><th style="width:130px">检查项</th>' +
+      '<th>发现</th><th style="width:200px">证据</th><th style="width:160px">风险</th>' +
+      '<th style="width:200px">建议动作</th><th style="width:120px">人工确认</th></tr></thead><tbody>';
+    for(const r of rows){
+      html += '<tr>' +
+        '<td class="mono">' + esc(r.designator) + '</td>' +
+        '<td>' + esc(r.category) + '</td>' +
+        '<td class="muted">' + esc(r.check) + '</td>' +
+        '<td>' + esc(r.finding) + '</td>' +
+        '<td class="muted">' + esc(r.evidence) + '</td>' +
+        '<td>' + esc(r.risk) + '</td>' +
+        '<td>' + esc(r.action) + '</td>' +
+        '<td class="muted">' + esc(r.confirm) + '</td></tr>';
+    }
+    html += '</tbody></table></div>';
+    if(ai.note) html += '<div class="foot" style="padding:0 18px 14px">' + esc(ai.note) + '</div>';
+    $('view').innerHTML = html;
+    return;
+  }
+  if(!ai.summary){
+    $('view').innerHTML = '<div class="empty">当前模式没有 AI 复核内容。' +
+      '要结论请切到「网页粘贴回填」或「自带 Key 联网」。</div>';
+    return;
+  }
   const note = ai.available ? '' : '<div class="foot">当前为本地规则摘要（未配置模型或调用失败）。</div>';
   $('view').innerHTML = '<div class="ai">' + mdToHtml(ai.summary) + note + '</div>';
 }
@@ -323,6 +431,160 @@ document.querySelectorAll('.chip').forEach(c => c.onclick = () => {
   c.classList.add('on'); S.level = c.dataset.level; render();
 });
 $('q').oninput = (e) => { S.q = e.target.value; render(); };
+
+/* ---------- 在 EDA 扩展里：直接从当前工程取 BOM ----------
+   为什么放在页面里而不是扩展的入口脚本里：EDA 主进程（https origin）发往
+   127.0.0.1 的请求会被浏览器的私有网络策略拦掉，而这个 iframe 文档能正常访问，
+   所以把「取 BOM + 提交审计」都放在页面里做，扩展只负责把窗口弹出来。 */
+const IN_FRAME = (function(){ try { return window.top !== window; } catch(e){ return true; } })();
+
+function decodeBomBuffer(buffer){
+  const b = new Uint8Array(buffer);
+  if(b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b.subarray(2));
+  if(b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b.subarray(2));
+  return new TextDecoder('utf-8').decode(b);
+}
+/* EDA 的 API 对象挂在哪个 window 上要看宿主怎么注入：可能是本窗口（扩展 iframe 被注入了
+   eda）、也可能是父窗口或顶层窗口。三个位置都探一遍，取第一个带制表接口的。 */
+function edaRoot(){
+  const seen = [];
+  const probes = [['window', function(){ return window; }],
+                  ['parent', function(){ return window.parent; }],
+                  ['top', function(){ return window.top; }]];
+  for(const [label, get] of probes){
+    try{
+      const w = get();
+      if(!w || !w.eda) continue;
+      seen.push(label);
+      if(w.eda.sch_ManufactureData || w.eda.pcb_ManufactureData) return w.eda;
+    }catch(e){ /* 跨源或受限，跳过 */ }
+  }
+  if(seen.length){
+    try{ return probes.find(p => p[0] === seen[0])[1]().eda; }catch(e){}
+  }
+  return null;
+}
+async function readFromEda(silent){
+  const root = edaRoot();
+  if(!root){ if(!silent) toast('拿不到 EDA 接口，请手动导出 BOM 拖进来'); return false; }
+  const cands = [];
+  try { if(root.sch_ManufactureData) cands.push(root.sch_ManufactureData); } catch(e){}
+  try { if(root.pcb_ManufactureData) cands.push(root.pcb_ManufactureData); } catch(e){}
+  for(const api of cands){
+    try{
+      const file = await api.getBomFile('BOM', 'csv');
+      if(!file) continue;
+      const text = decodeBomBuffer(await file.arrayBuffer());
+      if(!text || !text.trim()) continue;
+      let name = '当前工程.csv';
+      try{
+        const doc = root.dmt_Project && root.dmt_Project.getCurrentDocumentName && root.dmt_Project.getCurrentDocumentName();
+        if(doc) name = doc + '.csv';
+      }catch(e){}
+      const resp = await fetch('/api/audit', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({bomText:text, name:name, mode:S.mode})
+      });
+      try {
+        const url = api.getComponentsOrderUrl ? await api.getComponentsOrderUrl() : '';
+        if(url){
+          S.orderUrl = url;
+          await fetch('/api/order-url', {method:'POST', headers:{'Content-Type':'application/json'},
+                                         body: JSON.stringify({url:url})});
+        }
+      }catch(e){}
+      await handle(resp);
+      return true;
+    }catch(e){ /* 这个 API 拿不到就试下一个 */ }
+  }
+  if(!silent) toast('没取到 BOM：请确认工程里有器件，或手动拖入 CSV');
+  return false;
+}
+if(IN_FRAME) $('readEda').style.display = '';
+$('readEda').onclick = () => readFromEda(false);
+
+/* ---------- 三档模式切换 ---------- */
+document.querySelectorAll('.mode').forEach(btn => btn.onclick = async () => {
+  const mode = btn.dataset.mode;
+  setModeVisual(mode);
+  if(!S.data){ toast('已切到「' + MODE_LABEL[mode] + '」，导入 BOM 后生效'); return; }
+  if(S.mode === mode && S.data.ai && S.data.ai.mode === mode){ return; }
+  toast('正在按「' + MODE_LABEL[mode] + '」重算…');
+  try{
+    const resp = await fetch('/api/mode', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({mode})
+    });
+    const data = await resp.json();
+    if(!resp.ok || data.error){ toast('切换失败：' + (data.error || resp.status)); return; }
+    apply(data);
+    if(mode === 'paste') toast('提示词已生成，复制到 DeepSeek 网页版即可');
+  }catch(e){ toast('切换失败：服务未响应'); }
+});
+
+/* ---------- 粘贴回填 ---------- */
+$('copyPrompt').onclick = async () => {
+  const text = $('promptBox').textContent || '';
+  try{ await navigator.clipboard.writeText(text); toast('提示词已复制，去 DeepSeek 网页版粘贴'); }
+  catch(e){ toast('浏览器不允许自动复制，请手动全选复制'); }
+};
+$('savePrompt').onclick = () => {
+  const text = $('promptBox').textContent || '';
+  download('easybom-prompt.txt', text, 'text/plain;charset=utf-8');
+};
+$('parseReply').onclick = async () => {
+  const text = $('replyBox').value.trim();
+  if(!text){ toast('先把模型回复贴进来'); return; }
+  const resp = await fetch('/api/parse', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({text})
+  });
+  const data = await resp.json();
+  if(!resp.ok || data.error){ toast('解析失败：' + (data.error || resp.status)); return; }
+  apply(data);
+  S.tab = 'ai';
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === 'ai'));
+  render();
+  toast('已解析 ' + (data.ai.rows || []).length + ' 行');
+};
+
+/* ---------- 下单 ---------- */
+$('goOrder').onclick = () => {
+  if(S.orderUrl){ window.open(S.orderUrl, '_blank'); return; }
+  toast('还没拿到下单页地址：请在 EDA 里用扩展打开，或点「导出下单用 BOM」自行上传');
+};
+$('expBom').onclick = () => {
+  if(!S.data){ toast('先做一次审计'); return; }
+  window.open('/api/export/bom.csv', '_blank');
+};
+$('expAi').onclick = () => {
+  const rows = (S.data && S.data.ai && S.data.ai.rows) || [];
+  if(!rows.length){ toast('当前没有 AI 审计表可导出'); return; }
+  const head = ['位号','类别','检查项','发现','证据','风险','建议动作','人工确认'];
+  const body = rows.map(r => [r.designator,r.category,r.check,r.finding,r.evidence,r.risk,r.action,r.confirm]);
+  download('easybom-ai-audit.csv',
+    '\\ufeff' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\\r\\n'),
+    'text/csv;charset=utf-8');
+};
+
+/* 从扩展进来时：页面自己把「最近一次审计」和「下单页地址」取回来 */
+(async () => {
+  try{
+    const r = await fetch('/api/order-url');
+    if(r.ok){ const d = await r.json(); S.orderUrl = d.url || ''; }
+  }catch(e){}
+  if(window.__EASY_DATA__) return;
+  if(IN_FRAME){
+    // 扩展里点菜单进来：直接读当前工程，省掉「导出→拖进来」两步
+    const ok = await readFromEda(true);
+    if(ok) return;
+  }
+  try{
+    const r = await fetch('/api/latest');
+    if(r.ok) apply(await r.json());
+  }catch(e){}
+})();
+
 /* 静态快照（easybom render 生成的文件）自带结果，打开即看，不必连服务 */
 if(window.__EASY_DATA__) apply(window.__EASY_DATA__);
 </script>

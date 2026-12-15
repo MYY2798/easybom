@@ -10,3 +10,7 @@ output/*
 .env
 .DS_Store
 *.log
+
+# 扩展入口是手写的 IIFE（不是构建产物），要进仓库，否则别人 clone 后打不出 .eext
+!extension/dist/
+!extension/dist/index.js

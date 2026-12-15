@@ -5,12 +5,23 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 即可在编辑器里弹出同一张表。
 
 接口很小：
-- ``GET  /``                 审计页面（单文件 HTML）
-- ``GET  /api/health``       健康检查，返回版本与规则集
-- ``POST /api/audit``        JSON ``{bomText, name, useAi}`` → 审计结果 JSON
-- ``POST /api/audit-file``   body 为文件原始字节，``?name=xxx.csv`` 给文件名
+- ``GET  /``                    审计页面（单文件 HTML）
+- ``GET  /api/health``          健康检查，返回版本与规则集
+- ``POST /api/audit``           JSON ``{bomText, name, mode}`` → 审计结果 JSON
+- ``POST /api/audit-file``      body 为文件原始字节，``?name=xxx.csv&mode=api``
+- ``GET  /api/latest``          最近一次审计结果（EDA 扩展先发 BOM、再弹页面用）
+- ``POST /api/mode``            切换审计模式并重算 AI 部分 ``{mode}``
+- ``POST /api/parse``           把网页版模型的回复贴回来，解析成八列表 ``{text}``
+- ``POST /api/order-url``       扩展把「元件下单页 URL」交给页面 ``{url}``
+- ``GET  /api/export/bom.csv``  导出下单用 BOM（同料合并、按位号排序）
 
-所有审计都在本机跑，文件不出网；只有在勾选「AI 复核」且配置了密钥时才会调用模型。
+三档模式的取舍（页面可选）：
+- ``offline``：只跑 32 条离线规则，零联网、零费用、结论可复现；
+- ``paste``：规则跑完后生成一段提示词，用户贴到 DeepSeek/豆包网页版，再把回复贴回来解析，
+  不产生 API 费用，也不需要密钥；
+- ``api``：带用户自己的 Key 直接调用，按批切片，适合上百条问题的大工程。
+
+所有审计都在本机跑，文件不出网；只有 ``api`` 模式会调用模型，``paste`` 模式只生成文本。
 """
 
 from __future__ import annotations
@@ -45,6 +56,36 @@ _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
 
 MAX_BODY = 32 * 1024 * 1024  # 32MB，够放一块大板的 BOM，也挡住异常请求
 
+# 最近一次审计的会话：EDA 扩展「先发 BOM、再弹 iframe」需要一个进程内中转站，
+# 否则页面拿不到工程 BOM（iframe 与扩展不在同一个 JS 上下文，没法直接传值）。
+_LOCK = threading.Lock()
+_SESSION: Dict[str, Any] = {
+    "name": "",
+    "items": [],
+    "issues": [],
+    "payload": None,
+    "order_url": "",
+}
+
+
+def _normalize_mode(value: Any) -> str:
+    """把历史参数 ``useAi`` 与新参数 ``mode`` 统一成三档之一。
+
+    老调用方（CLI、旧页面、测试）传 True/False，新调用方传字符串；这里不抛错，
+    无法识别的值一律退回离线，保证「宁可少调模型，也不静默花钱」。
+    """
+    if value is True:
+        return ai_adapter.MODE_API
+    if isinstance(value, str) and value in ai_adapter.MODES:
+        return value
+    return ai_adapter.MODE_OFFLINE
+
+
+def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
+                   payload: Dict[str, Any]) -> None:
+    with _LOCK:
+        _SESSION.update({"name": name, "items": items, "issues": issues, "payload": payload})
+
 
 def _item_payload(item: BomItem) -> Dict[str, Any]:
     """物料行只回传页面要展示的字段，避免把原始行整包塞给前端。"""
@@ -78,20 +119,64 @@ def build_payload(
     items: List[BomItem],
     issues: List[AuditIssue],
     source: str,
-    use_ai: bool = False,
+    mode: Any = ai_adapter.MODE_OFFLINE,
+    batch_size: int = 40,
+    max_batches: int = 12,
 ) -> Dict[str, Any]:
-    """把审计结果整理成前端直接可用的结构。"""
+    """把审计结果整理成前端直接可用的结构。
+
+    ``mode`` 决定 AI 部分怎么来：离线留空、粘贴只给提示词、联网按批调用模型。
+    规则结果三条路径完全一致，切模式不会改变 Error/Warning/Info 的条数。
+    """
+    resolved = _normalize_mode(mode)
     counts = summarize_issues(issues)
     counts["items"] = len(items)
-    ai_payload: Dict[str, Any] = {"available": False, "summary": "", "provider": ""}
-    if use_ai and issues:
-        result = ai_adapter.summarize_issues(issues, source, items)
-        ai_payload = {
+    ai_payload: Dict[str, Any] = {
+        "mode": resolved,
+        "modeLabel": ai_adapter.MODE_LABEL[resolved],
+        "available": False,
+        "summary": "",
+        "provider": "",
+        "rows": [],
+        "prompt": "",
+        "cost": {},
+        "note": "",
+        "elapsed": 0.0,
+    }
+
+    if issues and resolved == ai_adapter.MODE_PASTE:
+        # 粘贴模式不调用任何模型：把要贴的提示词和预估费用一起给页面
+        prompt = ai_adapter.build_prompt_pack(issues, source, items)
+        cost = ai_adapter.estimate_cost(len(prompt))
+        # 本机确实不花钱；token 是网页版平台在承担，这里不能报成用户费用
+        cost["yuan"] = 0.0
+        cost["baseline"] = "网页版粘贴回填：本机不产生 API 费用（token 由平台承担）"
+        ai_payload.update({
+            "prompt": prompt,
+            "cost": cost,
+            "note": "把下面这段贴到 DeepSeek 网页版，再把回复整段贴回来解析；本机不产生任何 API 费用。",
+        })
+
+    elif issues and resolved == ai_adapter.MODE_API:
+        def _progress(done: int, total: int) -> None:
+            print(f"[easybom] AI 复核进度 {done}/{total} 批", flush=True)
+
+        started = time.time()
+        result = ai_adapter.summarize_batched(
+            issues, source, items,
+            batch_size=batch_size, max_batches=max_batches, progress=_progress,
+        )
+        ai_payload.update({
             "available": bool(result.available),
             "summary": result.summary,
             "provider": result.provider,
-            "note": result.note,
-        }
+            "rows": ai_adapter.parse_audit_table(result.summary),
+            "note": result.note or result.error,
+            "elapsed": round(time.time() - started, 1),
+            "cost": ai_adapter.estimate_cost(len(ai_adapter.build_prompt_pack(issues, source, items)),
+                                            len(result.summary)),
+        })
+
     return {
         "source": source,
         "version": __version__,
@@ -104,7 +189,8 @@ def build_payload(
     }
 
 
-def audit_bytes(data: bytes, name: str, use_ai: bool = False) -> Dict[str, Any]:
+def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
+                batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
     """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。"""
     suffix = Path(name).suffix.lower()
     if suffix not in _ALLOWED_SUFFIX:
@@ -117,11 +203,112 @@ def audit_bytes(data: bytes, name: str, use_ai: bool = False) -> Dict[str, Any]:
             # 临时路径没有信息量，报告里显示用户上传的文件名更有用
             item.source_file = name
         issues = audit_items(items)
-    return build_payload(items, issues, name, use_ai)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches)
+    _store_session(name, items, issues, payload)
+    return payload
 
 
-def audit_text(text: str, name: str = "粘贴的BOM", use_ai: bool = False) -> Dict[str, Any]:
-    return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", use_ai)
+def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MODE_OFFLINE,
+               batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
+    return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size, max_batches)
+
+
+def latest_payload() -> Optional[Dict[str, Any]]:
+    """最近一次审计结果；扩展刚发完 BOM、iframe 立刻来取的就是它。"""
+    with _LOCK:
+        return _SESSION.get("payload")
+
+
+def set_order_url(url: str) -> None:
+    with _LOCK:
+        _SESSION["order_url"] = url
+
+
+def get_order_url() -> str:
+    with _LOCK:
+        return _SESSION.get("order_url") or ""
+
+
+def order_bom_csv() -> str:
+    """导出下单用 BOM：只留采购要看的列，同料合并，位号按自然序。
+
+    用途不是替代 EDA 自己的导出，而是「审计完之后直接拿去下单」的那一份：
+    只包含真正要贴的料，位号已排序，方便和立创商城下单页逐行核对。
+    """
+    with _LOCK:
+        items = list(_SESSION.get("items") or [])
+    if not items:
+        return ""
+
+    def _ref_key(text: str) -> Tuple[str, int]:
+        # R10 排在 R9 后面：按字母前缀 + 数字排序，避免字符串排序把 R10 插到 R2 前
+        head = text.rstrip("0123456789")
+        tail = text[len(head):]
+        return (head, int(tail) if tail.isdigit() else 0)
+
+    def _cell(value: Any) -> str:
+        text = "" if value is None else str(value)
+        return '"' + text.replace('"', '""') + '"' if any(c in text for c in ',"\n') else text
+
+    header = ["Comment", "Designator", "Footprint", "Quantity", "Manufacturer Part", "Supplier Part", "Category"]
+    lines = [",".join(header)]
+    for item in items:
+        refs = sorted(item.designators, key=_ref_key)
+        lines.append(",".join([
+            _cell(item.comment or item.value or ""),
+            _cell(" ".join(refs)),
+            _cell(item.footprint or ""),
+            _cell(item.quantity if item.quantity is not None else len(refs)),
+            _cell(item.mpn or ""),
+            _cell(item.supplier_pn or ""),
+            _cell(item.category or ""),
+        ]))
+    return "\ufeff" + "\r\n".join(lines)
+
+
+def rerun_mode(mode: Any, batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
+    """不重新解析 BOM，只按新模式重算 AI 部分（切三档模式用）。
+
+    返回新的 payload 并写回会话；没有会话时报错，让页面提示「先做一次审计」。
+    """
+    with _LOCK:
+        items = list(_SESSION.get("items") or [])
+        issues = list(_SESSION.get("issues") or [])
+        name = _SESSION.get("name") or ""
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches)
+    _store_session(name, items, issues, payload)
+    return payload
+
+
+def apply_pasted_reply(text: str) -> Dict[str, Any]:
+    """把用户贴回来的模型回复解析成八列表，挂到当前会话结果上。
+
+    解析不到表格就明确报错，不要用一段空表和稀泥——用户会以为模型没给结论。
+    """
+    rows = ai_adapter.parse_audit_table(text)
+    if not rows:
+        raise ValueError("没在这段文本里找到八列表格，请确认贴回的是模型回复的正文（含表头）")
+    with _LOCK:
+        payload = _SESSION.get("payload")
+        if not payload:
+            raise ValueError("还没有审计结果，请先审计一次 BOM")
+        payload = json.loads(json.dumps(payload))
+        payload["ai"] = {
+            **(payload.get("ai") or {}),
+            "mode": ai_adapter.MODE_PASTE,
+            "modeLabel": ai_adapter.MODE_LABEL[ai_adapter.MODE_PASTE],
+            "available": True,
+            "provider": "网页版模型（用户粘贴回填）",
+            "summary": text.strip(),
+            "rows": rows,
+            "cost": {"tokensIn": 0, "tokensOut": 0, "yuan": 0.0,
+                     "baseline": "网页版粘贴回填，不产生 API 费用"},
+            "note": f"已解析 {len(rows)} 行；结论来自用户粘贴的网页版模型回复。",
+        }
+        _SESSION["payload"] = payload
+    return payload
 
 
 def render_page() -> str:
@@ -144,6 +331,10 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type",
+        # Chrome 的私有网络访问（PNA）策略：EDA 渲染进程是 https origin，
+        # 请求 127.0.0.1 属于「公网→本地网络」，预检里没有这个头就会被直接拦掉，
+        # 表现为扩展里 fetch 一直失败、但浏览器直接打开页面却正常。
+        "Access-Control-Allow-Private-Network": "true",
     }
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
@@ -168,12 +359,37 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         self._json(code, {"error": message})
 
     def _read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
-            return b""
-        if length > MAX_BODY:
-            raise ValueError("文件过大（上限 32MB）")
-        return self.rfile.read(length)
+        length = self.headers.get("Content-Length")
+        if length is not None:
+            size = int(length or 0)
+            if size <= 0:
+                return b""
+            if size > MAX_BODY:
+                raise ValueError("文件过大（上限 32MB）")
+            return self.rfile.read(size)
+        # 没有 Content-Length 但声明了 chunked：EDA 的渲染进程里 fetch 大 body 时会这样发，
+        # 之前直接返回 b"" 导致「请求体为空」——按 chunk 自己拼一遍。
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            parts: List[bytes] = []
+            total = 0
+            while True:
+                line = self.rfile.readline(65536).strip()
+                if not line:
+                    break
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    self.rfile.readline(65536)  # 末尾的空行
+                    break
+                total += size
+                if total > MAX_BODY:
+                    raise ValueError("文件过大（上限 32MB）")
+                parts.append(self.rfile.read(size))
+                self.rfile.readline(2)  # 该 chunk 的 CRLF
+            return b"".join(parts)
+        return b""
 
     # ---- 路由 ----
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -188,16 +404,38 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             self._send(200, render_page().encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/health":
-            self._json(200, {"ok": True, "version": __version__, "ruleset": ruleset_info()})
+            self._json(200, {"ok": True, "version": __version__, "ruleset": ruleset_info(),
+                             "modes": list(ai_adapter.MODES)})
+            return
+        if path == "/api/latest":
+            payload = latest_payload()
+            if not payload:
+                self._json(404, {"error": "还没有审计结果"})
+                return
+            self._json(200, payload)
+            return
+        if path == "/api/order-url":
+            self._json(200, {"url": get_order_url()})
+            return
+        if path == "/api/export/bom.csv":
+            csv_text = order_bom_csv()
+            if not csv_text:
+                self._json(404, {"error": "还没有审计结果，无法导出下单 BOM"})
+                return
+            self._send(200, csv_text.encode("utf-8"), "text/csv; charset=utf-8")
             return
         self._error(404, "未知路径：" + path)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
         try:
             if parsed.path == "/api/audit":
                 body = self._read_body()
                 if not body:
+                    # 排障用：ECHarts/EDA 的 iframe 里 fetch 有时是 chunked 上传、没有 Content-Length，
+                    # 只把头部打出来，方便判断是「没发」还是「发了但长度没声明」。
+                    print("[easybom] 空请求体，头部：" + repr(dict(self.headers)), flush=True)
                     self._error(400, "请求体为空")
                     return
                 try:
@@ -209,20 +447,44 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 if not text:
                     self._error(400, "bomText 为空")
                     return
-                payload = audit_text(text, req.get("name") or "粘贴的BOM", bool(req.get("useAi")))
+                payload = audit_text(
+                    text,
+                    req.get("name") or "粘贴的BOM",
+                    req.get("mode") if req.get("mode") is not None else bool(req.get("useAi")),
+                )
                 self._json(200, payload)
                 return
 
             if parsed.path == "/api/audit-file":
-                query = parse_qs(parsed.query)
                 name = unquote((query.get("name") or ["upload.csv"])[0])
-                use_ai = (query.get("ai") or ["0"])[0] in ("1", "true", "yes")
+                raw_mode = (query.get("mode") or [""])[0]
+                if not raw_mode:
+                    raw_mode = (query.get("ai") or ["0"])[0] in ("1", "true", "yes")
                 data = self._read_body()
                 if not data:
                     self._error(400, "文件内容为空")
                     return
-                payload = audit_bytes(data, name, use_ai)
+                payload = audit_bytes(data, name, raw_mode)
                 self._json(200, payload)
+                return
+
+            if parsed.path == "/api/mode":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, rerun_mode(req.get("mode")))
+                return
+
+            if parsed.path == "/api/parse":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, apply_pasted_reply(req.get("text") or ""))
+                return
+
+            if parsed.path == "/api/order-url":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                set_order_url(str(req.get("url") or ""))
+                self._json(200, {"ok": True})
                 return
 
             self._error(404, "未知路径：" + parsed.path)

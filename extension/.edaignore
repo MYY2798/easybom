@@ -1,0 +1,11 @@
+node_modules/
+src/
+build/
+config/
+package.json
+package-lock.json
+tsconfig.json
+eslint.config.mjs
+.edaignore
+README.md
+*.md

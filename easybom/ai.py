@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -200,18 +201,22 @@ def _build_prompt(issues: List[AuditIssue], context: str = "", items: Optional[L
     return "\n".join(lines)
 
 
-def _payload(provider: _Provider, issues: List[AuditIssue], context: str,
-             items: Optional[List[Any]] = None) -> Dict[str, Any]:
-    """构造 Chat Completions 请求体；厂商专有参数只在对应端点上加。"""
+def _payload_from_prompt(provider: _Provider, prompt: str,
+                         max_tokens: int = 1600) -> Dict[str, Any]:
+    """用一段现成的提示词构造请求体。
+
+    单独抽出来是为了让「分批发给模型」复用同一套厂商参数逻辑：分批只是换提示词，
+    端点、思考开关、温度都不应该跟着变，否则分批与整批的结论风格会不一致。
+    """
     payload: Dict[str, Any] = {
         "model": provider.model,
         "messages": [
             {"role": "system", "content": "你是严谨的硬件工程物料审计助手，表达简洁、保守。"},
-            {"role": "user", "content": _build_prompt(issues, context, items)},
+            {"role": "user", "content": prompt},
         ],
         "temperature": 0.2,
         # 大板问题较多时逐条建议需要更大额度，避免正文在中途被截断。
-        "max_tokens": 1600,
+        "max_tokens": max_tokens,
     }
     # 思考开关按厂商显式控制，避免“一律关闭”把不支持关闭的模型打回 400：
     # - off：强制关思考（适合默认开思考、正文会被推理挤掉的模型，如 GLM-4.5/4.7）；
@@ -221,6 +226,12 @@ def _payload(provider: _Provider, issues: List[AuditIssue], context: str,
     if mode == "off" or (mode == "auto" and "deepseek" in provider.base_url):
         payload["thinking"] = {"type": "disabled"}
     return payload
+
+
+def _payload(provider: _Provider, issues: List[AuditIssue], context: str,
+             items: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """构造 Chat Completions 请求体；厂商专有参数只在对应端点上加。"""
+    return _payload_from_prompt(provider, _build_prompt(issues, context, items))
 
 
 def _request_chat(provider: _Provider, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -293,5 +304,153 @@ def summarize_issues(issues: List[AuditIssue], context: str = "",
         summary=fallback_summary(issues),
         provider=providers[0].display,
         error="模型调用失败，已回退本地规则摘要。" + "；".join(attempts),
+        attempts=attempts,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 三档审计模式：离线规则 / 网页粘贴回填 / 自带 Key 联网（支持超大工程分批）
+# ---------------------------------------------------------------------------
+
+# 页面和 CLI 共用这三个名字，避免两边各写一套字符串。
+MODE_OFFLINE = "offline"
+MODE_PASTE = "paste"
+MODE_API = "api"
+MODES = (MODE_OFFLINE, MODE_PASTE, MODE_API)
+
+MODE_LABEL = {
+    MODE_OFFLINE: "离线规则",
+    MODE_PASTE: "网页粘贴回填",
+    MODE_API: "自带 Key 联网",
+}
+
+
+def build_prompt_pack(issues: List[AuditIssue], context: str = "",
+                      items: Optional[List[Any]] = None) -> str:
+    """生成「网页粘贴用」的完整提示词。
+
+    与联网模式的提示词完全相同，只是不经过 API：用户把它整段贴到 DeepSeek/豆包
+    网页版，再把回复贴回来解析。这样零 API 费用，结论格式仍然一致。
+    """
+    return _build_prompt(issues, context, items)
+
+
+_TABLE_KEYS = ("designator", "category", "check", "finding", "evidence", "risk", "action", "confirm")
+_TABLE_HEAD = ("位号", "类别", "检查项", "发现", "证据", "风险", "建议动作", "人工确认")
+
+
+def parse_audit_table(text: str) -> List[Dict[str, str]]:
+    """把模型回复里的八列 Markdown 表解析成结构化行。
+
+    页面回填与联网模式共用：只要用户贴回来的是那张表（多张表也支持），就能解析。
+    解析失败返回空列表，由调用方提示「没找到八列表格」，不要假装成功。
+    """
+    rows: List[Dict[str, str]] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < len(_TABLE_HEAD):
+            continue
+        # 分隔行 |---|---| 与表头行都跳过
+        if all(set(c) <= set("-: ") for c in cells):
+            continue
+        if tuple(c.replace(" ", "") for c in cells[:len(_TABLE_HEAD)]) == _TABLE_HEAD:
+            continue
+        rows.append(dict(zip(_TABLE_KEYS, cells[:len(_TABLE_KEYS)])))
+    return rows
+
+
+def estimate_cost(prompt_chars: int, reply_chars: int = 0) -> Dict[str, Any]:
+    """粗略估算一次联网复核的 token 与费用。
+
+    只用于页面上给用户一个量级（DeepSeek 官方价：输入约 ¥1/百万 token、
+    输出约 ¥2/百万 token）。宁可估高一点，也不要让用户以为完全免费。
+    """
+    tokens_in = int(prompt_chars / 1.5) + 1
+    tokens_out = int(reply_chars / 1.5) + 1
+    yuan = tokens_in / 1_000_000 * 1.0 + tokens_out / 1_000_000 * 2.0
+    return {
+        "tokensIn": tokens_in,
+        "tokensOut": tokens_out,
+        "yuan": round(yuan, 4),
+        "baseline": "DeepSeek 官方价（输入¥1/M、输出¥2/M），估算值，以账单为准",
+    }
+
+
+def summarize_batched(issues: List[AuditIssue], context: str = "",
+                      items: Optional[List[Any]] = None,
+                      batch_size: int = 40, max_batches: int = 12,
+                      progress: Optional[Any] = None) -> AIResult:
+    """把问题切成若干批依次送模型，最后拼成一份 Markdown。
+
+    为什么需要：S11 泰山派这类工程有上百条问题，整批送会让回复被 max_tokens
+    截断，模型只写完前 20 条就断在半句上。分批后每批回复都完整，页面再按批展示。
+
+    ``progress(done, total)`` 可选，服务端用它把进度写进日志；失败时保留已完成批次，
+    并在结果里说明哪一批没跑完，不静默丢弃。
+    """
+    providers = _providers()
+    if not providers:
+        return AIResult(available=False, summary=fallback_summary(issues), provider="offline-rules")
+    if not issues:
+        return AIResult(available=False, summary=fallback_summary(issues),
+                        provider=providers[0].display,
+                        error="没有可复核的问题条目。")
+
+    total_issues = min(len(issues), batch_size * max_batches)
+    batches = [issues[i:i + batch_size] for i in range(0, total_issues, batch_size)]
+    chunks: List[str] = []
+    attempts: List[str] = []
+    used_provider = providers[0].display
+    failed = 0
+
+    for index, batch in enumerate(batches, start=1):
+        prompt = _build_prompt(batch, context, items)
+        body_text = ""
+        for provider in providers:
+            try:
+                body = _request_chat(provider, _payload_from_prompt(provider, prompt))
+                body_text = body["choices"][0]["message"]["content"].strip()
+                used_provider = provider.display
+                break
+            except (URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
+                attempts.append(f"{provider.display}：{_exc_text(exc)}")
+                continue
+        if not body_text:
+            failed += 1
+            continue
+        if len(batches) > 1:
+            chunks.append(f"### 第 {index}/{len(batches)} 批（本批 {len(batch)} 条规则命中）")
+        chunks.append(body_text)
+        if progress:
+            try:
+                progress(index, len(batches))
+            except Exception:  # 进度回调失败不能影响审计结果
+                pass
+
+    if not chunks:
+        return AIResult(
+            available=False,
+            summary=fallback_summary(issues),
+            provider=providers[0].display,
+            error="模型调用失败，已回退本地规则摘要。" + "；".join(attempts),
+            attempts=attempts,
+        )
+
+    note = ""
+    if len(batches) > 1:
+        note = f"共 {len(batches)} 批，按批合并输出。"
+    if failed:
+        note += f"其中 {failed} 批调用失败，未包含在结果里。"
+    if len(issues) > total_issues:
+        note += f"另有 {len(issues) - total_issues} 条超出单次批数上限（max_batches={max_batches}），未送入模型。"
+
+    return AIResult(
+        available=True,
+        summary="\n\n".join(chunks),
+        provider=used_provider,
+        note=note,
         attempts=attempts,
     )
