@@ -111,9 +111,12 @@ def test_checklist_with_issues_lists_pending_rules():
     csv_text = build_checklist_csv(items, issues)
     header = csv_text.splitlines()[0]
     assert "待确认项" in header and "最高等级" in header and "序号" in header
+    assert "建议动作" in header
     # 等级中文化，规则名给中文并在括号内保留键，便于和审计报告对照。
     assert "错误" in csv_text or "警告" in csv_text
     assert any(title in csv_text for title in ("位号重复", "数量非法", "缺少采购信息"))
+    # 建议动作要给出可执行指令，而不是空列
+    assert any(action in csv_text for action in ("补封装", "补参数值", "核实数量填写"))
 
 
 def test_checklist_without_issues_keeps_placeholders():
@@ -122,14 +125,15 @@ def test_checklist_without_issues_keeps_placeholders():
     lines = csv_text.splitlines()
     assert "待确认项" in lines[0]
     cells = lines[1].split(",")
-    # 13 列：无问题时最高等级与待确认项写占位符，不留空白。
-    assert len(cells) == 13
+    # 14 列：无问题时等级、待确认项、建议动作写占位符，不留空白。
+    assert len(cells) == 14
     assert cells[9] == "—" and cells[10] == "—" and cells[11] == "—"
 
 
 def test_checklist_rule_titles_cover_all_rules():
-    from easybom.rules import RULESET_LEVELS, RULE_TITLES, SUPPLY_RULE_LEVEL
+    from easybom.rules import RULESET_LEVELS, RULE_ACTIONS, RULE_TITLES, SUPPLY_RULE_LEVEL
 
-    # 中文名必须覆盖全部 26 条规则，避免核对表出现英文键当标签。
+    # 中文名与建议动作都要覆盖全部 26 条规则，避免核对表出现英文键或空动作。
     for rule in list(RULESET_LEVELS) + list(SUPPLY_RULE_LEVEL):
         assert rule in RULE_TITLES, rule
+        assert RULE_ACTIONS.get(rule), rule

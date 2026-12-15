@@ -12,7 +12,7 @@ from io import StringIO
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .model import BomItem
-from .rules import AuditIssue, rule_title
+from .rules import AuditIssue, rule_action, rule_title
 
 CHECKLIST_HEADERS = [
     "序号",
@@ -26,6 +26,7 @@ CHECKLIST_HEADERS = [
     "供应商料号",
     "最高等级",
     "待确认项",
+    "建议动作",
     "原始行号",
     "来源文件",
 ]
@@ -45,7 +46,8 @@ def _cell(value: object) -> str:
     return text if text else EMPTY
 
 
-def _row(index: int, item: BomItem, pending: str = EMPTY, level: str = EMPTY) -> List[str]:
+def _row(index: int, item: BomItem, pending: str = EMPTY, level: str = EMPTY,
+         actions: str = EMPTY) -> List[str]:
     return [
         str(index),
         ", ".join(item.designators) or EMPTY,
@@ -58,6 +60,7 @@ def _row(index: int, item: BomItem, pending: str = EMPTY, level: str = EMPTY) ->
         _cell(item.supplier_pn),
         level,
         pending,
+        actions,
         str(item.row_number) if item.row_number else EMPTY,
         _cell(item.source_file),
     ]
@@ -86,6 +89,21 @@ def _pending_text(rules: Set[str]) -> str:
     return "；".join(f"{rule_title(rule)}（{rule}）" for rule in sorted(rules, key=rule_title))
 
 
+def _action_text(rules: Set[str]) -> str:
+    """建议动作：只保留动作本身，不重复规则名；多条规则给出相同动作时去重。
+
+    顺序跟待确认项一致（按中文规则名排序），读起来左边是问题、右边是动作，能一一对上。
+    """
+    if not rules:
+        return EMPTY
+    actions: List[str] = []
+    for rule in sorted(rules, key=rule_title):
+        action = rule_action(rule)
+        if action and action not in actions:
+            actions.append(action)
+    return "；".join(actions) if actions else EMPTY
+
+
 def build_checklist_csv(items: List[BomItem], issues: Optional[Sequence[AuditIssue]] = None) -> str:
     """生成 UTF-8 BOM 的采购核对表 CSV，便于 Excel 直接打开。
 
@@ -106,6 +124,7 @@ def build_checklist_csv(items: List[BomItem], issues: Optional[Sequence[AuditIss
             ):
                 level = ref_level
         writer.writerow(
-            _row(index, item, _pending_text(rules), _LEVEL_LABEL.get(level, EMPTY))
+            _row(index, item, _pending_text(rules), _LEVEL_LABEL.get(level, EMPTY),
+                 _action_text(rules))
         )
     return "\ufeff" + buffer.getvalue()

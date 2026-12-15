@@ -77,6 +77,43 @@ def rule_title(rule: str) -> str:
     return RULE_TITLES.get(rule, rule)
 
 
+# 规则对应的建议动作：写给采购/硬件同事的执行指令，动词开头、一句话说得清。
+# 与 RULE_TITLES 一一对应；同一料号命中多条规则时按顺位去重合并。
+RULE_ACTIONS: Dict[str, str] = {
+    "quantity_invalid": "核实数量填写",
+    "quantity_unparseable": "把数量改成纯数字",
+    "missing_purchase_info": "补封装与料号",
+    "unresolved_placeholder": "回填真实料号",
+    "missing_manufacturer_pn": "补制造商料号",
+    "missing_supplier_pn": "补供应商料号",
+    "missing_footprint": "补封装",
+    "missing_value": "补参数值",
+    "comment_value_mismatch": "统一备注与参数值",
+    "footprint_category_mismatch": "核对封装与器件类别",
+    "missing_category": "补器件分类",
+    "quantity_ref_mismatch": "数量与位号数对齐",
+    "designator_prefix_mismatch": "核对位号前缀",
+    "invalid_designator": "修正位号格式",
+    "duplicate_designator": "重命名重复位号",
+    "designator_gap": "确认跳号是否漏件",
+    "duplicate_part_row": "合并重复物料行",
+    "mpn_conflict": "统一同料号的封装",
+    "part_not_found": "核对料号或换替代料",
+    "part_lifecycle_risk": "确认停产并备替代料",
+    "stock_insufficient": "补库存或换供应商",
+    "moq_below": "按起订量凑单或换供应商",
+    "price_missing": "向供应商询价",
+    "single_source": "开发第二来源",
+    "rohs_risk": "索取 RoHS 报告",
+    "footprint_supplier_mismatch": "按官方封装修正 BOM",
+}
+
+
+def rule_action(rule: str) -> str:
+    """规则键转建议动作；未登记时返回空串，由调用方决定是否展示。"""
+    return RULE_ACTIONS.get(rule, "")
+
+
 def ruleset_info() -> str:
     """返回可写进报告的规则集说明，例如 ``v1.1.0（离线 18 条 / 供应链 8 条）``。
 
