@@ -118,3 +118,10 @@
 - 关键决策：调研嘉立创/LCSC 商城接入通路后，暂缓实现在线 Provider。国内开放平台入驻需公司主体与审核，海外 LCSC Agent API 需注册账号并申请接口权限，当前竞赛阶段不具备开通条件；保留 `SupplierProvider` 抽象、`CatalogProvider` 离线复现与 8 条供应链规则，后续凭证/权限具备后只需实现 `lookup()`。立创商城免费 Agent Key 仅走官方 Skill/MCP，无公开 HTTP 接口，不写入 CLI。
 - 遗留问题：在线商城接口待开通后接入（`productdetails` 参数名与返回字段映射需真实料号探针校正）；供应链规则未进五板注入方案；演示视频未录；桥接未挂 CLI 子命令。
 
+- 技术进度：新增 CLI 子命令 `audit-project`，把已有的 `.eprj3` 工程桥接从「只有 Python 接口」变成「一条命令可复现」：`easybom audit-project 工程.eprj3 -o 报告.docx`。内部复用 `load_projects_bom` 与 audit 流程，报告按后缀分派 Markdown / Word / HTML。
+- 技术进度：新增终端读取摘要（`_bridge_summary_lines`），逐工程输出状态、物料数、图页数、报告路径与失败原因，回答「读了哪些工程、多少物料、写到哪、为什么失败」；多工程时 `-o` 视为目录并按工程名分别落盘，避免互相覆盖；全部工程失败返回退出码 1，路径写错返回 2，便于脚本判定。
+- 关键决策：桥接依赖运行中的 EDA 实例（本地命名管道），因此 `audit-project` 不做静默启动，失败时直接给可执行提示「请先打开嘉立创 EDA 专业版」，而不是抛底层异常。
+- 技术进度：README 开头新增「三步快速体验」（装环境 → 审计演示板出 Word → 从工程直接审计），原命令罗列改为「完整命令清单」；真实工程接入小节补充 CLI 用法、摘要示例与正式链路只依赖 `wait_ready.js`/`export_bom.js` 的说明。
+- 测试结果：新增 `tests/test_cli_project.py` 5 条离线回归（单工程写报告、多工程按目录分写、单工程失败不阻断、全部失败返回 1、路径不存在返回 2），用假 `load_projects_bom` 替代真实 EDA；全量 `76 passed`。真实浇花工程端到端实测：`工程总数 1，成功 1，失败 0`，18 种物料、2 个图页，报告正常落盘。
+- 遗留问题：演示视频未录；五板案例注入方案仍缺 `quantity_unparseable`、`footprint_category_mismatch` 与 8 条供应链规则；`tools/` 下 4 个早期 probe 脚本待清理或归档。
+

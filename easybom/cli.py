@@ -43,6 +43,43 @@ def _write_report(md_text: str, doc_builder, output: str | None, html_builder=No
     _write_output(md_text, output)
 
 
+def _bridge_summary_lines(evidences: List[dict], written: List[tuple[str, str]]) -> str:
+    """把桥接证据整理成终端摘要，回答“读了哪些工程、多少物料、写到哪、失败为什么”。
+
+    ``evidences`` 来自 :func:`easybom.bridge.load_projects_bom`，逐工程记录
+    ``projectPath`` / ``ok`` / ``itemCount`` / ``evidence`` / ``error``；``written``
+    是 (工程路径, 报告路径) 二元组，未落盘时报告路径为“终端”。
+    """
+    ok_count = sum(1 for e in evidences if e.get("ok"))
+    lines = [
+        "# 工程读取摘要",
+        "",
+        f"- 工程总数：{len(evidences)}，成功 {ok_count}，失败 {len(evidences) - ok_count}",
+        "",
+        "| 工程 | 状态 | 物料数 | 图页数 | 报告 | 说明 |",
+        "|---|---|---:|---:|---|---|",
+    ]
+    report_map = dict(written)
+    for ev in evidences:
+        path = ev.get("projectPath", "")
+        # 图页数取证据里的 pages 长度；失败工程没有图页，显示 “—”。
+        inner = ev.get("evidence") or {}
+        pages = len(inner.get("pages") or []) if ev.get("ok") else None
+        status = "成功" if ev.get("ok") else "失败"
+        note = ev.get("error") or ""
+        lines.append(
+            "| `{}` | {} | {} | {} | {} | {} |".format(
+                Path(path).name or path,
+                status,
+                ev.get("itemCount", 0) if ev.get("ok") else "—",
+                pages if pages is not None else "—",
+                report_map.get(path, "终端"),
+                note.replace("|", "/") if note else "—",
+            )
+        )
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="easybom", description="硬件工程物料与改版审计助手")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -67,6 +104,36 @@ def build_parser() -> argparse.ArgumentParser:
     checklist = subparsers.add_parser("checklist", help="导出采购核对表 CSV")
     checklist.add_argument("bom", help="BOM CSV/XLSX 文件")
     checklist.add_argument("-o", "--output", help="CSV 输出路径")
+
+    # 从嘉立创 EDA 工程（.eprj3）直接审计：桥接导出 BOM 后复用 audit 流程。
+    project = subparsers.add_parser(
+        "audit-project", help="从嘉立创 EDA 工程（.eprj3）直接审计"
+    )
+    project.add_argument("projects", nargs="+", help="一个或多个 .eprj3 工程路径")
+    project.add_argument(
+        "-o",
+        "--output",
+        help="报告输出路径；单个工程写该文件，多个工程视作目录并逐工程写入",
+    )
+    project.add_argument(
+        "--format",
+        default="md",
+        choices=["md", "docx", "html"],
+        help="多工程输出时的报告格式，默认 md",
+    )
+    project.add_argument(
+        "--catalog",
+        help="供应链目录 JSON（可选）；不传则只跑离线规则",
+    )
+    project.add_argument(
+        "--bom-dir",
+        help="桥接导出的中间 BOM CSV 目录，默认 output/.bridge",
+    )
+    project.add_argument(
+        "--headless",
+        action="store_true",
+        help="以无窗口方式启动 EDA；需要观察界面时不要加",
+    )
     return parser
 
 
@@ -125,6 +192,68 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "checklist":
         items = load_bom(args.bom)
         _write_output(build_checklist_csv(items), args.output)
+        return 0
+
+    if args.command == "audit-project":
+        # 延迟导入：桥接层依赖本机 lceda-pro 安装，仅在该子命令下才需要。
+        from .bridge import load_project_bom, load_projects_bom
+
+        project_paths = [Path(p) for p in args.projects]
+        missing = [p for p in project_paths if not p.exists()]
+        if missing:
+            # 路径写错是最常见的使用错误，先拦下而不是让 EDA 抛出难懂的异常。
+            for p in missing:
+                print(f"[EasyBOM] 工程不存在：{p}")
+            return 2
+
+        # --headless 需要透传到单工程加载器，其余参数走默认实现。
+        loader = None
+        if args.headless:
+            loader = lambda p, out_csv: load_project_bom(p, out_csv, headless=True)  # noqa: E731
+
+        results, evidences = load_projects_bom(
+            project_paths,
+            output_dir=args.bom_dir or None,
+            loader=loader,
+        )
+
+        out = Path(args.output) if args.output else None
+        multi = len(project_paths) > 1
+        written: List[tuple[str, str]] = []
+        provider = open_provider(getattr(args, "catalog", None))
+
+        for project_path, items in results.items():
+            stem = Path(project_path).stem
+            if out is None:
+                target = None
+            elif multi:
+                # 多工程时 -o 是目录，报告按工程名分别落盘，避免互相覆盖。
+                out.mkdir(parents=True, exist_ok=True)
+                target = str(out / f"{stem}_audit.{args.format}")
+            else:
+                target = str(out)
+
+            issues = audit_items(items, provider=provider)
+            source_name = f"{stem}（工程桥接）"
+            supply_status = provider.status_line(len(collect_part_numbers(items)))
+            _write_report(
+                audit_report(items, issues, source_name, supply_status),
+                lambda i=items, s=issues, n=source_name, st=supply_status: report_docx.build_audit_docx(
+                    i, s, n, st
+                ),
+                target,
+                html_builder=lambda i=items, s=issues, n=source_name, st=supply_status: report_html.build_audit_html(
+                    i, s, n, st
+                ),
+            )
+            written.append((project_path, target or "终端"))
+
+        print(_bridge_summary_lines(evidences, written))
+        success = sum(1 for e in evidences if e.get("ok"))
+        if success == 0:
+            # 全部工程失败时返回非零，便于脚本或 CI 判定，而不是静默成功。
+            print("\n[EasyBOM] 所有工程均未能读取，请检查 EDA 安装与工程路径。")
+            return 1
         return 0
 
     parser.error("未知命令")

@@ -8,6 +8,21 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
+## 三步快速体验
+
+```powershell
+# 1. 装环境（Python 3.12）
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+
+# 2. 审计一块带缺陷的演示板，直接出 Word 报告
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
+
+# 3. 从嘉立创 EDA 工程直接审计（需先打开嘉立创 EDA 专业版）
+python -m easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.docx
+```
+
+第 2 步打开 `output/problem_audit.docx`，能看到每条问题定位到位号和 BOM 行号。第 3 步会在终端打印工程读取摘要（读了几个工程、多少物料、多少图页、报告写到哪、哪个工程失败及原因），并把报告写到指定路径。
+
 ## 功能边界
 
 ### 本项目做
@@ -23,7 +38,7 @@
 - 自动画原理图、自动布线；
 - 自动修改电路或 PCB。
 
-## 快速开始
+## 完整命令清单
 
 环境：Python 3.12，依赖 `openpyxl`、`python-docx`、`pytest`（见 `requirements.txt`）。
 
@@ -33,7 +48,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 跑离线回归测试，预期 71 passed
+# 跑离线回归测试，预期 76 passed
 pytest -q
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
@@ -59,13 +74,26 @@ python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
 
 # 导出采购核对表 CSV（UTF-8 BOM，可直接用 Excel 打开）
 python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
+
+# 从 EDA 工程直接审计：桥接导出多图页 BOM 后复用 audit 流程
+python -m easybom audit-project 工程.eprj3 -o output/board_audit.docx
+# 多工程：-o 视作目录，按工程名分别写报告；--format 选 md/docx/html
+python -m easybom audit-project 甲.eprj3 乙.eprj3 -o output/reports --format docx
 ```
 
 > 不接入大模型时，报告末尾使用本地规则摘要，主流程完全离线可跑。
 
 ## 真实工程接入
 
-桥接层通过本机 Node 调用 EDA 安装目录内的 CLI Node 入口，读取 `.eprj3` 工程并导出 BOM CSV；JS 脚本只读工程，不回写原理图或 PCB。
+最常见的用法是一条命令从工程跑到报告，前提是本机已安装并**打开**嘉立创 EDA 专业版（桥接通过运行中实例的本地管道通信）：
+
+```powershell
+python -m easybom audit-project "C:\Users\me\Desktop\工程\工程.eprj3" -o output/board_audit.docx
+```
+
+终端会打印读取摘要，例如：`工程总数：1，成功 1，失败 0`，并列出物料数与图页数。工程读取失败时摘要给出具体原因（如 `未发现运行中的 EDA 桥接管道；请先打开嘉立创 EDA 专业版`），全部失败时命令返回非零退出码，便于脚本判定。
+
+桥接层通过本机 Node 调用 EDA 安装目录内的 CLI Node 入口，读取 `.eprj3` 工程并导出 BOM CSV；JS 脚本只读工程，不回写原理图或 PCB。正式链路只依赖 `tools/wait_ready.js` 与 `tools/export_bom.js` 两个脚本。也可以在 Python 里直接调用：
 
 ```python
 from easybom.bridge import load_project_bom, load_projects_bom
@@ -183,7 +211,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`71 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`76 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -195,7 +223,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 71 passed
+pytest -q                      # 预期 76 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
