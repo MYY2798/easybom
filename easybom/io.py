@@ -6,7 +6,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .model import BomItem, _clean_text, infer_category, parse_quantity, split_designators
+from .model import BomItem, _clean_text, infer_category, parse_assembly_status, parse_quantity, split_designators
 
 HEADER_ALIASES: Dict[str, List[str]] = {
     "designator": ["位号", "位号标识", "designator", "designators", "reference", "reference designator", "refdes", "refs", "comment 旁位号"],
@@ -19,6 +19,10 @@ HEADER_ALIASES: Dict[str, List[str]] = {
     "quantity": ["数量", "用量", "quantity", "qty", "qty.", "qty(pcs)"],
     "category": ["分类", "类别", "category", "type"],
     "unit_price": ["单价", "价格", "unit price", "price", "unit_price"],
+    "assembly_status": ["装配状态", "贴装状态", "装配标记", "贴装与否", "装配", "贴装",
+                        "assembly status", "mount", "populate", "dnp", "placement"],
+    "alternative": ["替代料", "替代型号", "备选料", "备选型号", "第二来源", "替代器件",
+                    "alternative", "alternate", "second source", "alt", "cross reference", "crossref"],
 }
 
 
@@ -52,6 +56,9 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
     unit_price = parse_quantity(get("unit_price"))
     footprint = _clean_text(get("footprint"))
     category = _clean_text(get("category")) or infer_category(designators, comment, value, footprint)
+    alternative = _clean_text(get("alternative"))
+    # 状态列与备注一起识别：EDA 常把 DNP/选装写在备注而不是独立列。
+    assembly_status = parse_assembly_status(get("assembly_status"), comment)
     return BomItem(
         designators=designators,
         comment=comment,
@@ -64,6 +71,8 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
         quantity_raw=quantity_raw,
         category=category,
         unit_price=unit_price,
+        assembly_status=assembly_status,
+        alternative=alternative,
         source_file=source_file,
         row_number=row_number,
         raw={_clean_text(k): v for k, v in row.items()},

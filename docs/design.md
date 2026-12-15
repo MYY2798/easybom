@@ -47,19 +47,19 @@ EDA 工程 / BOM 文件
 
 ## 4. 审计规则分级
 
-- **Error（必须处理）**：位号重复（`duplicate_designator`）、数量为空或非正数（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
-- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、封装族与器件类别矛盾（`footprint_category_mismatch`）、位号格式非法（`invalid_designator`）；
-- **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）。
+- **Error（必须处理）**：位号重复（`duplicate_designator`）、数量为负（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
+- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、封装族与器件类别矛盾（`footprint_category_mismatch`）、位号格式非法（`invalid_designator`）、零数量未标注 DNP/选装（`zero_qty_unmarked`）、替代料缺批准状态与适用条件（`alternative_missing_condition`）、料号疑似只写系列名缺完整后缀（`mpn_series_only`）；
+- **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）、已标注 DNP/选装的装配变体（`dnp_marked`）、电阻电容关键参数不完整（`param_spec_missing`）、极性器件未注明方向（`polarity_note_missing`）。
 
 每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾逐条归纳整改建议，未接入时回退本地规则摘要。
 
-规则集带版本号（`RULESET_VERSION`），各级别条数由登记表实时计算，写进报告的来源追踪段；26 条规则各有中文名（`RULE_TITLES`）和一句建议动作（`RULE_ACTIONS`），供采购核对表使用，报告正文仍保留规则键以便追溯。
+规则集带版本号（`RULESET_VERSION`），各级别条数由登记表实时计算，写进报告的来源追踪段；32 条规则各有中文名（`RULE_TITLES`）和一句建议动作（`RULE_ACTIONS`），供采购核对表使用，报告正文仍保留规则键以便追溯。
 
 ### 4.1 两层审计结构
 
 审计分两层，互不阻塞：
 
-1. **离线规则层（始终运行）**：不依赖任何外部服务，18 条规则只读 BOM 文本；
+1. **离线规则层（始终运行）**：不依赖任何外部服务，24 条规则只读 BOM 文本；
 2. **供应链校验层（默认关闭）**：接入数据源（商城接口或本地目录）后追加 8 条规则——料号查不到、EOL/NRND、库存不足、单一来源、官方封装与 BOM 不一致、低于起订量、无价格、非 RoHS。接口未提供的字段留空即跳过，**不把"未知"当"有问题"**。
 
 `audit_items(items, provider=None)` 的 `provider` 不传时走 `NullProvider`，结果与接入前完全一致；报告会标注「供应链校验：未启用/已启用」及核对料号数，避免读者误以为已核过库存与停产状态。
@@ -68,8 +68,11 @@ EDA 工程 / BOM 文件
 
 以下问题受 BOM 数据边界或外部依赖限制，不硬造规则，列入后续路线：
 
-- **极性器件缺极性标注**：极性是符号/封装属性，BOM 导出列里没有极性字段，离线无法判断是否漏标；
-- **耐压/精度/功率等级缺失**：真实板上大量阻容只写容值/阻值，耐压与精度携带在料号或封装里，逐行强提示会产生大量误报；
+- **极性方向与焊盘 Pin1 映射**：离线只在 BOM 文本注明缺极性方向时给 `polarity_note_missing` 提示；极性到底焊在哪一脚、符号/封装是否对应，需原理图符号与坐标/封装库数据，BOM 文本无法判定；
+- **耐压/精度/功率等级**：离线只对无制造商料号、靠描述采购的电阻/电容给 `param_spec_missing` 提示；有完整订货号的行参数由料号承载，不重复提示，真实额定值需查料号规格书；
+- **贴片坐标与角度旋转**：贴装偏移、旋转角度、器件方向反贴需坐标文件（Pick&Place）核对，单份 BOM 文本不含坐标；
+- **钢网焊盘尺寸与 Gerber 一致性**：焊盘开窗、钢网厚度、多份 Gerber 版本是否对应同一版 BOM，需板图文件与几何比对；
+- **采购损耗、起订量与备料核算**：备货余量、MOQ 合并、替代料比价依赖库存与商城接口，不做本地猜测；
 - **net 级原理图一致性**：BOM 不含网络连接关系，短路/悬空/上拉缺失等需 EDA 开放网络数据；
 - **料号真实性、库存、价格与生命周期**：依赖官方商城接口，不做本地猜测。
 

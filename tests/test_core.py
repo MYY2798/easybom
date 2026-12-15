@@ -28,7 +28,8 @@ def test_audit_problem_board():
     rules = {issue.rule for issue in issues}
     assert "duplicate_designator" in rules
     assert "missing_footprint" in rules
-    assert "quantity_invalid" in rules
+    # C1 数量为 0 且未标注 DNP/选装，走零数量未标注状态告警，而非数量非法 Error。
+    assert "zero_qty_unmarked" in rules
     assert "missing_value" in rules
     counts = summarize_issues(issues)
     assert counts["Error"] >= 2

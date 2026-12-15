@@ -14,7 +14,7 @@ PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECAS
 
 # 规则集版本：报告里带上它，读报告的人能确认“这份结论是哪套规则跑出来的”。
 # 新增/删除规则或调整严重程度时递增版本号，并同步下面的登记表。
-RULESET_VERSION = "1.1.0"
+RULESET_VERSION = "1.2.0"
 
 # 离线规则登记表（规则名 -> 严重级别），只用于报告标注与一致性自检，
 # 判定逻辑仍在各自规则函数里，不从这里驱动。
@@ -37,6 +37,12 @@ RULESET_LEVELS: Dict[str, str] = {
     "designator_gap": "Warning",
     "duplicate_part_row": "Info",
     "mpn_conflict": "Warning",
+    "zero_qty_unmarked": "Warning",
+    "dnp_marked": "Info",
+    "alternative_missing_condition": "Warning",
+    "param_spec_missing": "Info",
+    "polarity_note_missing": "Info",
+    "mpn_series_only": "Warning",
 }
 
 
@@ -61,6 +67,12 @@ RULE_TITLES: Dict[str, str] = {
     "designator_gap": "位号跳号",
     "duplicate_part_row": "重复物料行",
     "mpn_conflict": "同料号封装冲突",
+    "zero_qty_unmarked": "零数量未标注状态",
+    "dnp_marked": "禁贴或选装器件",
+    "alternative_missing_condition": "替代料缺批准条件",
+    "param_spec_missing": "关键参数不完整",
+    "polarity_note_missing": "极性方向未注明",
+    "mpn_series_only": "料号疑似系列名",
     "part_not_found": "料号查不到",
     "part_lifecycle_risk": "停产或生命周期风险",
     "stock_insufficient": "库存不足",
@@ -98,6 +110,12 @@ RULE_ACTIONS: Dict[str, str] = {
     "designator_gap": "确认跳号是否漏件",
     "duplicate_part_row": "合并重复物料行",
     "mpn_conflict": "统一同料号的封装",
+    "zero_qty_unmarked": "确认零数量是禁贴还是漏贴",
+    "dnp_marked": "采购贴装时排除，确认装配变体",
+    "alternative_missing_condition": "补替代料批准状态与适用条件",
+    "param_spec_missing": "补充精度、功率或耐压等关键参数",
+    "polarity_note_missing": "对照封装与装配图确认极性方向",
+    "mpn_series_only": "补完整订货号后缀",
     "part_not_found": "核对料号或换替代料",
     "part_lifecycle_risk": "确认停产并备替代料",
     "stock_insufficient": "补库存或换供应商",
@@ -283,6 +301,63 @@ def _keyword_category(comment: str, value: str) -> str:
     return ""
 
 
+# ---- 文档缺口规则的文本关键词（只在 BOM 文本可见范围内判定，不推断电路需求）----
+
+# 有极性器件类别：二极管、发光二极管；电解/钽电容再由文本关键词识别。
+_POLARITY_CATEGORIES = {"二极管", "发光二极管"}
+_POLARITY_NOTE_KEYS = ("极性", "正极", "负极", "阳极", "阴极", "anode", "cathode", "polarity")
+_ELECTROLYTIC_KEYS = ("电解", "钽", "铝电解", "tantalum", "electrolytic")
+
+_TOLERANCE_RE = re.compile(r"%|精度|容差|tolerance|±")
+_POWER_RE = re.compile(r"\d+(?:\.\d+)?\s*w\b|功率|1/4\s*w|1/8\s*w|1/16\s*w")
+_VOLTAGE_RE = re.compile(r"\d+\s*v\b|耐压|voltage|\bwv\b")
+# 纯字母 2~6 位、不含数字与分隔符，视为只写了系列名（如 RES / CAP / LED）。
+_SERIES_ONLY_RE = re.compile(r"^[A-Za-z]{2,6}$")
+# 替代料的批准/适用条件关键词；只填了替代料号而没有这些，提示补条件。
+_ALT_CONDITION_KEYS = ("批准", "认可", "条件", "适用", "验证", "approved", "equiv", "equivalent", "限用")
+
+
+_CONNECTOR_CATEGORIES = {"连接器", "连接器/排针", "连接器/接口"}
+# 这些封装族虽可能在网络名/封装名里带 LED 字样（如 RJ45_LED、变压器、测试点），
+# 但不是需要单独核对极性的独立器件。
+_NON_POLARIZED_FOOTPRINT = ("test-point", "test point", "rj45", "tran", "header", "connector")
+
+
+def _has_polarity_note(text: str) -> bool:
+    blob = text.lower()
+    return any(key in blob for key in _POLARITY_NOTE_KEYS)
+
+
+def _is_polarized_device(item: BomItem) -> bool:
+    """判断是否属有极性器件：二极管/LED，或文本标注为电解/钽电容。普通陶瓷电容不算。"""
+    footprint = item.footprint.lower()
+    if item.category in _CONNECTOR_CATEGORIES:
+        return False
+    if any(key in footprint for key in _NON_POLARIZED_FOOTPRINT):
+        return False
+    text = f"{item.comment} {item.value} {item.footprint}".lower()
+    if item.category in _POLARITY_CATEGORIES:
+        return True
+    return any(key in text for key in _ELECTROLYTIC_KEYS)
+
+
+def _is_jumper_or_short(item: BomItem) -> bool:
+    """0Ω 跳线/短接片：没有阻值与极性可言，不按阻容参数缺失或极性器件提示。"""
+    text = f"{item.comment} {item.value} {item.footprint}".lower()
+    return ("short" in item.footprint.lower()
+            or re.search(r"0\s*[ωΩr]\b|0r\b|短接|跳线|jumper", text) is not None)
+
+
+def _missing_resistor_spec(text: str) -> bool:
+    """电阻缺精度或功率关键词（两者有其一即视为参数基本可采购）。"""
+    return not (_TOLERANCE_RE.search(text) or _POWER_RE.search(text))
+
+
+def _missing_capacitor_spec(text: str) -> bool:
+    """电容缺耐压关键词；介质类型作为提示项不强制，避免过度告警。"""
+    return not _VOLTAGE_RE.search(text)
+
+
 # 供应链类规则的级别，单独表出便于文档与注入器对齐
 SUPPLY_RULE_LEVEL = {
     "part_not_found": "Warning",
@@ -427,20 +502,45 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
 
     for item in items:
         refs = item.designators
+        is_dnp = item.assembly_status == "dnp"
+        is_optional = item.assembly_status == "optional"
 
         if item.mpn:
             mpn_groups[item.mpn.strip().upper()].append(item)
 
-        if item.quantity is not None and item.quantity <= 0:
+        if item.quantity is not None and item.quantity < 0:
             issues.append(AuditIssue(
                 level="Error",
                 rule="quantity_invalid",
                 designators=refs,
-                message=f"数量为空或非正数：{item.quantity}",
-                suggestion="检查 BOM 数量列，确认器件用量。",
+                message=f"数量为负数：{item.quantity:g}，数量列填写非法。",
+                suggestion="检查 BOM 数量列，确认器件用量；禁止贴装器件应标注 DNP/选装而不是填负数。",
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
+        elif is_dnp or is_optional:
+            # 已标注 DNP/选装：不论数量多少都记一条变体提示，采购与贴装按装配版本排除或选配；
+            # 该行不参与数量与位号数一致性比对，也不报参数/极性缺失。
+            state = "DNP（禁止贴装）" if is_dnp else "选装"
+            issues.append(AuditIssue(
+                level="Info",
+                rule="dnp_marked",
+                designators=refs,
+                message=f"该行标记为{state}，采购与贴装时按装配变体排除或选配。",
+                suggestion="确认所属装配版本；DNP 器件不计入本板用量，采购清单中相应排除。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+        elif item.quantity is not None and item.quantity == 0:
+            issues.append(AuditIssue(
+                level="Warning",
+                rule="zero_qty_unmarked",
+                designators=refs,
+                message="数量为 0，但未标注 DNP 或选装状态，无法判断是漏贴、禁贴还是数量填错。",
+                suggestion="核对该行是否应贴装；禁贴/选装请在装配状态或备注列明确标注 DNP/选装。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+                ))
 
         # 数量列填了内容但解析不出数字（区别于真正留空），避免被静默当成空数量。
         if item.quantity is None and item.quantity_raw:
@@ -521,16 +621,85 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
             ))
 
         # 备注与参数值比对：先做文本粗比；电阻/电容若仅单位或写法不同（10k 与 10kΩ、
-        # 100nF 与 0.1uF），归一为基数数值后等价则不报不一致。
-        if (item.comment and item.value
-                and _normalize_value(item.comment) != _normalize_value(item.value)
-                and not _passive_equivalent(item.comment, item.value, item.category)):
+        # 100nF 与 0.1uF），归一为基数数值后等价则不报。备注包含型号（如 “SS34 注意负极”）
+        # 属补充说明而非冲突，也不报。
+        if (item.comment and item.value):
+            left = _normalize_value(item.comment)
+            right = _normalize_value(item.value)
+            contains = left in right or right in left
+            if (left != right and not contains
+                    and not _passive_equivalent(item.comment, item.value, item.category)):
+                issues.append(AuditIssue(
+                    level="Warning",
+                    rule="comment_value_mismatch",
+                    designators=refs,
+                    message=f"备注/型号为 `{item.comment}`，参数值为 `{item.value}`，两者不一致。",
+                    suggestion="确认哪一列是采购参数，避免电阻容值或型号填写错位。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+
+        # 料号只写了纯字母系列名（如 RES/CAP/LED），缺完整订货号后缀，采购无法唯一识别。
+        if item.mpn and _SERIES_ONLY_RE.match(item.mpn.strip()):
             issues.append(AuditIssue(
                 level="Warning",
-                rule="comment_value_mismatch",
+                rule="mpn_series_only",
                 designators=refs,
-                message=f"备注/型号为 `{item.comment}`，参数值为 `{item.value}`，两者不一致。",
-                suggestion="确认哪一列是采购参数，避免电阻容值或型号填写错位。",
+                message=f"制造商料号 `{item.mpn}` 像器件系列名，没有完整订货号后缀。",
+                suggestion="补全制造商完整订货号（含阻值/容值/精度/封装等后缀），避免按系列名错采相近型号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        # 替代料已列出，但备注/替代料列里没有批准或适用条件说明；不能仅凭封装相同视为等效。
+        if item.alternative:
+            alt_text = f"{item.comment} {item.alternative}".lower()
+            if not any(key in alt_text for key in _ALT_CONDITION_KEYS):
+                issues.append(AuditIssue(
+                    level="Warning",
+                    rule="alternative_missing_condition",
+                    designators=refs,
+                    message=f"列出了替代料 `{item.alternative}`，但缺少批准状态或适用条件说明。",
+                    suggestion="记录替代料的批准人、适用版本与参数差异；电源/时钟/射频/精密器件替代前需工程确认。",
+                    source_file=item.source_file,
+                    row_number=item.row_number,
+                ))
+
+        # 无制造商料号、只能靠描述采购的阻容，检查描述里是否带关键参数关键词。
+        # 有完整料号的行参数由料号承载，不强制描述补全，避免在真实 BOM 上刷屏。
+        # DNP/选装行与 0Ω 跳线短接片不参与参数完整性检查。
+        desc_text = f"{item.comment} {item.value}".lower()
+        skip_spec = is_dnp or is_optional or _is_jumper_or_short(item)
+        if not skip_spec and not item.mpn and item.category == "电阻" and _missing_resistor_spec(desc_text):
+            issues.append(AuditIssue(
+                level="Info",
+                rule="param_spec_missing",
+                designators=refs,
+                message="电阻描述未见精度或功率参数，仅凭阻值难以唯一采购。",
+                suggestion="补充精度（如 1%/5%）与功率（如 1/4W），或直接补制造商完整料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+        if not skip_spec and not item.mpn and item.category == "电容" and _missing_capacitor_spec(desc_text):
+            issues.append(AuditIssue(
+                level="Info",
+                rule="param_spec_missing",
+                designators=refs,
+                message="电容描述未见耐压参数，仅凭容值难以唯一采购。",
+                suggestion="补充额定电压（如 25V/50V）与介质类型，或直接补制造商完整料号。",
+                source_file=item.source_file,
+                row_number=item.row_number,
+            ))
+
+        # 有极性器件（二极管/LED/电解钽电容）未在文本注明极性，提示对照封装与装配图确认。
+        if (not is_dnp and _is_polarized_device(item) and not _has_polarity_note(
+                f"{item.comment} {item.value} {item.footprint}")):
+            issues.append(AuditIssue(
+                level="Info",
+                rule="polarity_note_missing",
+                designators=refs,
+                message="有极性器件未在 BOM 注明极性方向，反贴会导致功能异常或损坏。",
+                suggestion="对照数据手册 Pin 1、PCB 封装与装配图确认极性；BOM 备注中补充极性/方向要求。",
                 source_file=item.source_file,
                 row_number=item.row_number,
             ))
@@ -559,7 +728,8 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
                 row_number=item.row_number,
             ))
 
-        if (item.quantity is not None and refs
+        # DNP/选装器件不计入本板用量，数量与位号数不做一致性比对。
+        if (not is_dnp and not is_optional and item.quantity is not None and refs
                 and float(item.quantity).is_integer()
                 and int(item.quantity) != len(refs)):
             issues.append(AuditIssue(

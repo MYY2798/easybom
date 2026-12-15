@@ -32,10 +32,10 @@ def _item(refs, value="10k", footprint="R0603", mpn="RC0603-10K", qty=1.0):
 
 def test_ruleset_info_counts():
     info = ruleset_info()
-    assert "离线 18 条" in info
+    assert "离线 24 条" in info
     assert "供应链 8 条" in info
-    # 登记表必须覆盖全部 18 条离线规则，避免新增规则后忘记同步。
-    assert len(RULESET_LEVELS) == 18
+    # 登记表必须覆盖全部 24 条离线规则，避免新增规则后忘记同步。
+    assert len(RULESET_LEVELS) == 24
     assert sum(1 for v in RULESET_LEVELS.values() if v == "Error") == 3
 
 

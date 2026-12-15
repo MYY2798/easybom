@@ -58,6 +58,12 @@ RULE_LEVEL: Dict[str, str] = {
     "missing_category": "Info",
     "designator_prefix_mismatch": "Info",
     "duplicate_part_row": "Info",
+    "zero_qty_unmarked": "Warning",
+    "dnp_marked": "Info",
+    "alternative_missing_condition": "Warning",
+    "param_spec_missing": "Info",
+    "polarity_note_missing": "Info",
+    "mpn_series_only": "Warning",
     # 供应链类：仅在接入数据源（--catalog）时才会命中，离线审计不产生
     "part_not_found": "Warning",
     "part_lifecycle_risk": "Warning",
@@ -106,8 +112,8 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "rule": "quantity_invalid",
             "action": "set_field",
             "field": COL_QUANTITY,
-            "value": 0,
-            "reason": "把用量改为 0，演示非正数数量被 Error 命中。",
+            "value": -1,
+            "reason": "把用量改为负数，演示非法数量被 Error 命中；零数量另由未标注状态规则单独识别。",
         },
         {
             "target": "U6",

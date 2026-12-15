@@ -156,3 +156,10 @@
 - 关键决策：路径归一改为纯字符串处理（`\` 统一为 `/`、折叠重复分隔符、转小写），不再调用平台相关的 `resolve()`；会话匹配两端都是 EDA 返回的本机绝对路径，字符串级归一即可保证跨平台一致，避免在非 Windows 平台把 Windows 路径误判为相对路径。
 - 测试结果：本地全量 88 passed；修复提交 `3c51169` 推送后，CI run #4（Ubuntu + Python 3.12）同样 88 passed，工作流 success。
 - 遗留问题：演示视频待本人录屏；tools/ 早期 probe 脚本待归档；在线商城接口待凭证。
+
+- 技术进度：对照《EDA工程BOM审计方法》逐条核对现有离线规则，把单份 BOM 文本内可判定的缺口补成规则，规则集 v1.1.0 → v1.2.0，离线 18 → 24 条（Error 3 / Warning 14 / Info 7），供应链 8 条不变，合计 32 条。新增 6 条：`zero_qty_unmarked`（Warning，零数量未标 DNP/选装）、`dnp_marked`（Info，已标注变体记录采购排除）、`alternative_missing_condition`（Warning，替代料缺批准/适用条件）、`param_spec_missing`（Info，无料号电阻缺精度/功率、电容缺耐压）、`polarity_note_missing`（Info，二极管/LED/电解钽电容未注明方向）、`mpn_series_only`（Warning，料号疑似纯系列名缺完整后缀）。
+- 关键决策：数量 0 分流——负数仍报 `quantity_invalid` Error，零数量未标注报 Warning，已标 DNP/选装记变体 Info；DNP/选装行跳过数量有效性、数量-位号数比对与参数/极性缺失提示。需网表/坐标/Gerber/几何/外部库存才能判的项（Pin1 焊盘映射、坐标角度旋转、钢网焊盘尺寸、多文件 Gerber 版本一致性、采购损耗/MOQ 核算、首件检验）写入 design 4.2 能力边界，不硬造规则。
+- 关键决策：误报收窄——极性判定排除连接器类别与 test-point/rj45/tran/header 封装，普通陶瓷电容不报，仅电解/钽电容关键词命中；参数缺失跳过 DNP/选装与 0Ω 跳线短接片；NC 用精确匹配识别，避免料号/网络名带 nc 被误判；备注包含型号视为补充说明而非 Comment/Value 冲突。
+- 测试结果：新增 `tests/test_gap_rules.py` 22 条专项回归（含 NC 识别、测试点/RJ45/变压器/跳线收窄边界、DNP 数量 1 仍记变体）；全量 110 passed。五板复核 Error/Warning 零增量，增量全部为 Info；board2/board3 的 14 条 `dnp_marked` 逐行核对均为 comment=NC、值为空的真实预留位；剩余极性提示与真实二极管/LED 数量吻合，参数提示均为未填阻值的占位电阻。
+- 遗留问题：演示视频待本人录屏；本轮 6 条新规则未进五板注入 PLANS，由真实 BOM 复核与专项单测覆盖；在线商城接口待凭证。
+

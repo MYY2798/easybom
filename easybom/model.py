@@ -39,6 +39,34 @@ def parse_quantity(value: Any) -> Optional[float]:
         return None
 
 
+# 装配状态关键字：DNP（禁止贴装）与选装分别归集；备注列里写这些词也视为状态标记。
+_DNP_KEYS = (
+    "dnp", "do not populate", "do not mount", "do not fit", "do not assemble",
+    "不贴装", "禁贴", "不贴", "不装", "不焊接", "勿贴", "禁止贴装", "不贴件",
+)
+_OPTIONAL_KEYS = ("选装", "可选", "选配", "可选贴装", "optional", "selective")
+
+
+def parse_assembly_status(*texts: Any) -> str:
+    """从装配状态列或备注文本识别装配状态。
+
+    返回 ``dnp``（禁止贴装/不连接）、``optional``（选装）或空串（正常贴装/未注明）。
+    EDA 常把 DNP 写在备注而不是独立列，所以状态列与备注一起参与识别；
+    只做文本关键字匹配，不推断电路上是否真的该贴。
+    """
+    parts = [_clean_text(t).lower() for t in texts if t]
+    # 精确标记：NC（Not Connected / 不贴装）单独成行时按禁贴处理，
+    # 不能用子串匹配，避免料号或网络名里带 “nc” 被误判。
+    if any(part in {"nc", "n.c.", "n c", "dnc"} for part in parts):
+        return "dnp"
+    blob = " ".join(parts)
+    if any(key in blob for key in _DNP_KEYS):
+        return "dnp"
+    if any(key in blob for key in _OPTIONAL_KEYS):
+        return "optional"
+    return ""
+
+
 PREFIX_CATEGORY = {
     "R": "电阻",
     "C": "电容",
@@ -200,6 +228,8 @@ class BomItem:
     quantity_raw: str = ""
     category: str = ""
     unit_price: Optional[float] = None
+    assembly_status: str = ""
+    alternative: str = ""
     source_file: str = ""
     row_number: int = 0
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -228,6 +258,8 @@ class BomItem:
             quantity_raw=self.quantity_raw,
             category=self.category,
             unit_price=self.unit_price,
+            assembly_status=self.assembly_status,
+            alternative=self.alternative,
             source_file=self.source_file,
             row_number=self.row_number,
             raw=dict(self.raw),
