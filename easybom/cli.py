@@ -138,12 +138,48 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="以无窗口方式启动 EDA；需要观察界面时不要加",
     )
+
+    # 可视化审计台：本机起服务，浏览器/EDA 扩展的 iframe 打开同一张表。
+    serve = subparsers.add_parser("serve", help="启动可视化审计页面（本机 HTTP 服务）")
+    serve.add_argument("--host", default="127.0.0.1", help="监听地址，默认只监听本机")
+    serve.add_argument("--port", type=int, default=8787, help="端口，默认 8787")
+    serve.add_argument(
+        "--no-open",
+        action="store_true",
+        help="启动后不自动打开浏览器（服务端/扩展调试时用）",
+    )
+
+    # 静态审计页：把结果内联进单文件 HTML，双击就能看，也能直接发给别人。
+    render = subparsers.add_parser("render", help="把一个 BOM 渲染成可分享的静态审计页面")
+    render.add_argument("bom", help="BOM CSV/XLSX 文件")
+    render.add_argument("-o", "--output", help="输出 HTML 路径，默认 <bom>.audit.html")
+    render.add_argument("--ai", action="store_true", help="同时写入模型复核（需配置密钥）")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "serve":
+        # 延迟导入：只有跑 serve 时才需要 HTTP 服务与页面模块
+        from .server import serve as run_server
+
+        run_server(host=args.host, port=args.port, open_browser=not args.no_open)
+        return 0
+
+    if args.command == "render":
+        from .server import audit_bytes, render_page_with_data
+
+        bom_path = Path(args.bom)
+        payload = audit_bytes(bom_path.read_bytes(), bom_path.name, bool(args.ai))
+        out = Path(args.output) if args.output else bom_path.with_suffix(".audit.html")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_page_with_data(payload), encoding="utf-8")
+        counts = payload["counts"]
+        print(f"已生成 {out}")
+        print(f"物料 {counts['items']} 行 · Error {counts['Error']} / Warning {counts['Warning']} / Info {counts['Info']}")
+        return 0
 
     if args.command == "audit":
         items = load_bom(args.bom)

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "easybom"
+version = "0.1.0"
+description = "EasyBOM · 硬件工程物料与改版审计助手（嘉立创 EDA 生态）"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+easybom = "easybom.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/MYY2798/easybom"
+
+[tool.setuptools]
+packages = ["easybom"]

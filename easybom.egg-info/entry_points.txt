@@ -1,0 +1,2 @@
+[console_scripts]
+easybom = easybom.cli:main

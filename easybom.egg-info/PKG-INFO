@@ -1,0 +1,286 @@
+Metadata-Version: 2.4
+Name: easybom
+Version: 0.1.0
+Summary: EasyBOM · 硬件工程物料与改版审计助手（嘉立创 EDA 生态）
+License: MIT
+Project-URL: Homepage, https://github.com/MYY2798/easybom
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: openpyxl>=3.1
+Requires-Dist: python-docx>=1.1
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Dynamic: license-file
+
+# EasyBOM · 硬件工程物料与改版审计助手
+
+![Test](https://github.com/MYY2798/easybom/actions/workflows/test.yml/badge.svg)
+
+面向嘉立创 EDA 专业版工程的本地 CLI 工具。读取工程 BOM 数据，完成物料审计、多板汇总、改版对比与采购核对报告生成。
+
+> 赛道：工具生态赛道。模型接入为可选增强；主流程离线可跑。
+>
+> 参赛话题：`#嘉立创EDA AI生态热身赛`
+> 仓库：`https://github.com/MYY2798/easybom`
+> 演示视频：待录制
+
+## 三步快速体验
+
+```powershell
+# 1. 装环境（Python 3.12）
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+
+# 2. 审计一块带缺陷的演示板，直接出 Word 报告
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
+
+# 3. 从嘉立创 EDA 工程直接审计（需先打开嘉立创 EDA 专业版）
+python -m easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.docx
+```
+
+第 2 步打开 `output/problem_audit.docx`，能看到每条问题定位到位号和 BOM 行号。第 3 步会在终端打印工程读取摘要（读了几个工程、多少物料、多少图页、报告写到哪、哪个工程失败及原因），并把报告写到指定路径。
+
+## 功能边界
+
+### 本项目做
+- BOM 字段完整性与一致性审计：位号重复/跳号/前缀不符/格式非法、缺参数、缺封装、缺料号、数量异常、数量与位号数不一致、同料号重复行与封装冲突；
+- 多工程物料汇总归并；
+- 两版 BOM 改版对比，并按风险分级：删除物料、封装变化、料号变化为高风险，参数值与数量突变为中风险，新增物料为提示，报告中先列高风险项；
+- 分类数量/金额统计与缺料预警；
+- 单行采购核对表 CSV 与多板归并清单 CSV（UTF-8 BOM，可直接用 Excel 打开）；核对表按核对动作排列（序号 / 位号 / 数量 / 分类 / 参数值 / 封装 / 制造商 / 料号 / 最高等级 / 待确认项 / 建议动作 / 原始行号 / 来源文件），规则名用中文并在括号内保留规则键，右侧直接给可执行动作（如「补封装」「按起订量凑单或换供应商」），空值统一写作「—」，可直接当待办清单用；
+- 报告标注生成时间、规则集版本、输入文件与模型状态，便于复核结论来源；
+- Markdown 文本、Word（.docx）与自包含 HTML（.html）三种排版报告；
+- 可复现 CLI 命令与测试案例。
+
+### 本项目不做
+- 自动选料、替代料推荐、自研取价引擎；
+- 自动画原理图、自动布线；
+- 自动修改电路或 PCB。
+
+## 完整命令清单
+
+环境：Python 3.12，依赖 `openpyxl`、`python-docx`、`pytest`（见 `requirements.txt`）。
+
+```powershell
+# 在项目目录中创建虚拟环境并安装依赖
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 跑离线回归测试，预期 119 passed
+pytest -q
+
+# 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
+
+# 输出路径后缀为 .docx 生成 Word 表格、.html 生成自包含网页；.md（或无后缀）仍输出 Markdown 文本
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.html
+
+# 全规则演示板：v1 埋入演示规则集内的问题，修订后 v2 清零，再做改版对比
+python -m easybom audit cases/demo_all_v1.csv -o output/demo_all_v1_audit.docx
+python -m easybom audit cases/demo_all_v2.csv -o output/demo_all_v2_audit.docx
+python -m easybom diff cases/demo_all_v1.csv cases/demo_all_v2.csv -o output/demo_all_diff.docx
+
+# 多板汇总：按料号/参数归并数量，输出分类统计与归并清单
+python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
+
+# 归并清单导出 CSV（分类/参数值/封装/料号/位号/数量/估算金额/来源工程，UTF-8 BOM）
+python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.csv
+
+# 两版对比：列出新增、删除、变更与位号差异，并先给出「高风险变化」
+python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
+
+# 导出采购核对表 CSV（UTF-8 BOM，可直接用 Excel 打开）；带 --catalog 时把供应链命中项并入待确认项
+python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
+python -m easybom checklist cases/demo_all_v1.csv --catalog cases/supply_catalog_sample.json -o output/checklist_supply.csv
+
+# 从 EDA 工程直接审计：桥接导出多图页 BOM 后复用 audit 流程
+python -m easybom audit-project 工程.eprj3 -o output/board_audit.docx
+# 多工程：-o 视作目录，按工程名分别写报告；--format 选 md/docx/html
+python -m easybom audit-project 甲.eprj3 乙.eprj3 -o output/reports --format docx
+```
+
+> 不接入大模型时，报告末尾使用本地规则摘要，主流程完全离线可跑。
+
+## 真实工程接入
+
+最常见的用法是一条命令从工程跑到报告，前提是本机已安装并**打开**嘉立创 EDA 专业版（桥接通过运行中实例的本地管道通信）：
+
+```powershell
+python -m easybom audit-project "C:\Users\me\Desktop\工程\工程.eprj3" -o output/board_audit.docx
+```
+
+终端会打印读取摘要，例如：`工程总数：1，成功 1，失败 0`，并列出物料数与图页数。工程读取失败时摘要给出具体原因（如 `未发现运行中的 EDA 桥接管道；请先打开嘉立创 EDA 专业版`），全部失败时命令返回非零退出码，便于脚本判定。
+
+桥接层通过本机 Node 调用 EDA 安装目录内的 CLI Node 入口，读取 `.eprj3` 工程并导出 BOM CSV；JS 脚本只读工程，不回写原理图或 PCB。正式链路只依赖 `tools/wait_ready.js` 与 `tools/export_bom.js` 两个脚本。也可以在 Python 里直接调用：
+
+```python
+from easybom.bridge import load_project_bom, load_projects_bom
+
+# 单个工程
+items, evidence = load_project_bom("工程.eprj3", "output/工程_bom.csv")
+
+# 多个工程串行加载：逐个进入/退出，单工程失败只记录证据，不阻断其余工程
+results, evidences = load_projects_bom(["甲.eprj3", "乙.eprj3"])
+```
+
+桥接会遍历工程内全部图页逐页导出，再按位号集合去重、跨页同料号归并；同路径已有会话会被复用，本次新建的 CLI 会话在导出后自动关闭回收。多工程串行编排由 `load_projects_bom` 负责，各工程独立导出目录、证据按工程聚合。同料号跨页/跨工程封装族不一致由审计规则 `mpn_conflict` 报出。极端多开场景仍建议先清理残留 render 会话；网络表/引脚/坐标/焊盘接口已只读探测确认可读，net 一致性、参数回填、位号-PCB 对照列入下阶段增强，当前主链路仍只读 BOM 制造表。
+
+## 样例案例
+
+| 案例 | 文件 | 用途 |
+|---|---|---|
+| 干净最小系统板 | `cases/clean_minimal_board.csv` | 展示无明显问题时的审计报告 |
+| 问题板 | `cases/problem_board.csv` | 命中重复位号、缺封装、数量异常、缺参数值 |
+| 改版对比 | `cases/board_v1.csv` / `cases/board_v2.csv` | 展示新增、删除、改值和位号变化 |
+| 全规则演示板 | `cases/demo_all_v1.csv` / `cases/demo_all_v2.csv` | v1 一块极简板埋入演示规则集内的问题，v2 逐条修订后清零，用于演示审计→改版→复核→对比闭环 |
+| 开源平台分级板 | `cases/openhardware/`（5 块 XLSX，16/76/132/193/317 种） | 不同器件规模下的解析、审计与汇总稳定性验证，来源见目录内 README |
+
+全部样例按 L1 BOM 样例 / L2 EDA 工程样例两层登记，名称、规模、CLI 状态与来源见 [`cases/SAMPLES.md`](cases/SAMPLES.md)。
+
+缺陷演示在副本上注入，不改原始 BOM。五块板的注入方案分散覆盖既有离线规则，清单逐条记录规则、目标位号、改动前后与原因；本轮新增的 6 条变体/参数/极性提示规则由五板真实 BOM 复核误报量并以专项单测覆盖；8 条供应链规则依赖数据源字段，由 `cases/supply_catalog_sample.json` 本地目录样例在离线测试中逐条复现，不在五板 XLSX 注入方案内。
+
+```powershell
+# 生成指定板缺陷副本与注入清单（产物落在 output/，不入库）
+python tools/inject_defects.py cases/openhardware/board1_16_bluetooth_ai_robot.xlsx output/defects
+```
+
+## 目录
+
+```
+easybom/        主程序：模型、读取、规则、汇总、对比、报告、CLI、EDA 桥接层
+tools/          EDA CLI 只读探活/导出 JS 脚本；`inject_defects.py` 在副本上注入可控缺陷用于演示
+tests/          pytest 测试案例
+cases/          样例 BOM；`cases/openhardware/` 为五块开源平台分级案例（16/76/132/193/317 种）
+docs/           设计方案、验收表、路线、合规对照
+output/         生成的报告与清单（默认不纳入版本库）
+```
+
+## 供应链校验（接口已预留，默认未接入）
+
+审计分两层：**离线规则层**始终运行、不依赖任何外部服务；**供应链校验层**默认关闭，接入数据源后才会核对料号可获得性。这样保证离线可复现，也为后续接嘉立创商城接口留好位置。
+
+当前状态：**未接入商城接口**，报告会明确标注「供应链校验：未启用」，不会假装核对过库存与停产状态。
+
+接入后新增的 8 条检查（接口不给的字段自动跳过，不猜）：
+
+| 规则 | 级别 | 检查内容 |
+|---|---|---|
+| `part_not_found` | Warning | 料号在库中查不到（写错、下架或不在该库） |
+| `part_lifecycle_risk` | Warning | 已停产（EOL）或不推荐用于新设计（NRND） |
+| `stock_insufficient` | Warning | 当前库存低于本行需求（附交期） |
+| `single_source` | Warning | 无替代料，属单一来源 |
+| `footprint_supplier_mismatch` | Warning | 官方封装与 BOM 封装族不一致 |
+| `moq_below` | Info | 需求低于最小起订量，需凑单 |
+| `price_missing` | Info | 取不到价格，成本核算不完整 |
+| `rohs_risk` | Warning | 标注为非 RoHS 合规 |
+
+**离线试用**（不需要任何账号，用本地目录模拟接口返回）：
+
+```powershell
+python -m easybom audit cases/demo_all_v1.csv --catalog cases/supply_catalog_sample.json -o output/supply_demo.md
+```
+
+本地目录格式见 `cases/supply_catalog_sample.json`，字段与真实接口返回一致（`stock`/`lifecycle`/`price`/`moq`/`rohs`/`alternatives`/`package`）。
+
+**接入真实商城接口**只需实现一个类，规则层不用改：
+
+```python
+from easybom.supplier import PartInfo, SupplierProvider
+
+class JlcApiProvider:
+    name = "嘉立创商城"
+    enabled = True
+
+    def lookup(self, part_number: str) -> PartInfo | None:
+        # 调官方接口，把返回字段映射进 PartInfo；查不到返回 None
+        ...
+
+    def close(self) -> None:
+        ...
+```
+
+然后把该实例传给 `audit_items(items, provider=provider)` 即可，8 条规则自动生效。
+
+## 可选大模型解读
+
+主流程不依赖大模型；未配置环境变量时，报告使用本地规则摘要。需要启用模型解读时，配置 OpenAI 兼容接口：可在项目根放本地 `.env`（样例见 `.env.example`，已被忽略），或直接设环境变量：
+
+```powershell
+# 主用：DeepSeek
+$env:EASYBOM_AI_BASE_URL = "https://api.deepseek.com"
+$env:EASYBOM_AI_API_KEY = "你的接口密钥"
+$env:EASYBOM_AI_MODEL = "deepseek-flash"
+
+# 备用：智谱 GLM（可留空；留空则只走主用）
+$env:EASYBOM_AI_BACKUP_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+$env:EASYBOM_AI_BACKUP_API_KEY = "另一家的接口密钥"
+$env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
+```
+
+- 模型名填平台提供的模型标识（如 `deepseek-flash`、`glm-4-flash`），不要填成项目名称。
+- **主备自动切换**：按 主用 → 备选 顺序尝试，主用超时/报错/额度用尽时自动切备选，两家都失败才回退本地规则摘要。报告「AI 整改建议」段会写明这段文字出自哪家模型；发生切换时附一句切换原因。
+- 两家都走 OpenAI 兼容的 `/chat/completions`，换厂商只需改地址/密钥/模型名，不改代码。
+- **思考开关** `EASYBOM_AI_THINKING` / `EASYBOM_AI_BACKUP_THINKING` 取 `auto`（默认）、`off`、`on`：`auto` 只对 DeepSeek 端点关思考（其 `thinking` 是专有字段，别家不认识会报 400）；GLM 的 `glm-4.5-flash`/`glm-4.7-flash` 默认开思考会挤占正文额度，需要设 `off`；`glm-5.4` 这类“始终思考”的模型不支持关闭，必须留 `auto` 或填 `on`。
+- **超时** `EASYBOM_AI_TIMEOUT` 默认 45 秒：实测国产模型在千字级审计提示词下约需 20 秒，设 20 秒会卡在边界上被误判为失败。
+- 规则引擎完成定级，模型只复核规则结果，并在问题相关的物料行上补充待人工核对的线索；不新增 Error/Warning/Info 定级，不绕过规则下结论。请求已关闭深度思考，避免推理令牌挤占正文额度。
+- 每条问题先保留规则兜底建议；接入模型后，报告末尾「AI 整改建议」按固定格式输出：一行结论概览（明确错误/风险疑点/信息不足各几条）+ 一张八列表格（位号｜类别｜检查项｜发现｜证据｜风险｜建议动作｜人工确认）。Markdown、Word、HTML 三种报告都把该表格渲染成真实表格，可直接当待确认清单逐列核对。模型不自动选料、不推荐替代料、不修改电路或 PCB，不编造库存/价格/规格书结论。密钥只放环境变量或本地 `.env`，不写入仓库。
+
+## 测试
+
+```powershell
+pytest -q
+```
+
+预期结果：`119 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+
+## 复现说明
+
+### 1. 离线主流程（不依赖 EDA、不依赖模型）
+
+```powershell
+git clone https://github.com/MYY2798/easybom.git
+cd easybom
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pytest -q                      # 预期 119 passed
+
+# 审计样例问题板，生成 Markdown 报告
+python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
+
+# 两块板归并汇总（Markdown 报告；后缀 .csv 时导出归并清单表格）
+python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
+
+# 两版改版对比
+python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md
+
+# 采购核对表
+python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
+```
+
+`cases/openhardware/` 下五块真实开源板 XLSX 可直接用 `audit` 审计；缺陷副本由 `tools/inject_defects.py` 在副本上生成，原始板不被改动。
+
+### 2. EDA 工程接入（可选前置）
+
+- 需安装最新版嘉立创 EDA 专业版；桥接通过本机 Node 调用其 CLI 入口，读取 `.eprj3` 工程并导出 BOM CSV。
+- 不装 EDA 也能复现离线审计、汇总、对比与核对表；桥接证据与限制见 `DEV_LOG.md` 和 `docs/acceptance.md` 的 A9 项。
+
+### 3. 模型解读（可选）
+
+- 适配器走 OpenAI 兼容 `/chat/completions`；已验证一家厂商：DeepSeek `deepseek-flash`。
+- 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=1600`，超时默认 45 秒（`EASYBOM_AI_TIMEOUT` 可调）；提示词附带问题相关物料行字段，要求模型按固定八列表格输出，无法判断的写「无法判断／需工程师核对」，避免猜测。未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
+- 密钥只放本地 `.env` 或环境变量，不写入仓库、日记与报告。
+
+## 推进路线
+
+见 [docs/roadmap.md](docs/roadmap.md)：按 20、80、150、220、300 器件五块开源板案例分批推进，每轮进度写入 `DEV_LOG.md` 并推送 GitHub。
+
+## 开发记录
+
+见 [DEV_LOG.md](DEV_LOG.md)。
+
+
+
+

@@ -13,17 +13,19 @@
 ## 三步快速体验
 
 ```powershell
-# 1. 装环境（Python 3.12）
-py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+# 1. 装环境（Python 3.10+），并装成 easybom 命令
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -e .
 
-# 2. 审计一块带缺陷的演示板，直接出 Word 报告
-python -m easybom audit cases/problem_board.csv -o output/problem_audit.docx
+# 2. 打开可视化审计台：浏览器里拖入 BOM，直接看分级审计表
+easybom serve
 
 # 3. 从嘉立创 EDA 工程直接审计（需先打开嘉立创 EDA 专业版）
-python -m easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.docx
+easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 ```
 
-第 2 步打开 `output/problem_audit.docx`，能看到每条问题定位到位号和 BOM 行号。第 3 步会在终端打印工程读取摘要（读了几个工程、多少物料、多少图页、报告写到哪、哪个工程失败及原因），并把报告写到指定路径。
+第 2 步会打开 `http://127.0.0.1:8787/`：把 EDA 导出的 BOM（CSV/XLSX）拖进去，页面直接给出统计卡与分级问题表——按规则分组、按位号搜索、可导出 CSV / Markdown，文件只发到本机服务，不上传外网。不想起服务时用 `easybom render cases/problem_board.csv`，生成一个自带结果的单文件 HTML，双击就能看，也能直接发给别人。
+
+第 3 步会在终端打印工程读取摘要（读了几个工程、多少物料、多少图页、报告写到哪、哪个工程失败及原因），并把报告写到指定路径。
 
 ## 功能边界
 
@@ -44,16 +46,22 @@ python -m easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.
 
 ## 完整命令清单
 
-环境：Python 3.12，依赖 `openpyxl`、`python-docx`、`pytest`（见 `requirements.txt`）。
+环境：Python 3.10+，依赖 `openpyxl`、`python-docx`（见 `pyproject.toml`）。`pip install -e .` 之后可直接用 `easybom` 命令。
 
 ```powershell
-# 在项目目录中创建虚拟环境并安装依赖
+# 在项目目录中创建虚拟环境并安装（装成 easybom 命令）
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e .
 
-# 跑离线回归测试，预期 119 passed
+# 跑离线回归测试，预期 134 passed
 pytest -q
+
+# 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
+easybom serve              # 默认 http://127.0.0.1:8787/，--port 换端口，--no-open 不自动开浏览器
+
+# 生成自带结果的单文件 HTML（不连服务也能看，可直接发给别人）
+easybom render cases/problem_board.csv -o output/problem_audit.html
 
 # 审计单个 BOM：输出 Markdown 审计报告（物料明细 + 分级问题清单 + 建议）
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
