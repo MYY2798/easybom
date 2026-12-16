@@ -47,7 +47,7 @@ easybom serve --no-open
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.2.3.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 

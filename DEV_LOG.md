@@ -241,3 +241,4 @@
 - 文档：统一过期数字——README 的 `162 passed` → `179 passed`，design.md 的规则分级清单按 v1.3.0 重写（Error 3 / Warning 13 / Info 9，含 `purchase_key_missing`、`missing_manufacturer_pn` 与 `designator_gap` 已降级）、「24/32 条」→ 25 条；results.md 标注已被 `results-20boards.md` 取代，并把 24/128 改为 25/179。
 - 测试结果：新增 `tests/test_audit_dir.py` 6 条（跳过隐藏/锁文件/pages、汇总与单文件报告落盘、坏文件不中断且退出码 1、空目录/不存在退出码 2、计数与直接审计一致、GBK CSV 可读）；全量 `179 passed`。
 - 实测：`easybom audit-dir output/.bridge -o output/audit20/bridge_dir_summary.md` 跳过 pages 后扫到 63 个 BOM，全部读成功。
+- 发布：打 `v0.2.3` 标签并发 GitHub Release（附 `easybom_v0.2.3.eext`），README 增加 Releases 下载入口；本地服务重启后 `/api/health` 返回 `version: 0.2.3`、规则集 `v1.3.0`。
