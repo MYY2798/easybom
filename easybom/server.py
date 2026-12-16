@@ -47,6 +47,8 @@ from . import __version__
 from . import ai as ai_adapter
 from . import userconfig
 from .diff import diff_items
+from .fixplan import build_fix_plan, fixed_bom_csv
+from .rulepack import RulePackError, describe_pack, load_rule_pack
 from .io import load_bom
 from .model import BomItem
 from .rules import (
@@ -121,7 +123,8 @@ def _truthy(value: Any) -> bool:
 
 def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
                    payload: Dict[str, Any], text: str = "",
-                   supply: Optional[Dict[str, Any]] = None, lcsc: bool = False) -> None:
+                   supply: Optional[Dict[str, Any]] = None, lcsc: bool = False,
+                   rule_pack: str = "") -> None:
     key = _session_key(name)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _LOCK:
@@ -133,6 +136,7 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "text": text,
             "supply": dict(supply or {}),
             "lcsc": bool(lcsc),
+            "rule_pack": str(rule_pack or ""),
             "at": stamp,
         }
         _SESSIONS[key] = entry
@@ -177,7 +181,7 @@ def _lcsc_progress(done: int, total: int, part: str) -> None:
         print(f"[easybom] 立创商城查询 {done}/{total}（当前 {part}）", flush=True)
 
 
-def _audit_with_supply(items: List[BomItem], lcsc: bool):
+def _audit_with_supply(items: List[BomItem], lcsc: bool, rule_pack: str = ""):
     """跑规则；lcsc=True 时接立创商城实时数据源，返回 ``(issues, supply 摘要)``。
 
     默认 False 与接入前完全一致：不建 provider、不联网、不出现供应链规则问题。
@@ -190,7 +194,7 @@ def _audit_with_supply(items: List[BomItem], lcsc: bool):
 
         provider = LcscProvider(progress=_lcsc_progress)
     try:
-        issues = audit_items(items, provider=provider)
+        issues = audit_items(items, provider=provider, rule_pack=rule_pack)
         if provider is not None:
             supply = {
                 "enabled": True,
@@ -225,6 +229,7 @@ def build_payload(
     batch_size: int = 40,
     max_batches: int = 12,
     supply: Optional[Dict[str, Any]] = None,
+    rule_pack: str = "",
 ) -> Dict[str, Any]:
     """把审计结果整理成前端直接可用的结构。
 
@@ -299,6 +304,8 @@ def build_payload(
         "items": [_item_payload(i) for i in items],
         "ai": ai_payload,
         "order": order_plan(items, source, 1, ((supply or {}).get("quotes") or {})),
+        "fix": build_fix_plan(items, issues),
+        "rulePack": describe_pack(rule_pack),
         "supply": supply or {
             "enabled": False,
             "source": "",
@@ -310,7 +317,7 @@ def build_payload(
 
 def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
                 batch_size: int = 40, max_batches: int = 12,
-                lcsc: bool = False) -> Dict[str, Any]:
+                lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
     """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。
 
     ``lcsc=True`` 时额外连立创商城实时核对供应链（免 Key，匿名额度有限），
@@ -326,19 +333,19 @@ def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
         for item in items:
             # 临时路径没有信息量，报告里显示用户上传的文件名更有用
             item.source_file = name
-        raw_issues, supply = _audit_with_supply(items, lcsc)
+        raw_issues, supply = _audit_with_supply(items, lcsc, rule_pack)
         issues = _filter_issues(raw_issues)
-    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply, rule_pack=rule_pack)
     text = data.decode("utf-8", "ignore") if suffix in {".csv", ".txt", ".tsv"} else ""
-    _store_session(name, items, issues, payload, text, supply=supply, lcsc=bool(lcsc))
+    _store_session(name, items, issues, payload, text, supply=supply, lcsc=bool(lcsc), rule_pack=rule_pack)
     return payload
 
 
 def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MODE_OFFLINE,
                batch_size: int = 40, max_batches: int = 12,
-               lcsc: bool = False) -> Dict[str, Any]:
+               lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
     return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size,
-                       max_batches, lcsc=lcsc)
+                       max_batches, lcsc=lcsc, rule_pack=rule_pack)
 
 
 def latest_payload() -> Optional[Dict[str, Any]]:
@@ -629,6 +636,15 @@ def order_plan(items: List[BomItem], name: str = "", boards: int = 1,
                 estimated_total += float(subtotal)
             except (TypeError, ValueError):
                 pass
+        stock = quote.get("stock")
+        lifecycle = str(quote.get("lifecycle") or "")
+        risk = ""
+        if lifecycle in {"eol", "nrnd"}:
+            risk = "lifecycle"
+        elif stock is not None and buy_qty is not None and float(stock) < float(buy_qty):
+            risk = "stock"
+        elif not quote:
+            risk = ""
         out_rows.append({
             **row,
             "needQty": need_val,
@@ -636,10 +652,15 @@ def order_plan(items: List[BomItem], name: str = "", boards: int = 1,
             "moq": moq,
             "buyQty": buy_qty,
             "subtotal": subtotal,
-            "stock": quote.get("stock"),
+            "stock": stock,
+            "lifecycle": lifecycle,
+            "alternatives": quote.get("alternatives"),
+            "url": quote.get("url") or "",
+            "risk": risk,
             "leadTimeDays": quote.get("leadTimeDays"),
         })
     total_need = placements * boards
+    risk_parts = sum(1 for r in out_rows if r.get("risk"))
     return {
         "name": name,
         "boards": boards,
@@ -649,6 +670,7 @@ def order_plan(items: List[BomItem], name: str = "", boards: int = 1,
         "skippedDnp": skipped_dnp,
         "skippedZero": skipped_zero,
         "quotedParts": quoted_parts,
+        "riskParts": risk_parts,
         "estimatedTotal": round(estimated_total, 2) if quoted_parts else None,
         "rows": out_rows,
     }
@@ -713,10 +735,11 @@ def rerun_mode(mode: Any, batch_size: int = 40, max_batches: int = 12) -> Dict[s
         raw = _current().get("text") or ""
         supply = dict(_current().get("supply") or {})
         lcsc = bool(_current().get("lcsc"))
+        rule_pack = str(_current().get("rule_pack") or "")
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
-    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply)
-    _store_session(name, items, issues, payload, raw, supply=supply, lcsc=lcsc)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply, rule_pack=rule_pack)
+    _store_session(name, items, issues, payload, raw, supply=supply, lcsc=lcsc, rule_pack=rule_pack)
     return payload
 
 
@@ -730,10 +753,11 @@ def rerun_rules() -> Dict[str, Any]:
         name = _current().get("name") or ""
         payload = _current().get("payload") or {}
         lcsc = bool(_current().get("lcsc"))
+        rule_pack = str(_current().get("rule_pack") or "")
     if not text:
         raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新拖一次文件")
     mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
-    return audit_text(text, name, mode, lcsc=lcsc)
+    return audit_text(text, name, mode, lcsc=lcsc, rule_pack=rule_pack)
 
 
 def rerun_supply(enabled: bool) -> Dict[str, Any]:
@@ -745,10 +769,78 @@ def rerun_supply(enabled: bool) -> Dict[str, Any]:
         text = _current().get("text") or ""
         name = _current().get("name") or ""
         payload = _current().get("payload") or {}
+        rule_pack = str(_current().get("rule_pack") or "")
     if not text:
         raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新拖一次文件")
     mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
-    return audit_text(text, name, mode, lcsc=bool(enabled))
+    return audit_text(text, name, mode, lcsc=bool(enabled), rule_pack=rule_pack)
+
+
+def current_fix_plan() -> Dict[str, Any]:
+    """当前审计结果的一键修复建议（只读会话，不重新联网）。"""
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    return build_fix_plan(items, issues)
+
+
+def current_fixed_bom_csv() -> str:
+    """导出应用自动修复后的标准列 BOM（UTF-8 BOM）。"""
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    return fixed_bom_csv(items, build_fix_plan(items, issues))
+
+
+def rule_packs_catalog() -> Dict[str, Any]:
+    from .rulepack import builtin_packs
+
+    packs = [{"name": "", "label": "默认规则（25 条离线 + 8 条供应链）", "rules": []}]
+    for name, pack in builtin_packs().items():
+        packs.append({
+            "name": name,
+            "label": str(pack.get("label") or name),
+            "rules": [{"id": r.get("id"), "title": r.get("title"), "level": r.get("level")} for r in pack.get("rules") or []],
+        })
+    return {"packs": packs}
+
+
+def rerun_rule_pack(spec: Any) -> Dict[str, Any]:
+    """切换/关闭规则包并用原 BOM 重算；不改变默认 25 条规则的结论。"""
+    # 支持名称/路径/JSON 文本，也支持页面直接上传的规则包对象
+    text_spec: Any = spec if isinstance(spec, dict) else str(spec or "").strip()
+    load_rule_pack(text_spec)  # 提前校验，格式错误给 400 可读原因
+    with _LOCK:
+        text = _current().get("text") or ""
+        name = _current().get("name") or ""
+        payload = _current().get("payload") or {}
+        lcsc = bool(_current().get("lcsc"))
+    if not text:
+        raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新上传/读取一次")
+    mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
+    return audit_text(text, name, mode, lcsc=lcsc, rule_pack=text_spec)
+
+
+def answer_question(question: str, use_ai: bool = False) -> Dict[str, Any]:
+    """对当前审计结果做自然语言问答：默认本地规则回答，可选 AI 润色。"""
+    from .ask import local_answer, maybe_ai_answer
+
+    q = str(question or "").strip()
+    if not q:
+        raise ValueError("问题不能为空")
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+        payload = dict(_current().get("payload") or {})
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    order = payload.get("order") or {}
+    local = local_answer(q, items, issues, order)
+    return maybe_ai_answer(q, local, payload, use_ai=bool(use_ai))
 
 
 def apply_pasted_reply(text: str) -> Dict[str, Any]:
@@ -1016,6 +1108,23 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         if path == "/api/rules":
             self._json(200, rules_catalog())
             return
+        if path == "/api/rule-packs":
+            self._json(200, rule_packs_catalog())
+            return
+        if path == "/api/fix-plan":
+            try:
+                self._json(200, current_fix_plan())
+            except ValueError as exc:
+                self._error(400, str(exc))
+            return
+        if path == "/api/export/fixed.csv":
+            try:
+                csv_text = current_fixed_bom_csv()
+            except ValueError as exc:
+                self._error(404, str(exc))
+                return
+            self._send(200, csv_text.encode("utf-8"), "text/csv; charset=utf-8")
+            return
         if path == "/api/diff":
             try:
                 self._json(200, diff_last_two())
@@ -1050,6 +1159,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     req.get("name") or "粘贴的BOM",
                     req.get("mode") if req.get("mode") is not None else bool(req.get("useAi")),
                     lcsc=_truthy(req.get("lcsc")),
+                    rule_pack=str(req.get("rulePack") or ""),
                 )
                 self._json(200, payload)
                 return
@@ -1060,11 +1170,12 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 if not raw_mode:
                     raw_mode = (query.get("ai") or ["0"])[0] in ("1", "true", "yes")
                 lcsc = _truthy((query.get("lcsc") or ["0"])[0])
+                rule_pack = (query.get("rulePack") or [""])[0]
                 data = self._read_body()
                 if not data:
                     self._error(400, "文件内容为空")
                     return
-                payload = audit_bytes(data, name, raw_mode, lcsc=lcsc)
+                payload = audit_bytes(data, name, raw_mode, lcsc=lcsc, rule_pack=rule_pack)
                 self._json(200, payload)
                 return
 
@@ -1126,6 +1237,18 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 userconfig.update_rules(req.get("disabled"))
                 payload = rerun_rules()  # 规则变了立刻用原 BOM 重算，页面不用再拖一次文件
                 self._json(200, {"rules": rules_catalog(), "audit": payload})
+                return
+
+            if parsed.path == "/api/rule-pack":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, rerun_rule_pack(req.get("name") or req.get("pack") or ""))
+                return
+
+            if parsed.path == "/api/ask":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, answer_question(str(req.get("question") or ""), _truthy(req.get("useAi"))))
                 return
 
             if parsed.path == "/api/report":

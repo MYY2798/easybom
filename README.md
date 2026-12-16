@@ -38,16 +38,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.3.4.eext
+#    release/easybom_v0.4.0.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.3.4.eext
+#    产物：build/easybom_v0.4.0.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.3.4.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.4.0.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -77,6 +77,15 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+### v0.4 团队增强（规则包 / 一键修复 / 整机 BOM / CI 门禁 / 追问）
+
+- **自定义规则包**：页头「规则包」内置「工程严格包（打样推荐）」（7 条团队常见硬性要求：芯片完整料号、连接器可采购编号、电感感值、电解/钽电容耐压、二极管耐压电流、单行数量超 5000 提示、连接器位号前缀建议），不改默认 25 条规则的结论；点「导入规则包」可加载团队自己的 JSON（顶层 `{"name","label","rules":[...]}`，规则支持 `category`、`require`、`require_desc_regex`、`designator_prefix_regex`、`forbid_field`+`forbid_regex`、`max_quantity`/`min_quantity`、`level`/`message`/`suggestion`），CLI 用 `--rule-pack 包名或路径.json`。
+- **一键修复与写回 EDA**：结果底部「修复建议」区分可自动修复项（从位号/参数推断并补分类、把 `2 个`/`2pcs` 规整为纯数字）与需人工确认项，支持导出 `_修订.csv`（UTF-8 BOM 标准列，可重新拖回审计）；在嘉立创 EDA 扩展内额外提供「写回 EDA（分类）」按钮，只把推断出的分类通过 `sch_PrimitiveComponent.modify` 写入器件自定义属性，不改位号、封装、网络或选型，数量仍以修订 BOM/工程确认。
+- **整机 BOM（多板/配置变体）**：`easybom product product.json --variant standard` 读取产品清单（`name` / `boards[{id,name,bom,quantity,variants}]` / `extras[{name,category,quantity,unit_price,variants}]`），按变体筛选、跳过 DNP、同料合并数量、位号带板名前缀、并入外购件，并输出分类统计与估算金额（CSV/Markdown）。
+- **CI 门禁与通知**：`easybom gate BOM... --fail-level error|warning|info|none --ignore-rule 位号重复 --rule-pack strict --webhook https://... --json`，存在阻塞项返回退出码 1；webhook 自动识别飞书、钉钉、企业微信和通用 JSON。`--ignore-rule` 可写规则键或中文标题，用于团队评审后的定向放行（结果中记 `waived`）。
+- **工程追问助手**：结果底部「问一问」可问位号为什么报错、有哪些 Error、怎么改、这套多少钱、哪些料有停产/库存风险；默认本地规则回答并引用当前审计结果/下单清单，勾选「用 AI 深答」且本机已配 Key 时让模型基于这些事实解释，模型失败自动回退本地答案，不编造料号或价格。
+- **下单风险提示**：勾选供应链校验后，打样下单清单在清单列直接显示 `⚠ 库存仅 N` / `⚠ 已停产 EOL` / `⚠ NRND`，并在统计行汇总风险物料数，仍是默认 1 套（1 块完整板）口径。
+
 ## 功能边界
 
 ### 本项目做
@@ -94,7 +103,7 @@ easybom serve --no-open
 ### 本项目不做
 - 自动选料、替代料推荐、自研取价引擎；
 - 自动画原理图、自动布线；
-- 自动修改电路或 PCB。
+- 自动修改电路连接、布线、位号或封装（EDA 扩展内的「写回 EDA（分类）」只改器件自定义分类属性，且需用户主动点击）。
 
 ## 完整命令清单
 
@@ -106,7 +115,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 跑离线回归测试，预期 236 passed
+# 跑离线回归测试，预期 245 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -147,6 +156,11 @@ python -m easybom checklist cases/demo_all_v1.csv --catalog cases/supply_catalog
 python -m easybom audit-project 工程.eprj3 -o output/board_audit.docx
 # 多工程：-o 视作目录，按工程名分别写报告；--format 选 md/docx/html
 python -m easybom audit-project 甲.eprj3 乙.eprj3 -o output/reports --format docx
+
+# v0.4：导出修订 BOM（应用自动修复）/ 整机 BOM / CI 门禁
+python -m easybom fix cases/problem_board.csv -o output/problem_fixed.csv
+python -m easybom product output/product.json --variant standard -o output/product_bom.csv
+python -m easybom gate cases/clean_minimal_board.csv cases/problem_board.csv --fail-level error --rule-pack strict --json
 ```
 
 > 不接入大模型时，报告末尾使用本地规则摘要，主流程完全离线可跑。
@@ -326,7 +340,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`236 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`245 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -338,7 +352,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 236 passed
+pytest -q                      # 预期 245 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

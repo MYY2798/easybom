@@ -269,3 +269,12 @@
 - 关键技术判断：EDA 扩展 `getComponentsOrderUrl()` 打开的立创 BOM 配单页本身就是单个工程 1 套清单（实测手机床工程 4 种物料、采购套数 1 套、总价 ¥13.21），误解来自立创按起订量/整盘取整的「购买数量」（如单套 2 个电阻显示购买 100 个）；因此保留该一键配单页作为主路径，EasyBOM 负责跳转前把单套/套数、物料与参考成本讲清楚。
 - 测试结果：新增 `test_order_plan_uses_lcsc_quotes_and_drops_zero_quantity`，全量 `236 passed`；Playwright 页面实测默认 1 套/切 2 套/报价列/导出预览无报错，缓存命中料号实测参考价与起订量取整正确。
 - 遗留问题：立创匿名额度约 20 多个料号/轮，超过后下单清单仅有部分报价；参考价未含运费、优惠与交期差异；EDA iframe 内新下单卡尚未实机验收；下单后如需自动回填立创 BOM 仍需评估商城是否提供可写入口。
+
+
+## v0.4.0：规则包、修复闭环、整机 BOM、CI 门禁与追问（2026-12-16）
+
+- 技术进度：新增 `rulepack.py`（内置 strict 规则包 + 自定义 JSON 规则包，页面可导入并立即重算）、`fixplan.py`（确定性自动修复分类/数量 + 修订 BOM CSV 导出）、`product.py`（多板/变体/外购件整机 BOM 归并与报价）、`gate.py` + `notify.py`（CI 阈值门禁、忽略规则、Markdown 摘要、飞书/钉钉/企业微信/通用 webhook）、`ask.py`（基于当前审计/下单结果的本地追问与可选 AI 深答，失败回退本地）；`lcsc.py` 补 productId/替代料数/商品链接，下单清单新增库存不足、EOL、NRND 风险标记与风险物料统计。
+- EDA 集成：扩展内页面新增「写回 EDA（分类）」按钮，仅对自动修复项调用 `sch_PrimitiveComponent.modify` 写入器件自定义属性「分类」，不改位号/封装/连接；权限与接口边界遵守只读桥接层。
+- 修复：页面脚本中 `askOut` 提示语里的裸换行导致整个页面 JS 语法错误，改为转义 `\n`；新增 `test_page_script_has_valid_javascript`（用 `node --check` 静态检查页面脚本，无 node 时跳过）。
+- 测试结果：新增 `tests/test_v04_features.py` 9 项用例；全量 `245 passed`（本地 Windows，pytest 51s）；Playwright 实测页面导入 problem_board.csv、规则包切换、提问、修复计划渲染无 pageerror；CLI 实测 gate（clean 退出 0 / problem 退出 1）、fix、product（standard/lite 变体）输出正常。
+- 版本/发布：版本升到 v0.4.0（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.4.0.eext`；README 同步 v0.4 能力与命令，测试数字更新为 245 passed。

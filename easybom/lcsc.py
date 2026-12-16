@@ -510,6 +510,9 @@ class LcscProvider:
                 "lifecycle": str(info.get("lifecycle") or ""),
                 "package": str(info.get("package") or ""),
                 "model": str(raw.get("productModel") or ""),
+                "productId": raw.get("productId"),
+                "alternatives": _as_int(info.get("alternatives")),
+                "url": f"https://so.szlcsc.com/global.html?k={key}",
             }
         return out
 

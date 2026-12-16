@@ -99,7 +99,10 @@ RULE_TITLES: Dict[str, str] = {
 
 
 def rule_title(rule: str) -> str:
-    """规则键转中文名；未登记时回退原键，避免核对表出现空标签。"""
+    """规则键转中文名；规则包规则取 ``pack:包名:标题`` 的最后一段。"""
+    if rule.startswith("pack:"):
+        parts = rule.split(":", 2)
+        return parts[2] if len(parts) == 3 else rule
     return RULE_TITLES.get(rule, rule)
 
 
@@ -143,6 +146,8 @@ RULE_ACTIONS: Dict[str, str] = {
 
 
 def rule_action(rule: str) -> str:
+    if rule.startswith("pack:"):
+        return "按规则包要求核对"
     """规则键转建议动作；未登记时返回空串，由调用方决定是否展示。"""
     return RULE_ACTIONS.get(rule, "")
 
@@ -737,10 +742,12 @@ def database_name(provider: SupplierProvider) -> str:
     return getattr(provider, "name", "器件库") or "器件库"
 
 
-def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) -> List[AuditIssue]:
+def audit_items(items: List[BomItem], provider: SupplierProvider | None = None,
+                rule_pack: Any = "") -> List[AuditIssue]:
     """对 BOM 行执行规则审计，返回问题列表。
 
     ``provider`` 为供应链数据源；不传时只用离线规则，结果与接入前一致。
+    ``rule_pack`` 可为内置规则包名或 JSON 路径（见 rulepack.py），默认不启用。
     """
     issues: List[AuditIssue] = []
     seen_designators: Dict[str, BomItem] = {}
@@ -1144,6 +1151,12 @@ def audit_items(items: List[BomItem], provider: SupplierProvider | None = None) 
     # 供应链校验仅在接入数据源时追加，未接入时这一步不产生任何结果。
     if provider is not None and getattr(provider, "enabled", False):
         issues.extend(_audit_supply(items, provider))
+
+    # 可选规则包：默认不启用，启用后只追加 pack:* 规则，不改动上面 25 条离线结论。
+    if rule_pack:
+        from .rulepack import audit_with_pack
+
+        issues.extend(audit_with_pack(items, rule_pack))
 
     issues.sort(key=lambda issue: ({"Error": 0, "Warning": 1, "Info": 2}.get(issue.level, 3), issue.rule))
     return issues

@@ -131,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = subparsers.add_parser("audit", help="审计单个 BOM 文件")
     audit.add_argument("bom", help="BOM CSV/XLSX 文件")
     audit.add_argument("-o", "--output", help="报告输出路径，默认打印到终端")
+    audit.add_argument("--rule-pack", help="可选规则包：内置 strict 或自定义 JSON 文件路径")
     _add_supply_args(audit, "供应链目录 JSON（可选）；不传则只跑离线规则，不做在线核对")
 
     merge = subparsers.add_parser("merge", help="多板 BOM 归并汇总")
@@ -201,12 +202,122 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument("bom", help="BOM CSV/XLSX 文件")
     render.add_argument("-o", "--output", help="输出 HTML 路径，默认 <bom>.audit.html")
     render.add_argument("--ai", action="store_true", help="同时写入模型复核（需配置密钥）")
+
+    # 一键修复建议：按审计结果自动修可确定的字段，导出修订 BOM（不改 EDA 工程）
+    fix = subparsers.add_parser("fix", help="生成修复建议并导出应用自动修订后的 BOM")
+    fix.add_argument("bom", help="BOM CSV/XLSX 文件")
+    fix.add_argument("-o", "--output", help="修订 BOM 输出路径（默认 <bom>.fixed.csv）")
+    fix.add_argument("--rule-pack", help="可选规则包：内置 strict 或自定义 JSON 路径")
+
+    # 整机 BOM：产品清单 JSON → 多板 + 结构件/线材/包装合并
+    product = subparsers.add_parser("product", help="按产品清单合成整机 BOM（多板 + 外购件 + 配置变体）")
+    product.add_argument("manifest", help="产品清单 JSON 文件")
+    product.add_argument("--variant", default="", help="只包含指定配置变体的条目（省略则包含全部）")
+    product.add_argument("-o", "--output", help="输出路径：.csv 为整机物料表，其余为 Markdown 汇总")
+
+    # CI 门禁：按 Error/Warning 阈值返回退出码，可忽略已接受规则并推送 webhook 摘要
+    gate = subparsers.add_parser("gate", help="BOM 门禁：按级别阈值返回退出码，适合放进 CI/提交前检查")
+    gate.add_argument("boms", nargs="+", help="一个或多个 BOM CSV/XLSX 文件")
+    gate.add_argument("--fail-level", default="error", choices=["error", "warning", "info", "none"],
+                      help="达到该级别即判失败，默认 error；none 只报告不拦截")
+    gate.add_argument("--ignore-rule", action="append", default=[], metavar="RULE",
+                      help="忽略指定规则键或中文规则名（可重复传）：只放行不阻塞，仍计入统计")
+    gate.add_argument("--rule-pack", help="可选规则包：内置 strict 或自定义 JSON 路径")
+    gate.add_argument("--json", action="store_true", help="以 JSON 输出门禁结果，便于 CI 机器读取")
+    gate.add_argument("-o", "--output", help="把 Markdown 摘要写到文件（默认打印）")
+    gate.add_argument("--webhook", help="把摘要 POST 到飞书/钉钉/企业微信/自建 webhook")
+    gate.add_argument("--title", default="EasyBOM 门禁", help="webhook 标题")
+    _add_supply_args(gate, "供应链目录 JSON（可选）；不传则只跑离线规则")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "fix":
+        from .fixplan import build_fix_plan, fixed_bom_csv
+
+        items = load_bom(args.bom)
+        issues = audit_items(items, rule_pack=getattr(args, "rule_pack", "") or "")
+        plan = build_fix_plan(items, issues)
+        out = Path(args.output) if args.output else Path(args.bom).with_suffix(".fixed.csv")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(fixed_bom_csv(items, plan), encoding="utf-8-sig")
+        print(f"[EasyBOM] 修复计划：{plan['summary']}")
+        for action in plan["actions"]:
+            if action["kind"] == "auto":
+                print(f"  自动 · {action['designator']} · {action['field']}: {action['from']} → {action['to']}")
+        print(f"[EasyBOM] 修订 BOM 已导出：{out}")
+        return 0
+
+    if args.command == "product":
+        from .product import build_product_bom, load_manifest, product_csv, product_markdown
+
+        manifest = load_manifest(args.manifest)
+        result = build_product_bom(manifest, variant=args.variant or "")
+        if args.output and Path(args.output).suffix.lower() == ".csv":
+            _write_output(product_csv(result), args.output)
+        else:
+            _write_output(product_markdown(result), args.output)
+        print(f"[EasyBOM] 整机「{result['name']}」：归并 {len(result['rows'])} 种物料，"
+              f"跳过 DNP {result['skippedDnp']} 行", file=sys.stderr)
+        return 0
+
+    if args.command == "gate":
+        import json as _json
+        from .gate import evaluate_gate, gate_markdown
+        from .notify import post_webhook
+        from .rules import summarize_issues
+
+        provider = _open_provider(args)
+        file_reports = []
+        all_md = []
+        total_counts = {"Error": 0, "Warning": 0, "Info": 0, "items": 0}
+        try:
+            for bom in args.boms:
+                p = Path(bom)
+                if not p.exists():
+                    file_reports.append({"file": str(bom), "error": "文件不存在", "passed": False,
+                                         "counts": {"Error": 0, "Warning": 0, "Info": 0}, "blocking": 0})
+                    continue
+                try:
+                    items = load_bom(p)
+                    issues = audit_items(items, provider=provider, rule_pack=getattr(args, "rule_pack", "") or "")
+                    result = evaluate_gate(issues, args.fail_level, args.ignore_rule)
+                    counts = summarize_issues(issues)
+                    for k in ("Error", "Warning", "Info"):
+                        total_counts[k] += counts.get(k, 0)
+                    total_counts["items"] += len(items)
+                    md = gate_markdown(p.name, issues, result)
+                    all_md.append(md)
+                    file_reports.append({
+                        "file": str(bom), "passed": result["passed"], "counts": counts,
+                        "blocking": result["blocking"], "waived": result["waived"],
+                        "blockingRules": result["blockingRules"],
+                    })
+                except Exception as exc:
+                    file_reports.append({"file": str(bom), "error": f"审计失败：{exc}", "passed": False,
+                                         "counts": {"Error": 0, "Warning": 0, "Info": 0}, "blocking": 0})
+        finally:
+            _close_provider(provider)
+
+        passed = bool(file_reports) and all(r.get("passed") for r in file_reports)
+        report = {"passed": passed, "failLevel": args.fail_level, "total": total_counts, "files": file_reports}
+        if args.webhook:
+            title = args.title
+            status = "✅ 通过" if passed else "❌ 未通过"
+            text = f"**{title}：{status}**\n" + "\n\n".join(all_md)
+            try:
+                sent = post_webhook(args.webhook, title, text, meta=report)
+                print(f"[EasyBOM] 已推送 webhook（{sent.get('channel')}）", file=sys.stderr)
+            except Exception as exc:
+                print(f"[EasyBOM] webhook 推送失败：{exc}", file=sys.stderr)
+        if args.json:
+            _write_output(_json.dumps(report, ensure_ascii=False, indent=2), args.output)
+        else:
+            _write_output("\n\n".join(all_md), args.output)
+        return 0 if passed else 1
 
     if args.command == "serve":
         # 延迟导入：只有跑 serve 时才需要 HTTP 服务与页面模块
@@ -233,7 +344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 供应链数据源默认关闭（NullProvider）；传 --catalog 或 --lcsc 才做核对。
         provider = _open_provider(args)
         try:
-            issues = audit_items(items, provider=provider)
+            issues = audit_items(items, provider=provider, rule_pack=getattr(args, "rule_pack", "") or "")
             source_name = Path(args.bom).name
             supply_status = provider.status_line(len(collect_part_numbers(items)))
         finally:

@@ -95,6 +95,18 @@ PAGE_HTML = """<!doctype html>
   .ordertable{overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:8px;background:#fff;margin:8px 0}
   .ordertable table{font-size:12.5px}
   .ordertable th,.ordertable td{padding:6px 10px;white-space:nowrap}
+  .assistbar{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+  @media(max-width:900px){.assistbar{grid-template-columns:1fr}}
+  .assistcard{padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:10px}
+  .assistcard .t{font-weight:600}
+  .assistcard input[type=text]{flex:1;min-width:140px}
+  .fixlist{max-height:170px;overflow:auto;margin:6px 0;font-size:12.5px}
+  .fixrow{display:flex;gap:6px;padding:3px 0;border-bottom:1px dashed #eef0f3}
+  .fixrow:last-child{border-bottom:0}
+  .fixkind{flex:none;padding:1px 6px;border-radius:5px;font-size:11px;border:1px solid var(--line)}
+  .fixkind.auto{color:#166534;background:#f0fdf4;border-color:#bbf7d0}
+  .fixkind.manual{color:#92400e;background:#fffbeb;border-color:#fde68a}
+  .risknote{font-size:11px;color:#b45309}
   /* 供应链校验（立创商城实时查询）：默认关闭，勾上才联网；结果区顶部回显核对进度 */
   .supplybar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;
              padding:9px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fafbfc}
@@ -148,6 +160,14 @@ PAGE_HTML = """<!doctype html>
       <button id="togglePaste">直接粘贴 BOM 文本</button>
       <button id="openKey">设置 Key</button>
       <button id="openRules">规则开关</button>
+      <label class="muted">规则包
+        <select id="rulePack" style="border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;background:#fff">
+          <option value="">默认规则</option>
+          <option value="strict">工程严格包（打样推荐）</option>
+        </select>
+      </label>
+      <button id="importPack" title="导入本团队自定义的规则包 JSON（字段：name/label/rules）">导入规则包</button>
+      <input id="packFile" type="file" accept=".json,application/json" hidden>
     </div>
     <div class="foot" id="keyState">③ 模式未配置 Key：点「设置 Key」填自己的，或改用 ① ② 两种不花钱的方式</div>
     <div id="pasteBox" style="display:none;margin-top:12px">
@@ -240,6 +260,26 @@ PAGE_HTML = """<!doctype html>
       </div>
       <div id="view"></div>
     </div>
+    <div class="assistbar" id="assistbar">
+      <div class="assistcard">
+        <div class="row"><span class="t">问一问</span><span class="muted">基于当前结果回答，如「R1 为什么报 Warning？」「这套要多少钱？」「怎么改？」</span></div>
+        <div class="row" style="margin-top:6px">
+          <input type="text" id="askInput" placeholder="输入问题后回车，例如：有哪些 Error？">
+          <button class="primary" id="askBtn">提问</button>
+          <label class="muted" title="勾选后若本机已配置 API Key，会请模型基于规则事实解释（不编造料号/价格）"><input type="checkbox" id="askAi"> 用 AI 深答</label>
+        </div>
+        <div id="askOut" class="muted" style="white-space:pre-wrap;margin-top:6px;font-size:12.5px">问一个关于位号、规则或下单的问题。</div>
+      </div>
+      <div class="assistcard">
+        <div class="row"><span class="t">修复建议</span><span class="muted" id="fixStats" style="margin-left:6px"></span></div>
+        <div id="fixList" class="fixlist"></div>
+        <div class="row">
+          <button id="expFixed">导出修订 BOM（应用自动修复）</button>
+          <button id="writeEda" style="display:none" title="仅在嘉立创 EDA 扩展内可用：把自动推断出的分类写回原理图器件属性">写回 EDA（分类）</button>
+          <span class="muted">只修确定性字段；写回仅改 EDA 器件「分类」属性，数量请在工程内确认</span>
+        </div>
+      </div>
+    </div>
     <div class="orderbar" id="orderbar">
       <div class="row" style="margin-bottom:6px">
         <span class="t">打样下单清单</span>
@@ -271,7 +311,7 @@ PAGE_HTML = """<!doctype html>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1 };
+            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'' };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
@@ -343,6 +383,15 @@ function apply(data){
 
   // 网页版模式：显示一键分析卡片；不再展示需要用户手动复制的提示词和回填框
   updateWebAiCard(ai);
+  S.rulePack = (data.rulePack && data.rulePack.name) || '';
+  const rpSel = $('rulePack');
+  if(rpSel){
+    if(S.rulePack && !Array.from(rpSel.options).some(o => o.value === S.rulePack)){
+      const opt = document.createElement('option'); opt.value = S.rulePack; opt.textContent = (data.rulePack && data.rulePack.label) || S.rulePack; rpSel.appendChild(opt);
+    }
+    rpSel.value = S.rulePack;
+  }
+  renderFix();
   renderOrder();
 
   $('result').style.display = 'block';
@@ -650,6 +699,57 @@ async function readFromEda(silent){
 if(IN_FRAME) $('readEda').style.display = '';
 $('readEda').onclick = () => readFromEda(false);
 
+/* ---------- 一键修复写回 EDA ----------
+ * 只写确定性自动修复项里能落到原理图器件的字段（当前是「分类」）。
+ * 通过 EDA 扩展 API sch_PrimitiveComponent.modify 修改器件的自定义属性，
+ * 不改位号/封装/选型，避免误改原理图连接；数量是整板汇总值，需在导出表中确认。 */
+async function writeBackToEda(){
+  const root = edaRoot();
+  const compApi = root && root.sch_PrimitiveComponent;
+  if(!compApi || typeof compApi.modify !== 'function'){
+    toast('当前 EDA 版本不支持写回器件属性，请导出修订 BOM');
+    return;
+  }
+  const actions = (((S.data && S.data.fix && S.data.fix.actions) || [])
+    .filter(a => a.kind === 'auto' && a.field === 'category' && a.to));
+  if(!actions.length){
+    toast('当前没有可写回的分类自动修复项；数量等请在修订 BOM 中确认');
+    return;
+  }
+  let comps = [];
+  try{ comps = await compApi.getAll(); }catch(e){}
+  const byDes = {};
+  for(const c of (comps || [])){
+    try{
+      const d = c.getState_Designator ? String(c.getState_Designator() || '') : '';
+      if(d) (byDes[d] = byDes[d] || []).push(c);
+    }catch(e){}
+  }
+  let ok = 0; const missing = [];
+  for(const a of actions){
+    const refs = String(a.designator || '').split(',').map(x => x.trim()).filter(Boolean);
+    for(const d of refs){
+      for(const c of (byDes[d] || [])){
+        try{
+          await compApi.modify(c.getState_PrimitiveId(), {otherProperty: {'分类': String(a.to)}});
+          ok++;
+        }catch(e){}
+      }
+    }
+    if(!refs.some(d => (byDes[d] || []).length)) missing.push(a.designator);
+  }
+  if(ok){
+    toast('已写回 EDA：' + ok + ' 个器件补上分类'
+      + (missing.length ? '；未找到位号 ' + missing.join('、') : '') + '。建议重新读取 BOM 复核');
+  }else{
+    toast('没有找到可写回的器件' + (missing.length ? '：' + missing.join('、') : '，请先打开原理图页再试'));
+  }
+}
+if(IN_FRAME){
+  $('writeEda').style.display = '';
+  $('writeEda').onclick = writeBackToEda;
+}
+
 /* ---------- 三档模式切换 ---------- */
 function switchTab(name){
   S.tab = name;
@@ -939,6 +1039,109 @@ async function renderDiff(){
   }catch(e){ $('view').innerHTML = '<div class="empty">对比失败：服务未响应</div>'; }
 }
 
+/* ---------- 修复建议、问一问与规则包 ---------- */
+function renderFix(){
+  const f = (S.data && S.data.fix) || null;
+  const box = $('fixList');
+  if(!box) return;
+  if(!f){
+    $('fixStats').textContent = '';
+    box.innerHTML = '<span class="muted">暂无修复建议</span>';
+    return;
+  }
+  $('fixStats').textContent = f.summary || '';
+  const actions = f.actions || [];
+  if(!actions.length){
+    box.innerHTML = '<span class="muted">当前没有需要修复的问题，可以直接去下单清单。</span>';
+    return;
+  }
+  let html = '';
+  for(const a of actions.slice(0, 20)){
+    const kind = a.kind === 'auto' ? '<span class="fixkind auto">自动</span>' : '<span class="fixkind manual">待人工</span>';
+    let line = '<b>' + esc(a.designator || '—') + '</b> · ' + esc(a.ruleTitle || a.rule || '');
+    if(a.kind === 'auto' && a.field) line += ' · ' + esc(a.from) + ' → ' + esc(a.to);
+    else if(a.message) line += '：' + esc(a.message);
+    html += '<div class="fixrow">' + kind + '<span>' + line + '</span></div>';
+  }
+  if(actions.length > 20) html += '<div class="muted">……还有 ' + (actions.length - 20) + ' 项，可导出修订 BOM 或看问题清单</div>';
+  box.innerHTML = html;
+}
+$('askBtn').onclick = async () => {
+  const q = ($('askInput').value || '').trim();
+  if(!q){ toast('先输入一个问题'); return; }
+  $('askOut').textContent = '正在根据当前审计结果回答…';
+  try{
+    const resp = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({question:q, useAi: $('askAi').checked})});
+    const r = await resp.json();
+    if(!resp.ok || r.error){ $('askOut').textContent = '回答失败：' + (r.error || resp.status); return; }
+    $('askOut').textContent = (r.answer || '') + (r.note ? '\\n（' + r.note + '）' : '');
+  }catch(e){ $('askOut').textContent = '回答失败：' + e; }
+};
+$('askInput').onkeydown = (e) => { if(e.key === 'Enter') $('askBtn').click(); };
+$('expFixed').onclick = async () => {
+  if(!S.data){ toast('先做一次审计'); return; }
+  try{
+    const resp = await fetch('/api/export/fixed.csv');
+    if(!resp.ok){ toast('还没有可导出的修订 BOM'); return; }
+    const text = await resp.text();
+    const stem = (S.data.source || 'bom').replace(/\\.[^.]+$/, '');
+    download(stem + '_修订.csv', text);
+    toast('已导出修订 BOM（自动修复 ' + ((S.data.fix || {}).autoFixable || 0) + ' 项）');
+  }catch(e){ toast('导出失败：' + e); }
+};
+$('rulePack').onchange = async (e) => {
+  const name = e.target.value || '';
+  if(!S.data){
+    S.rulePack = name;
+    toast(name ? '已选择工程严格包：下次审计会追加规则包检查' : '已切回默认规则');
+    return;
+  }
+  toast(name ? '正在按工程严格包重算（不改动默认规则结论）…' : '正在切回默认规则…');
+  try{
+    const resp = await fetch('/api/rule-pack', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({name})});
+    const data = await resp.json();
+    if(!resp.ok || data.error){ toast('切换规则包失败：' + (data.error || resp.status)); e.target.value = S.rulePack; return; }
+    S.rulePack = name;
+    apply(data);
+    toast(name ? '已启用规则包：' + ((data.rulePack && data.rulePack.label) || name) : '已切回默认规则');
+  }catch(err){ toast('切换规则包失败：' + err); e.target.value = S.rulePack; }
+};
+/* 自定义规则包：导入一份 JSON，立即按原 BOM 重算；包名会自动加入下拉框 */
+$('importPack').onclick = () => $('packFile').click();
+$('packFile').onchange = async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if(!file) return;
+  if(!S.data){
+    toast('请先导入或从 EDA 读取一份 BOM，再导入规则包');
+    e.target.value = '';
+    return;
+  }
+  let pack;
+  try{
+    pack = JSON.parse(await file.text());
+  }catch(err){
+    toast('规则包 JSON 解析失败：' + err);
+    e.target.value = '';
+    return;
+  }
+  toast('正在按导入的规则包重算（不改动默认规则结论）…');
+  try{
+    const resp = await fetch('/api/rule-pack', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({pack})});
+    const data = await resp.json();
+    if(!resp.ok || data.error){
+      toast('规则包导入失败：' + (data.error || resp.status));
+      e.target.value = '';
+      return;
+    }
+    apply(data);
+    toast('已启用规则包：' + ((data.rulePack && data.rulePack.label) || file.name));
+  }catch(err){ toast('规则包导入失败：' + err); }
+  e.target.value = '';
+};
+
 /* ---------- 打样下单清单 ---------- */
 function fmtQty(v){
   const n = Number(v || 0);
@@ -1000,6 +1203,7 @@ function renderOrder(){
   if(hasQuote && estCount){
     stats += ' · 参考合计 ¥' + estTotal.toFixed(2) + '（已报价 ' + estCount + '/' + (o.uniqueParts || 0) + ' 种）';
   }
+  if(o.riskParts) stats += ' · 风险提示 ' + o.riskParts + ' 种（见预计采购量下方）';
   $('orderStats').textContent = stats;
   const sel = $('boardQty');
   if(sel) sel.value = String(boards);
