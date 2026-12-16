@@ -203,7 +203,8 @@ def test_pdf_report_is_real_pdf_and_delivery_contains_change_diff(tmp_path):
     pre = _batch(items)
     pdf = build_preflight_pdf(pre, mode="production", project_name="批量工程")
     assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
-    assert len(pdf) > 10_000
+    # Windows 内嵌微软雅黑体积更大；Linux 无中文字体时回退 CID 字体（STSong-Light）体积约 7 KB，仍为真实 PDF
+    assert len(pdf) > 3_000
 
     # 上一版 BOM：把 R1 改为 4.7k，验证版本对比与显式变更记录写入交付包
     old_text = BOM_TEXT.replace("R1,10k,0603", "R1,4.7k,0603", 1)
