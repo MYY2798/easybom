@@ -2,7 +2,7 @@
 
 ## 1. 安装与启动
 
-1. 双击 `EasyBOM-Setup-v0.6.3-x64.exe`，按向导完成安装（默认装到当前用户目录，不需要管理员权限）。
+1. 双击 `EasyBOM-Setup-v0.6.4-x64.exe`，按向导完成安装（默认装到当前用户目录，不需要管理员权限）。
 2. 从开始菜单或桌面打开 **EasyBOM**；启动器会自动启动本地审计服务（仅监听 `127.0.0.1`，默认 8787，被占用会自动换端口）。
 3. 点击 **打开审计工作台** 即可在浏览器中审计 BOM。
 
@@ -11,7 +11,7 @@
 ## 2. 安装嘉立创 EDA 扩展
 
 1. 在启动器点击 **安装 EDA 扩展**（会打开扩展包所在文件夹并复制路径）。
-2. 在嘉立创 EDA 专业版中进入 设置 / 高级 → 扩展管理 → 导入扩展，选择 `easybom_v0.6.3.eext`。
+2. 在嘉立创 EDA 专业版中进入 设置 / 高级 → 扩展管理 → 导入扩展，选择 `easybom_v0.6.4.eext`。
 3. 打开工程后点击菜单 **高级 → EasyBOM → BOM 审计…**，审计台会以面板形式打开并支持点击问题定位原理图/PCB。
 
 ## 3. 第一次审计
@@ -39,7 +39,7 @@ easybom doctor
 
 ## 6. 便携版
 
-`EasyBOM-Portable-v0.6.3-x64.zip` 解压后直接运行 `EasyBOM.exe` 即可，无需安装。
+`EasyBOM-Portable-v0.6.4-x64.zip` 解压后直接运行 `EasyBOM.exe` 即可，无需安装。
 
 ## v0.6.1 参数核对面板
 
@@ -62,3 +62,8 @@ easybom doctor
 - 在嘉立创 EDA 内打开审计台时，不选工程快照文件会自动读取当前工程快照；缺少的数据源会记入「未执行」并在矩阵中显示 `?`，不会当作通过。
 - 输出一致性矩阵（✓ / ✗ / ? / —）、检查总清单与 14 条跨源规则问题列表，可下载 JSON 与 Markdown 报告；缺必需数据时结论为 `INCOMPLETE`，存在阻塞问题为 `BLOCKED`，需人工确认事项为 `REVIEW`，全部满足为 `PASS`。
 - CLI：`easybom consistency BOM.csv --snapshot snapshot.json --pcb pcb.csv --cpl cpl.csv --profile strict -o 报告.html`（`--json` 输出 JSON，`--strict` 在 BLOCKED / INCOMPLETE 时返回 1）。
+## v0.6.4 打样前一键检查
+
+- 审计结果区顶部新增「打样前一键检查」：选择交付场景模板（个人打样 / SMT 贴片 / 工程严格 / 企业批量生产 / 仅离线检查），点击后自动汇总 BOM 审计、数量与位号、参数核对（复用最近一次结果或所选目录）、多源一致性（复用已选工程快照/PCB/CPL/目录）、供应链与成本估算（复用当前会话供应链结果）。
+- 输出四种交付状态：`PASS` 通过 / `REVIEW` 需人工确认 / `BLOCKED` 存在阻塞问题 / `INCOMPLETE` 缺少必需资料；状态可并存，缺失数据不会显示为通过。
+- 页面展示检查清单、已完成必需检查 N / M、阻塞问题与待确认事项，可下载 JSON / Markdown 报告；CLI：`easybom preflight BOM.csv --cpl cpl.csv --profile smt --json --strict`。

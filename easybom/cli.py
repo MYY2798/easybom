@@ -16,6 +16,7 @@ from .supplier import open_provider, collect_part_numbers
 from .summary import build_merge_csv, merge_items
 
 CONSISTENCY_PROFILE_CHOICES = ("personal", "strict", "smt", "production")
+PREFLIGHT_PROFILE_CHOICES = ("personal", "smt", "strict", "batch", "offline")
 
 
 def _add_supply_args(parser: argparse.ArgumentParser, catalog_help: str) -> None:
@@ -295,6 +296,28 @@ def build_parser() -> argparse.ArgumentParser:
     cons.add_argument("--strict", action="store_true",
                       help="结论为 BLOCKED 或 INCOMPLETE 时返回退出码 1，便于 CI 门禁")
 
+    # v0.6.4 打样前一键检查：汇总 BOM 审计、采购核对、多源一致性与供应链/估算
+    pre = subparsers.add_parser(
+        "preflight",
+        help="打样前一键检查（交付状态 PASS/REVIEW/BLOCKED/INCOMPLETE + 分场景模板 + 检查清单）",
+    )
+    pre.add_argument("bom", help="BOM CSV/XLSX 文件")
+    pre.add_argument("--snapshot", help="project-snapshot 导出的工程快照 JSON")
+    pre.add_argument("--pcb", help="PCB 元件导出清单 CSV/XLSX（没有工程快照时使用）")
+    pre.add_argument("--cpl", help="贴片坐标文件 CSV/XLSX")
+    pre.add_argument("--catalog", help="采购参数目录 JSON/CSV/XLSX（用于参数真实性核对）")
+    pre.add_argument("--meta", help="来源元数据 JSON（variant/revision/generatedAt/snapshotDigest）")
+    pre.add_argument("--supply", help="可选：供应链结果 JSON（含 enabled/status/coverage/quotes）")
+    pre.add_argument("--profile", default="personal", choices=list(PREFLIGHT_PROFILE_CHOICES),
+                     help="交付场景模板：personal(个人打样)/smt(SMT 贴片)/strict(工程严格)/batch(企业批量)/offline(仅离线)")
+    pre.add_argument("--variant", default="", help="覆盖/补充装配变体")
+    pre.add_argument("--revision", default="", help="覆盖/补充生产修订号")
+    pre.add_argument("--boards", type=int, default=1, help="估算用板数（默认 1）")
+    pre.add_argument("-o", "--output", help="报告输出路径（.md / .html / .json），默认打印 Markdown")
+    pre.add_argument("--json", action="store_true", help="以 JSON 输出完整打样前检查结果")
+    pre.add_argument("--strict", action="store_true",
+                     help="结论为 BLOCKED 或 INCOMPLETE 时返回退出码 1，便于 CI 门禁")
+
     # 采购料号参数交叉核对：用本地参数目录核对 BOM 中 R/C/L 的参数、封装、身份与多来源冲突
     verify = subparsers.add_parser(
         "verify",
@@ -467,6 +490,53 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         conclusion = result.get("conclusion") or {}
         if args.strict and conclusion.get("status") in {"BLOCKED", "INCOMPLETE"}:
+            return 1
+        return 0
+
+    if args.command == "preflight":
+        import json as _json
+        from .preflight import (
+            preflight_files,
+            preflight_markdown,
+            write_preflight_report,
+        )
+
+        bom_path = Path(args.bom)
+        if not bom_path.exists():
+            print(f"[EasyBOM] BOM 不存在：{bom_path}")
+            return 2
+        try:
+            result = preflight_files(
+                bom_path,
+                snapshot_path=args.snapshot,
+                pcb_path=args.pcb,
+                cpl_path=args.cpl,
+                catalog_path=args.catalog,
+                meta_path=args.meta,
+                supply_path=args.supply,
+                profile=args.profile,
+                variant=args.variant,
+                revision=args.revision,
+                boards=args.boards,
+            )
+        except (OSError, ValueError, _json.JSONDecodeError) as exc:
+            print(f"[EasyBOM] 打样前检查失败：{exc}", file=sys.stderr)
+            return 2
+        if args.output:
+            write_preflight_report(result, args.output)
+        if args.json:
+            print(_json.dumps(result, ensure_ascii=False, indent=2))
+        elif not args.output:
+            print(preflight_markdown(result))
+        else:
+            conclusion = result.get("conclusion") or {}
+            counts = result.get("checklistCounts") or {}
+            print(
+                f"[EasyBOM] 打样前检查：{result.get('status', '')} — {result.get('summary', '')}；"
+                f"必需检查 {conclusion.get('completedRequired', 0)}/{conclusion.get('totalRequired', 0)}，"
+                f"阻塞 {conclusion.get('blockingCount', 0)} / 待确认 {conclusion.get('reviewCount', 0)} -> {args.output}"
+            )
+        if args.strict and result.get("status") in {"BLOCKED", "INCOMPLETE"}:
             return 1
         return 0
 

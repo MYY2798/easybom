@@ -188,3 +188,9 @@
 - 接口与页面：CLI 新增 `easybom consistency`（`--snapshot/--pcb/--cpl/--catalog/--meta/--profile/--variant/--revision/--json/--strict/-o`）；服务端新增 `POST /api/consistency`、`GET /api/consistency/latest`，health 返回 `consistency` 能力；审计台新增「多源工程一致性」面板（模板选择、快照/PCB/CPL/目录上传、复用参数核对、矩阵/总清单/问题表与下载）。
 - 测试：新增 `tests/test_v063_consistency.py` 11 条；全量 pytest 333 passed；Playwright + mock EDA 页面实测 PASS（12/14 规则执行、0 问题）；页面脚本 `node --check` 通过。
 - 遗留问题：v0.6.5 生产交付中心（打样前一键检查、交付 ZIP、package-check）待继续。
+## 15. v0.6.4 打样前一键检查与交付状态（2026-12-16）
+
+- 已完成：新增 `easybom/preflight.py`（汇总 BOM 审计、数量位号、采购参数、多源一致性、供应链与成本估算；PASS/REVIEW/BLOCKED/INCOMPLETE 多状态并存；5 种交付场景模板 personal/smt/strict/batch/offline；只读供应链报价估算参考成本，不编造价格；Markdown/HTML/JSON 报告）。
+- 接口与页面：CLI 新增 `easybom preflight`（`--snapshot/--pcb/--cpl/--catalog/--meta/--supply/--profile/--boards/--json/--strict/-o`）；服务端新增 `POST /api/preflight`、`GET /api/preflight/latest` 与 health 能力；审计台顶部新增「打样前一键检查」面板（场景模板、状态卡、检查清单、阻塞/待确认列表、下载 JSON/Markdown）。
+- 测试：新增 `tests/test_v064_preflight.py` 8 条；全量 pytest 341 passed；Playwright + mock EDA 实测 PASS（SMT 模板 3/3 必需检查完成）；页面脚本 `node --check` 通过。
+- 遗留问题：v0.6.5 生产交付包（ZIP 目录、内部完整包 vs 对外生产包、package-check）待继续。

@@ -133,6 +133,12 @@ PAGE_HTML = """<!doctype html>
   .consbox .st-BLOCKED{color:#b91c1c;font-weight:600}.consbox .st-INCOMPLETE{color:#475569;font-weight:600}
   .consbox .cell-x{color:#b91c1c;font-weight:700}.consbox .cell-ok{color:#047857;font-weight:700}
   .consbox .cell-q{color:#b45309;font-weight:700}.consbox .cell-na{color:#94a3b8}
+  .prebox{margin:0 0 14px;padding:12px 14px;border:1px solid #bfdbfe;border-radius:10px;background:linear-gradient(180deg,#f0f7ff,#fff)}
+  .prebox .pout2{margin-top:8px;font-size:12.5px}
+  .prebox table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .prebox th,.prebox td{padding:5px 8px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
+  .prebox .st-PASS{color:#047857;font-weight:700}.prebox .st-REVIEW{color:#b45309;font-weight:700}
+  .prebox .st-BLOCKED{color:#b91c1c;font-weight:700}.prebox .st-INCOMPLETE{color:#475569;font-weight:700}
   .verifybox{margin:0 0 14px;padding:10px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fff}
   .verifybox .vout{margin-top:8px;font-size:12.5px}
   .verifybox table{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -262,6 +268,22 @@ PAGE_HTML = """<!doctype html>
       <div class="stat info"><div class="k">Info</div><div class="v" id="s-info">0</div></div>
     </div>
     <div class="supplyline" id="supplyLine" style="display:none"></div>
+    <div class="prebox" id="preBox">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <b>打样前一键检查</b>
+        <span class="muted">v0.6.4 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算，输出 PASS / REVIEW / BLOCKED / INCOMPLETE</span>
+        <span class="grow"></span>
+        <select id="preProfile" title="交付场景模板">
+          <option value="personal">个人打样（BOM 完整性/数量）</option>
+          <option value="smt">SMT 贴片（BOM/CPL/DNP/封装）</option>
+          <option value="strict">工程严格（参数/装配版本/供应链）</option>
+          <option value="batch">企业批量生产（含库存/成本估算）</option>
+          <option value="offline">仅离线检查（本地规则/目录/CPL）</option>
+        </select>
+        <button class="primary" id="runPreflight">开始打样前检查</button>
+      </div>
+      <div id="preOut" class="pout2 muted">点击后自动复用当前 BOM、EDA 工程快照、最近一次参数核对与供应链结果；缺少的必需资料会记入 INCOMPLETE，不会当作通过。</div>
+    </div>
     <div class="projectbox" id="projectBox">
       <div class="row">
         <b>工程实例与修改同步</b>
@@ -409,7 +431,7 @@ const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
             feedback:{}, fixSelected:new Set(), locate:null, project:null, issueStatuses:{}, recheckBusy:false,
             verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'',
-            consistency:null, consBusy:false };
+            consistency:null, consBusy:false, preflight:null, preBusy:false };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 /* v0.5.3：所有 /api 请求自动带上当前 auditId，服务端据此隔离多标签页的审计会话。 */
@@ -780,6 +802,9 @@ function apply(data){
       ? ('BOM 已更新，是否使用已加载目录 ' + S.catalogName + ' 重新核对？点「开始参数核对」。')
       : '选择参数目录（JSON/CSV/XLSX）并审计 BOM 后点击「开始参数核对」。';
   }
+  if($('preBox')){
+    $('preBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
+  }
   if($('consBox')){
     $('consBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
   }
@@ -830,6 +855,9 @@ function apply(data){
   // v0.6.3：重新审计后清空旧的多源一致性结果，等待用户重新检查
   S.consistency = null;
   renderConsistency();
+  // v0.6.4：重新审计后清空旧的打样前检查结果
+  S.preflight = null;
+  renderPreflight();
 
   $('result').style.display = 'block';
   render();
@@ -1595,6 +1623,97 @@ if($('syncProjectBtn')) $('syncProjectBtn').onclick = () => syncProjectSnapshot(
 if($('quickRecheckBtn')) $('quickRecheckBtn').onclick = () => recheckProject('affected');
 if($('fullRecheckBtn')) $('fullRecheckBtn').onclick = () => recheckProject('full');
 if($('runConsistency')) $('runConsistency').onclick = () => runConsistencyCheck();
+if($('runPreflight')) $('runPreflight').onclick = () => runPreflight();
+
+/* ---------- v0.6.4 打样前一键检查：交付状态 + 分场景模板 + 检查清单 ---------- */
+function renderPreflight(){
+  const out = $('preOut'); if(!out) return;
+  const r = S.preflight;
+  if(!r){
+    out.className = 'pout2 muted';
+    out.textContent = '点击后自动复用当前 BOM、EDA 工程快照、最近一次参数核对与供应链结果；缺少的必需资料会记入 INCOMPLETE，不会当作通过。';
+    return;
+  }
+  const c = r.conclusion || {};
+  const status = c.status || r.status || '';
+  let html = '<div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">'
+    + '<b class="st-' + esc(status) + '">' + esc(status) + '</b>'
+    + '<span>' + esc(c.summary || r.summary || '') + '</span>'
+    + '<span class="muted">已完成必需检查 ' + esc(c.completedRequired || 0) + ' / ' + esc(c.totalRequired || 0) + '</span>'
+    + '<span class="grow"></span>'
+    + '<button id="preDlJson">下载 JSON</button><button id="preDlMd">下载 Markdown</button></div>';
+  html += '<div class="muted" style="margin-top:4px">交付场景：' + esc(r.profileLabel || r.profile || '') + ' · 同时存在状态：' + esc((c.states || []).join(', ')) + '</div>';
+  const list = r.checklist || [];
+  if(list.length){
+    html += '<table style="margin-top:8px"><thead><tr><th>检查项</th><th>必需</th><th>状态</th><th>说明</th></tr></thead><tbody>';
+    list.forEach(chk => {
+      html += '<tr><td>' + esc(chk.label || chk.key || '') + '</td><td>' + (chk.required ? '是' : '否') + '</td><td>' + esc(chk.status || '') + '</td><td>' + esc(chk.message || '') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+  }
+  const blocking = r.blockingItems || [];
+  if(blocking.length){
+    html += '<div style="margin-top:8px"><b>阻塞问题（' + blocking.length + '）</b><ul style="margin:4px 0 0 18px;padding:0">';
+    blocking.slice(0, 30).forEach(it => {
+      const refs = Array.isArray(it.designators) ? it.designators.join(', ') : (it.designators || '');
+      html += '<li>[' + esc(it.level || '') + '] ' + esc(it.rule || '') + ' ' + esc(refs) + '：' + esc(it.message || '') + '</li>';
+    });
+    html += '</ul>' + (blocking.length > 30 ? '<div class="muted">仅显示前 30 条，完整内容请下载 JSON。</div>' : '') + '</div>';
+  }
+  const review = r.reviewItems || [];
+  if(review.length){
+    html += '<div style="margin-top:6px"><b>待确认事项（' + review.length + '）</b><ul style="margin:4px 0 0 18px;padding:0">';
+    review.slice(0, 20).forEach(it => {
+      const refs = Array.isArray(it.designators) ? it.designators.join(', ') : (it.designators || '');
+      html += '<li>[' + esc(it.level || '') + '] ' + esc(it.rule || '') + ' ' + esc(refs) + '：' + esc(it.message || '') + '</li>';
+    });
+    html += '</ul>' + (review.length > 20 ? '<div class="muted">仅显示前 20 条，完整内容请下载 JSON。</div>' : '') + '</div>';
+  }
+  if((r.actions || []).length){
+    html += '<div class="muted" style="margin-top:6px">下一步：' + esc(r.actions.join('；')) + '</div>';
+  }
+  if(r.disclaimer) html += '<div class="muted" style="margin-top:6px">' + esc(r.disclaimer) + '</div>';
+  out.className = 'pout2'; out.innerHTML = html;
+  if($('preDlJson')) $('preDlJson').onclick = () => downloadTextFile('easybom-preflight.json', JSON.stringify(r, null, 2), 'application/json;charset=utf-8');
+  if($('preDlMd')) $('preDlMd').onclick = () => downloadTextFile('easybom-preflight.md', r.markdown || ('# EasyBOM 打样前检查报告' + String.fromCharCode(10, 10) + JSON.stringify(r, null, 2)), 'text/markdown;charset=utf-8');
+}
+async function runPreflight(){
+  if(S.preBusy) return;
+  S.preBusy = true;
+  const btn = $('runPreflight'); if(btn){ btn.disabled = true; btn.textContent = '检查中…'; }
+  try{
+    const req = {profile: ($('preProfile') && $('preProfile').value) || 'personal', useLatestVerify: true};
+    const snapInput = $('consSnapshot');
+    if(snapInput && snapInput.files && snapInput.files[0]){
+      try{ req.snapshot = JSON.parse(await fileToText(snapInput.files[0])); }
+      catch(e){ throw new Error('工程快照 JSON 解析失败：' + (e && e.message ? e.message : e)); }
+    }else if(edaRoot()){
+      try{ req.snapshot = await collectProjectSnapshot(); }catch(e){ /* 由服务端复用会话快照或标记缺失 */ }
+    }
+    const pcbInput = $('consPcb');
+    if(pcbInput && pcbInput.files && pcbInput.files[0]){
+      req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
+    }
+    const cplInput = $('consCpl');
+    if(cplInput && cplInput.files && cplInput.files[0]){
+      req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
+    }
+    const catInput = $('consCatalog');
+    if(catInput && catInput.files && catInput.files[0]){
+      req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
+    }
+    const resp = await fetch('/api/preflight', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error) throw new Error(d.error || ('HTTP ' + resp.status));
+    S.preflight = d; renderPreflight();
+    toast('打样前检查：' + (d.status || '') + ' — ' + (d.summary || ''), 4500);
+  }catch(e){
+    toast('打样前检查失败：' + (e && e.message ? e.message : e), 4500);
+  }finally{
+    S.preBusy = false;
+    if(btn){ btn.disabled = false; btn.textContent = '开始打样前检查'; }
+  }
+}
 
 /* ---------- v0.6.3 多源工程一致性：原理图 / PCB / BOM / CPL / 采购核对 ---------- */
 function fileToText(file){

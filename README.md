@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.3 推荐）
+## Windows 一键安装（v0.6.4 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.3-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.3-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.3.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.4-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.4-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.4.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.3.eext
+#    release/easybom_v0.6.4.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.3.eext
+#    产物：build/easybom_v0.6.4.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.3.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.4.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,16 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.4 打样前一键检查与交付状态体系
+
+- **一键汇总**：新增 `easybom/preflight.py`，把 BOM 结构审计、数量与位号检查、采购参数核对、多源一致性、供应链与库存核对、采购数量与成本估算汇总为一次检查，给出直接的下一步动作。
+- **四种交付状态**：`PASS`（指定范围内必需检查已完成并满足策略）、`REVIEW`（存在需人工确认事项）、`BLOCKED`（存在明确阻塞问题）、`INCOMPLETE`（缺少必需文件或检查数据未完成）；支持多状态并存（例如同时列出 `BLOCKED` 与 `INCOMPLETE`），不使用「已经可以安全投产」这类越界结论。
+- **五种交付场景模板**：`personal` 个人打样（BOM 完整性/数量）、`smt` SMT 贴片（BOM/CPL/DNP/封装/数量）、`strict` 工程严格（参数真实性/装配版本/供应链）、`batch` 企业批量生产（含库存/成本估算）、`offline` 仅离线检查（本地规则/目录/CPL）；缺失的必需资料不会被当作通过。
+- **供应链与成本估算**：只读取调用方提供的供应链结果（页面复用当前会话查询，CLI 可传 `--supply supply.json`）；覆盖不足/查无此料/额度受限显示为 `REVIEW`；成本估算只使用已取得的参考单价，未报价物料不编造价格。
+- **CLI**：`easybom preflight BOM.csv --snapshot snapshot.json --pcb pcb.csv --cpl cpl.csv --catalog catalog.json --supply supply.json --profile smt -o 报告.html`（`--json` 输出结构化结果，`--strict` 在 BLOCKED/INCOMPLETE 时返回 1，`--boards` 用于估算板数）。
+- **Web 审计台**：结果区顶部新增「打样前一键检查」核心入口：选择交付场景后一键复用当前 BOM、EDA 工程快照、最近一次参数核对、已选 CPL/PCB/目录与供应链结果，展示状态、检查清单、已完成必需检查 N/M、阻塞问题与待确认事项，可下载 JSON / Markdown；新增 `POST /api/preflight`、`GET /api/preflight/latest`，健康检查返回 `preflight` 能力与模板数。
+- **发行包同步**：`EasyBOM-Setup-v0.6.4-x64.exe`、`EasyBOM-Portable-v0.6.4-x64.zip`、`easybom_v0.6.4.eext` 从 v0.6.4 源码重建。
 
 ### v0.6.3 原理图 / PCB / BOM / CPL / 采购目录多源联合检查
 

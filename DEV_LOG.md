@@ -361,3 +361,10 @@
 - 测试结果：新增 `tests/test_v063_consistency.py` 11 passed；全量 pytest 333 passed；Playwright + Edge + mock EDA 实测 PASS；CLI strict 模式缺数据返回 1。
 - 版本/文档：版本升到 0.6.3（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.3 说明。
 - 遗留问题：真实嘉立创 EDA 工程快照与真实 PCB 导出清单尚未人工复测；v0.6.5 生产交付中心待实现。
+## v0.6.4：打样前一键检查与交付状态（2026-12-16）
+
+- 技术进度（preflight 引擎）：新增 `easybom/preflight.py`，汇总六项检查：BOM 结构审计（离线规则）、数量与位号、采购参数核对（复用 verify 结果）、多源一致性（复用 v0.6.3 引擎与分级模板）、供应链与库存（只读传入 supply 结果，未查询/查无此料/额度受限标记 REVIEW）、成本估算（只使用已取得的供应链参考单价，未报价行不编造价格）；统一交付状态 PASS/REVIEW/BLOCKED/INCOMPLETE 且支持多状态并存；5 种交付场景模板 personal/smt/strict/batch/offline 决定必需检查。
+- 技术进度（CLI/服务端/页面）：CLI 新增 `preflight` 子命令（支持 snapshot/pcb/cpl/catalog/meta/supply、--profile、--boards、--json、--strict、-o）；`server.py` 新增 `POST /api/preflight`（默认复用当前会话 BOM/工程快照/供应链结果/当前标签页最近一次参数核对，可显式传 BOM、CPL/PCB/目录与 supply）、`GET /api/preflight/latest`、health capabilities `preflight`；审计台顶部新增「打样前一键检查」面板（场景选择、一键运行、状态/检查清单/阻塞与待确认列表、下载 JSON/Markdown），页面脚本通过 `node --check`。
+- 测试结果：新增 `tests/test_v064_preflight.py` 8 passed；全量 pytest 341 passed；Playwright + Edge + mock EDA 实测 PASS（SMT 模板 3/3 必需检查完成）。
+- 版本/文档：版本升到 0.6.4（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.4 说明。
+- 遗留问题：v0.6.5 生产交付中心（交付 ZIP、内部完整包与对外生产包区分、package-check 校验）待实现；企业批量模板的批准物料/变更记录字段待后续补充。
