@@ -88,9 +88,13 @@ PAGE_HTML = """<!doctype html>
   .promptbox{background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:10px;
              max-height:220px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;
              white-space:pre-wrap;word-break:break-all}
-  .orderbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;
-            padding:12px 14px;background:#f7fbff;border:1px solid #d6e6ff;border-radius:10px}
+  .orderbar{display:block;margin-top:12px;padding:12px 14px;background:#f7fbff;
+            border:1px solid #d6e6ff;border-radius:10px}
   .orderbar .t{font-weight:600}
+  .orderbar select{border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;background:#fff}
+  .ordertable{overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:8px;background:#fff;margin:8px 0}
+  .ordertable table{font-size:12.5px}
+  .ordertable th,.ordertable td{padding:6px 10px;white-space:nowrap}
   /* 供应链校验（立创商城实时查询）：默认关闭，勾上才联网；结果区顶部回显核对进度 */
   .supplybar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;
              padding:9px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fafbfc}
@@ -131,7 +135,7 @@ PAGE_HTML = """<!doctype html>
     <div class="modes" id="modes">
       <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 全部离线规则，秒出</span></button>
       <button class="mode" data-mode="paste"><b>② AI 一键分析</b><span>自动生成审计表 · 有 Key 直连，无 Key 用 DeepSeek 网页版 0 元</span></button>
-      <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>大工程分批送模型 · 约 1 分钱/千条</span></button>
+      <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>问题多时自动分批 · 约 1 分钱/千条</span></button>
     </div>
     <div class="supplybar" id="supplybar">
       <label><input type="checkbox" id="lcscToggle"> 供应链校验：联网核对立创商城</label>
@@ -237,10 +241,27 @@ PAGE_HTML = """<!doctype html>
       <div id="view"></div>
     </div>
     <div class="orderbar" id="orderbar">
-      <span class="t">审计完了，下一步：</span>
-      <button class="primary" id="goOrder">打开立创商城下单页</button>
-      <button id="expBom">导出下单用 BOM</button>
-      <span class="muted" id="orderHint">BOM 已合并同料、位号按自然序排好，可直接对照下单页逐行核对</span>
+      <div class="row" style="margin-bottom:6px">
+        <span class="t">打样下单清单</span>
+        <span class="muted">只列本工程要贴的物料 · 默认 1 套（1 块完整板）</span>
+        <span class="grow"></span>
+        <label class="muted">打样套数
+          <select id="boardQty">
+            <option value="1" selected>1 套（默认）</option>
+            <option value="2">2 套</option>
+            <option value="3">3 套</option>
+            <option value="5">5 套</option>
+            <option value="10">10 套</option>
+          </select>
+        </label>
+      </div>
+      <div class="muted" id="orderStats" style="margin-bottom:6px"></div>
+      <div class="ordertable"><table id="orderTable"></table></div>
+      <div class="row">
+        <button class="primary" id="goOrder">去立创商城看价下单</button>
+        <button id="expBom">导出 1 套下单 BOM</button>
+        <span class="muted" id="orderHint">清单只含本工程要贴的料；数量按「单套用量 × 套数」算，价格与起订量以立创商城页面为准</span>
+      </div>
     </div>
     <div class="foot" id="srcLine"></div>
   </div>
@@ -250,7 +271,7 @@ PAGE_HTML = """<!doctype html>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', lcsc:false, orderUrl:'', webBusy:false };
+            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1 };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
@@ -322,6 +343,7 @@ function apply(data){
 
   // 网页版模式：显示一键分析卡片；不再展示需要用户手动复制的提示词和回填框
   updateWebAiCard(ai);
+  renderOrder();
 
   $('result').style.display = 'block';
   render();
@@ -917,20 +939,111 @@ async function renderDiff(){
   }catch(e){ $('view').innerHTML = '<div class="empty">对比失败：服务未响应</div>'; }
 }
 
-/* ---------- 下单 ---------- */
+/* ---------- 打样下单清单 ---------- */
+function fmtQty(v){
+  const n = Number(v || 0);
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000);
+}
+function renderOrder(){
+  const box = $('orderbar');
+  if(!box) return;
+  const o = (S.data && S.data.order) || null;
+  if(!o){
+    $('orderStats').textContent = '这次结果没有下单清单（请重新审计一次）';
+    $('orderTable').innerHTML = '';
+    return;
+  }
+  const boards = S.boards || 1;
+  const rows = o.rows || [];
+  const hasQuote = Number(o.quotedParts || 0) > 0;
+  let total = 0;
+  let estTotal = 0;
+  let estCount = 0;
+  let html = '<thead><tr><th>位号</th><th>型号 / 值</th><th>封装</th><th>立创编号</th><th>单套用量</th><th>本单需求</th>';
+  if(hasQuote) html += '<th>参考单价</th><th>起订量</th><th>预计采购量</th><th>参考小计</th>';
+  html += '</tr></thead><tbody>';
+  for(const r of rows){
+    const need = Number(r.unitQty || 0) * boards;
+    total += need;
+    html += '<tr><td class="mono">' + esc(r.designators || '') + '</td>' +
+            '<td>' + esc(r.comment || r.value || '') + '</td>' +
+            '<td class="muted">' + esc(r.footprint || '') + '</td>' +
+            '<td class="mono">' + esc(r.supplier_pn || '') + '</td>' +
+            '<td>' + fmtQty(r.unitQty) + '</td>' +
+            '<td><b>' + fmtQty(need) + '</b></td>';
+    if(hasQuote){
+      if(r.price !== null && r.price !== undefined && isFinite(Number(r.price))){
+        const moq = Number(r.moq || 0);
+        const buy = Math.max(need, moq);
+        const sub = Number(r.price) * buy;
+        estTotal += sub;
+        estCount += 1;
+        html += '<td>¥' + Number(r.price).toFixed(4).replace(/0+$/, '').replace(/\\.$/, '') + '</td>' +
+                '<td class="muted">' + (moq > 0 ? fmtQty(moq) : '—') + '</td>' +
+                '<td>' + fmtQty(buy) + '</td>' +
+                '<td>¥' + sub.toFixed(2) + '</td>';
+      }else{
+        html += '<td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">以立创为准</td>';
+      }
+    }
+    html += '</tr>';
+  }
+  if(!rows.length){
+    html += '<tr><td colspan="' + (hasQuote ? 10 : 6) + '" class="muted">没有需要下单的物料（可能全是不贴/空 BOM）</td></tr>';
+  }
+  html += '</tbody>';
+  $('orderTable').innerHTML = html;
+  const dnp = o.skippedDnp ? (' · 已剔除不贴(DNP/NC) ' + o.skippedDnp + ' 行') : '';
+  const zero = o.skippedZero ? (' · 已剔除零数量 ' + o.skippedZero + ' 行（请看审计 Warning）') : '';
+  let stats = '本工程：' + (o.uniqueParts || 0) + ' 种物料 · 单套 ' +
+    fmtQty(o.placementsPerBoard) + ' 个用量 · 当前 ' + boards + ' 套共需 ' + fmtQty(total) + ' 个' + dnp + zero;
+  if(hasQuote && estCount){
+    stats += ' · 参考合计 ¥' + estTotal.toFixed(2) + '（已报价 ' + estCount + '/' + (o.uniqueParts || 0) + ' 种）';
+  }
+  $('orderStats').textContent = stats;
+  const sel = $('boardQty');
+  if(sel) sel.value = String(boards);
+  const btn = $('goOrder');
+  if(btn) btn.textContent = S.orderUrl ? '去立创商城看价下单' : '打开立创商城 BOM 配单页';
+  const exp = $('expBom');
+  if(exp) exp.textContent = '导出 ' + boards + ' 套下单 BOM';
+  let hint = '数量按「单套用量 × ' + boards + ' 套」算；商城购买数量常按最小包装/起订量取整（例如 2 个电阻要买 100 个），并非按 100 块板算，价格与交期以立创页面为准。';
+  if(hasQuote){
+    hint += ' 表中的参考单价来自立创商城公开查询的最低档单价，预计采购量已按起订量取整，仅供下单前预估。';
+  }else{
+    hint += ' 勾选上方「联网核对立创商城」后，这里会显示已核对料号的参考单价和预计合计。';
+  }
+  if(boards > 1 && S.orderUrl){
+    hint += ' 当前已选 ' + boards + ' 套：可在立创页面把「采购套数」改成 ' + boards + ' 套，或上传刚导出的 BOM。';
+  }
+  $('orderHint').textContent = hint;
+}
+$('boardQty').onchange = (e) => {
+  S.boards = Math.max(1, parseInt(e.target.value, 10) || 1);
+  renderOrder();
+  toast('已按 ' + S.boards + ' 套计算下单需求（单套用量不变）');
+};
 $('goOrder').onclick = () => {
   if(S.orderUrl){
     if(!openUrl(S.orderUrl)) toast('没能自动打开，请手动访问：' + S.orderUrl, 8000);
+    else if((S.boards || 1) > 1) toast('已打开立创配单页：记得把「采购套数」改为 ' + S.boards + ' 套', 6000);
     return;
   }
-  toast('还没拿到下单页地址：请在 EDA 里用扩展打开，或点「导出下单用 BOM」自行上传');
+  // 没有 EDA 一键配单地址（如拖入 CSV 审计）时，打开立创 BOM 配单首页，上传导出的 BOM 即可
+  if(openUrl('https://bom.szlcsc.com/')){
+    toast('已打开立创 BOM 配单页：上传「导出 ' + (S.boards || 1) + ' 套下单 BOM」生成的价格即为本工程实时价', 7000);
+  }else{
+    toast('没能自动打开，请手动访问 https://bom.szlcsc.com/ 并上传导出的下单 BOM', 8000);
+  }
 };
 $('expBom').onclick = async () => {
   if(!S.data){ toast('先做一次审计'); return; }
   try{
-    const r = await fetch('/api/export/bom.csv');
+    const boards = S.boards || 1;
+    const r = await fetch('/api/export/bom.csv?boards=' + boards);
     if(!r.ok){ toast('导出失败：' + r.status); return; }
-    download('easybom-order-bom.csv', await r.text());
+    const src = String((S.data && S.data.source) || 'easybom').replace(/\\.[^.]+$/, '').replace(/[\\\\/:*?"<>|]/g, '_');
+    download(src + '_' + boards + '套_下单BOM.csv', await r.text());
   }catch(e){ toast('导出失败，请确认本地服务在运行'); }
 };
 $('expAi').onclick = () => {

@@ -490,6 +490,29 @@ class LcscProvider:
         self._tick(part_number)
         return info
 
+    def quotes(self) -> Dict[str, Dict[str, Any]]:
+        """把本次已核对到的料号报价整理出来（只读内存缓存，不额外联网）。
+
+        用于审计台的「打样下单清单」展示参考单价 / 起订量 / 预计小计；
+        未核对或查无此料的料号不在这里，页面会显示「以立创页面为准」。
+        """
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, entry in self._memory.items():
+            if not isinstance(entry, dict) or not entry.get("found") or self._expired(entry):
+                continue
+            info = entry.get("info") or {}
+            raw = info.get("raw") or {}
+            out[key] = {
+                "price": _as_float(info.get("price")),
+                "moq": _as_int(info.get("moq")),
+                "stock": _as_int(info.get("stock")),
+                "leadTimeDays": _as_int(info.get("lead_time_days")),
+                "lifecycle": str(info.get("lifecycle") or ""),
+                "package": str(info.get("package") or ""),
+                "model": str(raw.get("productModel") or ""),
+            }
+        return out
+
     def close(self) -> None:
         self._flush(force=True)
 

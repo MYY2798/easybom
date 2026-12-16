@@ -198,6 +198,14 @@ def _audit_with_supply(items: List[BomItem], lcsc: bool):
                 "status": provider.status_line(total_parts),
                 "parts": total_parts,
             }
+            quote_fn = getattr(provider, "quotes", None)
+            if callable(quote_fn):
+                try:
+                    raw_quotes = quote_fn() or {}
+                    wanted = {p.upper() for p in collect_part_numbers(items)}
+                    supply["quotes"] = {k: v for k, v in raw_quotes.items() if k in wanted}
+                except Exception:
+                    supply["quotes"] = {}
         else:
             supply = {"enabled": False, "source": "", "status": "", "parts": total_parts}
     finally:
@@ -290,6 +298,7 @@ def build_payload(
         "issues": [_issue_payload(i) for i in issues],
         "items": [_item_payload(i) for i in items],
         "ai": ai_payload,
+        "order": order_plan(items, source, 1, ((supply or {}).get("quotes") or {})),
         "supply": supply or {
             "enabled": False,
             "source": "",
@@ -507,22 +516,170 @@ def diff_last_two() -> Dict[str, Any]:
     }
 
 
-def order_bom_csv() -> str:
+def _num_text(value: float) -> str:
+    """数量输出：整数不带小数点，小数最多保留 3 位，避免 CSV 里出现 2.0。"""
+    rounded = round(float(value or 0), 3)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return str(int(round(rounded)))
+    return f"{rounded:.3f}".rstrip("0").rstrip(".")
+
+
+def _ref_sort_key(text: str) -> Tuple[str, int]:
+    # R10 排在 R9 后面：按字母前缀 + 数字排序，避免字符串排序把 R10 插到 R2 前
+    head = text.rstrip("0123456789")
+    tail = text[len(head):]
+    return (head, int(tail) if tail.isdigit() else 0)
+
+
+def _order_merge_rows(items: List[BomItem]) -> Tuple[List[Dict[str, Any]], int, int]:
+    """把当前工程 BOM 归并成「一套完整板」的下单清单。
+
+    - 同料合并：优先按立创编号、其次制造商料号，再退回 值+封装；
+    - 不贴（DNP/NC）的行不进入下单清单，返回剔除行数；
+    - 单套用量 = 该行数量（数量为空时按位号个数兜底）；数量为 0 的行剔除并计数。
+    """
+    merged: Dict[str, Dict[str, Any]] = {}
+    skipped_dnp = 0
+    skipped_zero = 0
+    for item in items:
+        if (item.assembly_status or "").lower() == "dnp":
+            skipped_dnp += 1
+            continue
+        refs = sorted(dict.fromkeys(item.designators or []), key=_ref_sort_key)
+        qty = item.quantity if item.quantity is not None else len(refs)
+        try:
+            qty = float(qty or 0)
+        except (TypeError, ValueError):
+            qty = float(len(refs))
+        if qty <= 0:
+            skipped_zero += 1
+            continue
+        spn = (item.supplier_pn or "").strip()
+        mpn = (item.mpn or "").strip()
+        desc = (item.comment or item.value or "").strip()
+        if spn:
+            key = "spn:" + spn.upper()
+        elif mpn:
+            key = "mpn:" + mpn.upper()
+        else:
+            key = "desc:" + desc.lower() + "|" + (item.footprint or "").strip().lower()
+        row = merged.get(key)
+        if row is None:
+            row = {
+                "designators": refs,
+                "comment": item.comment or "",
+                "value": item.value or "",
+                "footprint": item.footprint or "",
+                "mpn": mpn,
+                "supplier_pn": spn,
+                "category": item.category or "",
+                "unitQty": 0.0,
+            }
+            merged[key] = row
+        else:
+            row["designators"] = sorted(dict.fromkeys(row["designators"] + refs), key=_ref_sort_key)
+            row["comment"] = row["comment"] or item.comment or ""
+            row["value"] = row["value"] or item.value or ""
+            row["footprint"] = row["footprint"] or item.footprint or ""
+            row["mpn"] = row["mpn"] or mpn
+            row["supplier_pn"] = row["supplier_pn"] or spn
+            row["category"] = row["category"] or item.category or ""
+        row["unitQty"] += qty
+    rows = list(merged.values())
+    for row in rows:
+        qty = row["unitQty"]
+        row["unitQty"] = int(round(qty)) if abs(qty - round(qty)) < 1e-9 else round(qty, 3)
+        row["designators"] = " ".join(row["designators"])
+    return rows, skipped_dnp, skipped_zero
+
+
+def order_plan(items: List[BomItem], name: str = "", boards: int = 1,
+               quotes: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """打样下单计划：默认 1 套（1 块完整板），套数只影响需求数量。
+
+    ``quotes`` 来自供应链校验（立创商城已核对料号）：有报价的行附带参考单价、
+    起订量、预计采购量与小计；没有报价的行留空，前端显示「以立创页面为准」。
+    """
+    try:
+        boards = int(boards or 1)
+    except (TypeError, ValueError):
+        boards = 1
+    boards = max(1, min(100, boards))
+    quotes = quotes or {}
+    rows, skipped_dnp, skipped_zero = _order_merge_rows(items)
+    placements = sum(float(r["unitQty"] or 0) for r in rows)
+    out_rows = []
+    quoted_parts = 0
+    estimated_total = 0.0
+    for row in rows:
+        unit = float(row["unitQty"] or 0)
+        need = unit * boards
+        need_val = int(round(need)) if abs(need - round(need)) < 1e-9 else round(need, 3)
+        quote = quotes.get((row["supplier_pn"] or "").upper()) or {}
+        price = quote.get("price")
+        moq = quote.get("moq")
+        buy_qty = None
+        subtotal = None
+        if price is not None:
+            quoted_parts += 1
+            try:
+                buy = max(need, float(moq or 0))
+                buy_qty = int(round(buy)) if abs(buy - round(buy)) < 1e-9 else round(buy, 3)
+                subtotal = round(float(price) * float(buy), 4)
+                estimated_total += float(subtotal)
+            except (TypeError, ValueError):
+                pass
+        out_rows.append({
+            **row,
+            "needQty": need_val,
+            "price": price,
+            "moq": moq,
+            "buyQty": buy_qty,
+            "subtotal": subtotal,
+            "stock": quote.get("stock"),
+            "leadTimeDays": quote.get("leadTimeDays"),
+        })
+    total_need = placements * boards
+    return {
+        "name": name,
+        "boards": boards,
+        "uniqueParts": len(rows),
+        "placementsPerBoard": int(round(placements)) if abs(placements - round(placements)) < 1e-9 else round(placements, 3),
+        "totalPlacements": int(round(total_need)) if abs(total_need - round(total_need)) < 1e-9 else round(total_need, 3),
+        "skippedDnp": skipped_dnp,
+        "skippedZero": skipped_zero,
+        "quotedParts": quoted_parts,
+        "estimatedTotal": round(estimated_total, 2) if quoted_parts else None,
+        "rows": out_rows,
+    }
+
+
+def current_order_plan(boards: Any = 1) -> Dict[str, Any]:
+    with _LOCK:
+        entry = _current()
+        items = list(entry.get("items") or [])
+        name = entry.get("name") or ""
+        quotes = dict(((entry.get("supply") or {}).get("quotes")) or {})
+    return order_plan(items, name, boards, quotes)
+
+
+def order_bom_csv(boards: Any = 1) -> str:
     """导出下单用 BOM：只留采购要看的列，同料合并，位号按自然序。
 
+    ``boards`` 是打样套数，默认 1 套（一块完整工程板）；数量 = 单套用量 × 套数。
     用途不是替代 EDA 自己的导出，而是「审计完之后直接拿去下单」的那一份：
-    只包含真正要贴的料，位号已排序，方便和立创商城下单页逐行核对。
+    剔除不贴（DNP）的料、同料合并、位号已排序，方便在立创商城配单页核对。
     """
+    try:
+        boards = int(boards or 1)
+    except (TypeError, ValueError):
+        boards = 1
+    boards = max(1, min(100, boards))
     with _LOCK:
         items = list(_current().get("items") or [])
     if not items:
         return ""
-
-    def _ref_key(text: str) -> Tuple[str, int]:
-        # R10 排在 R9 后面：按字母前缀 + 数字排序，避免字符串排序把 R10 插到 R2 前
-        head = text.rstrip("0123456789")
-        tail = text[len(head):]
-        return (head, int(tail) if tail.isdigit() else 0)
+    rows, _skipped_dnp, _skipped_zero = _order_merge_rows(items)
 
     def _cell(value: Any) -> str:
         text = "" if value is None else str(value)
@@ -530,16 +687,16 @@ def order_bom_csv() -> str:
 
     header = ["Comment", "Designator", "Footprint", "Quantity", "Manufacturer Part", "Supplier Part", "Category"]
     lines = [",".join(header)]
-    for item in items:
-        refs = sorted(item.designators, key=_ref_key)
+    for row in rows:
+        need = float(row["unitQty"] or 0) * boards
         lines.append(",".join([
-            _cell(item.comment or item.value or ""),
-            _cell(" ".join(refs)),
-            _cell(item.footprint or ""),
-            _cell(item.quantity if item.quantity is not None else len(refs)),
-            _cell(item.mpn or ""),
-            _cell(item.supplier_pn or ""),
-            _cell(item.category or ""),
+            _cell(row["comment"] or row["value"] or ""),
+            _cell(row["designators"]),
+            _cell(row["footprint"] or ""),
+            _cell(_num_text(need)),
+            _cell(row["mpn"] or ""),
+            _cell(row["supplier_pn"] or ""),
+            _cell(row["category"] or ""),
         ]))
     return "\ufeff" + "\r\n".join(lines)
 
@@ -821,7 +978,9 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             self._send(200, render_page().encode("utf-8"), "text/html; charset=utf-8")
             return
@@ -839,8 +998,13 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         if path == "/api/order-url":
             self._json(200, {"url": get_order_url()})
             return
+        if path == "/api/order-plan":
+            boards = (query.get("boards") or ["1"])[0]
+            self._json(200, current_order_plan(boards))
+            return
         if path == "/api/export/bom.csv":
-            csv_text = order_bom_csv()
+            boards = (query.get("boards") or ["1"])[0]
+            csv_text = order_bom_csv(boards)
             if not csv_text:
                 self._json(404, {"error": "还没有审计结果，无法导出下单 BOM"})
                 return

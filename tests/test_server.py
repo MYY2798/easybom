@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import socket
 import urllib.error
@@ -186,6 +188,68 @@ def test_order_url_roundtrip_and_bom_export(base_url):
     header = csv_text.splitlines()[0]
     assert header.startswith("Comment,Designator,Footprint,Quantity")
     assert len(csv_text.splitlines()) > 1
+
+
+def test_order_plan_defaults_to_one_set_merges_same_part_and_drops_dnp(base_url):
+    csv_text = (
+        "位号,值,封装,数量,制造商,料号,供应商料号\n"
+        "R1,10k,0603,1,UNI,RC0603,C25804\n"
+        "R2,10k,0603,1,UNI,RC0603,C25804\n"
+        "R3,1k,0603,2,UNI,RC0603-1K,C21190\n"
+        "R4(NC),10k,0603,1,UNI,RC0603,C25804\n"
+    )
+    _, data = _post(base_url + "/api/audit",
+                    json.dumps({"bomText": csv_text, "name": "demo.csv"}).encode("utf-8"))
+    order = data["order"]
+    assert order["boards"] == 1
+    assert order["uniqueParts"] == 2 and order["skippedDnp"] == 1
+    assert order["placementsPerBoard"] == 4 and order["totalPlacements"] == 4
+    r10k = next(r for r in order["rows"] if r["supplier_pn"] == "C25804")
+    assert r10k["designators"] == "R1 R2" and r10k["unitQty"] == 2 and r10k["needQty"] == 2
+    assert "R4" not in r10k["designators"]
+
+    # 打样套数只放大需求数量，不改变单套用量
+    with urllib.request.urlopen(base_url + "/api/order-plan?boards=2", timeout=10) as resp:
+        plan2 = json.loads(resp.read().decode("utf-8"))
+    assert plan2["boards"] == 2 and plan2["totalPlacements"] == 8
+    row2 = next(r for r in plan2["rows"] if r["supplier_pn"] == "C25804")
+    assert row2["unitQty"] == 2 and row2["needQty"] == 4
+
+    # 默认导出 1 套：同料合并、DNP 不进下单 BOM；boards=2 时数量翻倍
+    with urllib.request.urlopen(base_url + "/api/export/bom.csv", timeout=10) as resp:
+        one = list(csv.DictReader(io.StringIO(resp.read().decode("utf-8-sig"))))
+    assert len(one) == 2
+    assert any(r["Supplier Part"] == "C25804" and r["Designator"] == "R1 R2"
+               and r["Quantity"] == "2" for r in one)
+    assert not any("R4" in (r["Designator"] or "") for r in one)
+    with urllib.request.urlopen(base_url + "/api/export/bom.csv?boards=2", timeout=10) as resp:
+        two = list(csv.DictReader(io.StringIO(resp.read().decode("utf-8-sig"))))
+    assert next(r for r in two if r["Supplier Part"] == "C25804")["Quantity"] == "4"
+    assert next(r for r in two if r["Supplier Part"] == "C21190")["Quantity"] == "4"
+
+
+def test_order_plan_uses_lcsc_quotes_and_drops_zero_quantity():
+    """有立创报价时，下单清单带参考单价/起订量并算预估小计；数量 0 的行不进下单清单。"""
+    from easybom.model import BomItem
+    from easybom.server import order_plan
+
+    items = [
+        BomItem(designators=["R1"], comment="10k", footprint="0603", quantity=2, supplier_pn="C25804"),
+        BomItem(designators=["C1"], comment="10uF", footprint="0805", quantity=0, supplier_pn="C19702"),
+    ]
+    quotes = {"C25804": {"price": 0.01, "moq": 100, "stock": 5000}}
+    plan = order_plan(items, "demo.csv", 1, quotes)
+    assert plan["uniqueParts"] == 1 and plan["skippedZero"] == 1
+    assert plan["quotedParts"] == 1 and plan["estimatedTotal"] == 1.0
+    row = plan["rows"][0]
+    assert row["price"] == 0.01 and row["moq"] == 100 and row["buyQty"] == 100 and row["subtotal"] == 1.0
+    # 2 套时需求 4 个仍受起订量 100 约束，参考小计不变
+    plan2 = order_plan(items, "demo.csv", 2, quotes)
+    assert plan2["rows"][0]["needQty"] == 4 and plan2["rows"][0]["buyQty"] == 100
+    # 没有报价时价格字段留空，不编造价格
+    bare = order_plan(items, "demo.csv", 1, {})
+    assert bare["quotedParts"] == 0 and bare["estimatedTotal"] is None
+    assert bare["rows"][0]["price"] is None and bare["rows"][0]["subtotal"] is None
 
 
 def test_rerun_mode_switches_without_reparsing(base_url):

@@ -263,3 +263,9 @@
 - 遗留问题：真实登录态下的 DeepSeek 对话抓取目前靠本地 mock 页面回归 + 官网前端脚本中的 `.ds-markdown` 类名/输入框 placeholder 佐证，本机没有可用登录账号做端到端实跑；如 DeepSeek 网页版改版，输入框/回复容器选择器可能需要同步调整。无 Key 首次使用需在弹出窗口扫码登录一次。
 
 - CI 修复（v0.3.3）：`Test #27` 在 GitHub Ubuntu runner 失败在 `test_browser_automation_against_mock_deepseek_page` —— 原先把「浏览器启动 + 页面打开」计入 20 秒回复超时，runner 冷启动 Chrome 较慢时还没真正等回复就耗尽预算，报「发送提示词后没等到 DeepSeek 回复」。改为回复等待单独计时（发送后起算 `timeout_s`），浏览器启动/登录不再挤占 AI 生成等待时间；新增 `EASYBOM_WEB_OPEN_WAIT`（测试缩短打开等待）与 `EASYBOM_WEB_CHANNEL`（可强制 Edge/Chrome 通道）环境变量；超时错误区分「没发出去」和「没等到回复」。本地 `234 passed`，GitHub Actions run `49751846358` 通过；版本升到 v0.3.3 并重建 `release/easybom_v0.3.3.eext`。
+
+- 技术进度（v0.3.4 打样下单清单）：针对「只打 1–2 块板」的普通用户重做审计台底部下单区——默认 1 套（1 块完整板），可选 1/2/3/5/10 套；只列本工程要贴的物料，同料合并（立创编号 → 制造商料号 → 值+封装）、剔除 DNP/NC 与零数量行、位号自然排序；页面实时给出本单需求与预计采购量，导出 BOM 数量按「单套用量 × 套数」计算，不再按批量采购误导。新增 `GET /api/order-plan?boards=N` 与 `GET /api/export/bom.csv?boards=N`，payload 带 `order` 计划。
+- 技术进度（下单前参考价）：`LcscProvider.quotes()` 只读本次已核对缓存（不额外联网），`/api/supply` 结果带当前 BOM 料号的参考单价/起订量/库存，打样下单清单据此显示参考单价、起订量、预计采购量、参考小计与预计合计；分档单价取自公开接口最低起订档，页面明确标注「仅供预估，价格与交期以立创页面为准」，未核对料号显示「以立创为准」不编造价格。
+- 关键技术判断：EDA 扩展 `getComponentsOrderUrl()` 打开的立创 BOM 配单页本身就是单个工程 1 套清单（实测手机床工程 4 种物料、采购套数 1 套、总价 ¥13.21），误解来自立创按起订量/整盘取整的「购买数量」（如单套 2 个电阻显示购买 100 个）；因此保留该一键配单页作为主路径，EasyBOM 负责跳转前把单套/套数、物料与参考成本讲清楚。
+- 测试结果：新增 `test_order_plan_uses_lcsc_quotes_and_drops_zero_quantity`，全量 `236 passed`；Playwright 页面实测默认 1 套/切 2 套/报价列/导出预览无报错，缓存命中料号实测参考价与起订量取整正确。
+- 遗留问题：立创匿名额度约 20 多个料号/轮，超过后下单清单仅有部分报价；参考价未含运费、优惠与交期差异；EDA iframe 内新下单卡尚未实机验收；下单后如需自动回填立创 BOM 仍需评估商城是否提供可写入口。
