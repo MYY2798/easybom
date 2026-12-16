@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "easybom"
-version = "0.3.1"
+version = "0.3.2"
 description = "EasyBOM · 硬件工程物料与改版审计助手（嘉立创 EDA 生态）"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,6 +12,7 @@ license = { text = "MIT" }
 dependencies = [
     "openpyxl>=3.1",
     "python-docx>=1.1",
+    "playwright>=1.40",
 ]
 
 [project.optional-dependencies]

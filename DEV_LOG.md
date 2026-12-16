@@ -255,3 +255,9 @@
 - 测试结果：`tests/test_server.py` 新增 5 条（页面有开关且默认关 / 审计 lcsc 开与默认为纯离线 / audit-file 的 lcsc=1 / `/api/supply` 开关往返与重开全走缓存、切规则不丢开关、HTML 报告带状态行 / 没有原文的 XLSX 会话明确 400）；全量 `230 passed`。
 - 版本/文档：版本升到 v0.3.1（`__init__.py` / `pyproject.toml` / `extension.json`，扩展描述补「可选立创商城实时核对」），重建并替换预打包 `release/easybom_v0.3.1.eext`；README 供应链节、页面可改项与测试数字同步。
 - 遗留问题：浏览器页面里对 XLSX 来源的会话切换供应链开关需要重新上传（服务端只保留 CSV/文本原文用于重算）；匿名额度仍有限（约 20 多个料号/轮，缓存 24h 断点续查）；`LcscProvider` 两个接口仍是商城网页前端内部接口，改版需同步调整解析。
+
+- 体验修复（模式②从「网页粘贴回填」改为「AI 一键分析」）：不再让用户复制提示词、再粘贴回复。新增 `easybom/ai_web.py`，用 Playwright 驱动本机已安装的 Edge/Chrome（不下载额外内核）：打开 DeepSeek 网页版 → 新建对话 → 填入规则审计提示词 → 发送 → 等回复稳定 → 把页面渲染的 HTML 表格还原成 Markdown 管道表 → 复用 `parse_audit_table` 解析成八列审计表；登录态保存在 `%APPDATA%\easybom\web_profile`，首次需在弹出的窗口登录一次（超时返回 408 并提示重点），之后自动复用。
+- 模式②策略：新增 `POST /api/ai/web` 与 `server.run_web_ai()`；本机已配置 API Key（`.env` → `EASYBOM_AI_*` 或页面「设置 Key」）时直连模型最快（问题 ≤35 单次请求，>35 自动分批），按估算量计费；未配置 Key 时自动走 DeepSeek 网页版（0 元）。前端移除 `#promptBox` / `#replyBox` / 复制按钮 / 回填解析按钮，改为 `#webAiCard` 一张卡：点模式②或「一键 AI 分析」后自动等待并切换到「AI 审计表」；导入 BOM / 从 EDA 读取时若当前已在模式②也会自动分析；卡片显示当前引擎、行数与估算费用/0 元。
+- 测试结果：新增 `tests/test_web_ai.py` 4 条（页面不再含手动粘贴控件、`/api/ai/web` 生成并写回八列表、登录超时返回 408、本地 mock DeepSeek 页面用真实 Edge 无头跑通「填词→回车→HTML 表格转 Markdown→解析」）；全量 `234 passed`。本机实测：问题板 problem_board 离线审计后点模式②，4.7 秒生成 12 行 AI 审计表，估算 ¥0.0036；真实 DeepSeek 登录页判定与登录超时错误分支也跑通。
+- 版本/文档：版本升到 v0.3.2（`__init__.py` / `pyproject.toml` / `extension.json`），`playwright>=1.40` 加入依赖；README 三档模式表与说明改为「AI 一键分析」并说明 0 元网页版与 Key 直连的差异；重建并替换预打包 `release/easybom_v0.3.2.eext`。
+- 遗留问题：真实登录态下的 DeepSeek 对话抓取目前靠本地 mock 页面回归 + 官网前端脚本中的 `.ds-markdown` 类名/输入框 placeholder 佐证，本机没有可用登录账号做端到端实跑；如 DeepSeek 网页版改版，输入框/回复容器选择器可能需要同步调整。无 Key 首次使用需在弹出窗口扫码登录一次。

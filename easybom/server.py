@@ -12,17 +12,19 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 - ``GET  /api/latest``          最近一次审计结果（EDA 扩展先发 BOM、再弹页面用）
 - ``POST /api/mode``            切换审计模式并重算 AI 部分 ``{mode}``
 - ``POST /api/supply``          开关供应链校验（立创商城实时查询）并重算 ``{enabled}``
-- ``POST /api/parse``           把网页版模型的回复贴回来，解析成八列表 ``{text}``
+- ``POST /api/ai/web``          模式②：自动驱动 DeepSeek 网页版并生成 AI 审计表
+- ``POST /api/parse``           兼容旧接口：解析用户贴回来的网页版模型回复 ``{text}``
 - ``POST /api/order-url``       扩展把「元件下单页 URL」交给页面 ``{url}``
 - ``GET  /api/export/bom.csv``  导出下单用 BOM（同料合并、按位号排序）
 
 三档模式的取舍（页面可选）：
 - ``offline``：只跑离线规则（不联网、零费用、结论可复现）；
-- ``paste``：规则跑完后生成一段提示词，用户贴到 DeepSeek/豆包网页版，再把回复贴回来解析，
-  不产生 API 费用，也不需要密钥；
+- ``paste``：规则跑完后自动驱动本机浏览器里的 DeepSeek 网页版做复核并抓回八列表，
+  不产生 API 费用、不需要 API Key（首次登录一次 DeepSeek 网页版即可）；
 - ``api``：带用户自己的 Key 直接调用，按批切片，适合上百条问题的大工程。
 
-所有审计都在本机跑，文件不出网；只有 ``api`` 模式会调用模型，``paste`` 模式只生成文本。
+所有审计都在本机跑，文件不出本地；只有 ``paste``（送进用户自己的 DeepSeek 网页对话）
+与 ``api``（用 Key 调模型）会联网。
 """
 
 from __future__ import annotations
@@ -235,19 +237,28 @@ def build_payload(
         "cost": {},
         "note": "",
         "elapsed": 0.0,
+        "autoEngine": "",
     }
 
     if issues and resolved == ai_adapter.MODE_PASTE:
-        # 粘贴模式不调用任何模型：把要贴的提示词和预估费用一起给页面
+        # 网页版模式先生成提示词；页面点击「一键 AI 分析」后会调用 /api/ai/web
+        # 自动打开 DeepSeek 网页版并抓回表格，不再让用户手动复制粘贴。
         prompt = ai_adapter.build_prompt_pack(issues, source, items)
         cost = ai_adapter.estimate_cost(len(prompt))
-        # 本机确实不花钱；token 是网页版平台在承担，这里不能报成用户费用
-        cost["yuan"] = 0.0
-        cost["baseline"] = "网页版粘贴回填：本机不产生 API 费用（token 由平台承担）"
+        has_key = bool(ai_adapter._providers())
+        if has_key:
+            # 有 Key 时点一下会走 API 直连，按估算的输入量先给出量级（以账单为准）
+            cost["baseline"] = "已配置 API Key：直接调用模型，按实际用量计费（估算值，以账单为准）"
+        else:
+            # 没有 Key 时走 DeepSeek 网页版：本机确实不花钱，token 由平台承担
+            cost["yuan"] = 0.0
+            cost["baseline"] = "DeepSeek 网页版一键分析：本机不产生 API 费用（token 由平台承担）"
         ai_payload.update({
             "prompt": prompt,
             "cost": cost,
-            "note": "把下面这段贴到 DeepSeek 网页版，再把回复整段贴回来解析；本机不产生任何 API 费用。",
+            "autoEngine": "api" if has_key else "web",
+            "note": "检测到本机已配置 API Key：点「一键 AI 分析」会直接调用模型出表；"
+                    "没有 Key 时自动改用 DeepSeek 网页版 0 元分析。",
         })
 
     elif issues and resolved == ai_adapter.MODE_API:
@@ -613,6 +624,98 @@ def apply_pasted_reply(text: str) -> Dict[str, Any]:
     return payload
 
 
+def run_web_ai() -> Dict[str, Any]:
+    """模式②：点一次直接生成 AI 审计表（自动选择最顺手的引擎）。
+
+    - 本机已经配置 API Key（.env 或「设置 Key」）：直接调用模型最快最稳，
+      问题少一次请求，问题多自动分批，按实际用量估算几分钱；
+    - 没有 API Key：自动驱动本机浏览器里的 DeepSeek 网页版（0 元），
+      首次需要在弹出的窗口登录一次，登录态保存在本机 profile，之后全自动。
+    不再让用户手动复制提示词、也不用把回复粘回来。
+    """
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+        name = _current().get("name") or ""
+        key = _CURRENT.get("key", "")
+    if not items:
+        raise ValueError("还没有审计结果，请先导入 BOM 或从 EDA 读取当前工程")
+    if not issues:
+        raise ValueError("本地规则没有发现问题，不需要再做 AI 复核")
+
+    prompt = ai_adapter.build_prompt_pack(issues, name, items)
+    started = time.time()
+    providers = ai_adapter._providers()
+    if providers:
+        if len(issues) <= 35:
+            result = ai_adapter.summarize_issues(issues, name, items)
+        else:
+            result = ai_adapter.summarize_batched(
+                issues, name, items,
+                progress=lambda done, total: print(f"[easybom] AI 一键分析进度 {done}/{total} 批", flush=True),
+            )
+        if not result.available:
+            raise ValueError((result.error or "模型调用失败") + "；请检查「设置 Key」或稍后重试")
+        summary = result.summary or ""
+        rows = ai_adapter.parse_audit_table(summary)
+        if not rows:
+            raise ValueError("模型回复里没找到八列表格，请重试一次，或改用 ③ 自带 Key 联网")
+        cost = ai_adapter.estimate_cost(len(prompt), len(summary))
+        elapsed = round(time.time() - started, 1)
+        ai_update = {
+            "available": True,
+            "provider": result.provider + "（一键分析）",
+            "summary": summary.strip(),
+            "rows": rows,
+            "prompt": "",
+            "cost": cost,
+            "elapsed": elapsed,
+            "note": result.note or (
+                f"已用本机配置的 API Key 直接生成并解析 {len(rows)} 行，"
+                f"估算约 ¥{cost.get('yuan', 0)}（以厂商账单为准）。"
+            ),
+        }
+    else:
+        from . import ai_web
+
+        result = ai_web.analyze_with_deepseek_web(
+            prompt,
+            progress=lambda message: print(f"[easybom] {message}", flush=True),
+        )
+        rows = result.get("rows") or ai_adapter.parse_audit_table(result.get("text") or "")
+        if not rows:
+            raise ValueError("DeepSeek 回复里没找到八列表格，请重试一次")
+        ai_update = {
+            "available": True,
+            "provider": "DeepSeek 网页版（一键分析）",
+            "summary": (result.get("text") or "").strip(),
+            "rows": rows,
+            "prompt": "",
+            "cost": {"tokensIn": 0, "tokensOut": 0, "yuan": 0.0,
+                     "baseline": "DeepSeek 网页版对话，本机不产生 API 费用"},
+            "elapsed": result.get("elapsed", 0.0),
+            "note": f"已自动从 DeepSeek 网页版取回并解析 {len(rows)} 行；登录态与结果只保存在本机。",
+        }
+
+    with _LOCK:
+        current = _current()
+        if key and _CURRENT.get("key") != key:
+            raise ValueError("AI 分析期间切换了工程，结果未写回，请重新点一次「AI 分析」")
+        if not current.get("payload"):
+            raise ValueError("还没有审计结果，请先审计一次 BOM")
+        payload = json.loads(json.dumps(current["payload"]))
+        payload["ai"] = {
+            **(payload.get("ai") or {}),
+            **ai_update,
+            "mode": ai_adapter.MODE_PASTE,
+            "modeLabel": ai_adapter.MODE_LABEL[ai_adapter.MODE_PASTE],
+            "autoEngine": "api" if providers else "web",
+        }
+        payload["generatedAt"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _SESSIONS.setdefault(_session_key(current.get("name") or ""), {}).update({"payload": payload})
+    return payload
+
+
 def render_page() -> str:
     return PAGE_HTML.replace("__VERSION__", __version__).replace("__RULESET__", ruleset_info())
 
@@ -811,6 +914,20 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 body = self._read_body()
                 req = json.loads(body.decode("utf-8") or "{}")
                 self._json(200, rerun_mode(req.get("mode")))
+                return
+
+            if parsed.path == "/api/ai/web":
+                self._read_body()
+                from .ai_web import WebAIError
+
+                try:
+                    payload = run_web_ai()
+                except WebAIError as exc:
+                    # 408：首次登录超时，页面提示用户再点一次；502：浏览器/页面结构问题
+                    self._json(408 if exc.need_login else 502,
+                               {"error": str(exc), "need_login": exc.need_login})
+                    return
+                self._json(200, payload)
                 return
 
             if parsed.path == "/api/parse":

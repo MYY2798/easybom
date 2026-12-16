@@ -38,30 +38,30 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.3.1.eext
+#    release/easybom_v0.3.2.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.3.1.eext
+#    产物：build/easybom_v0.3.2.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.3.1.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.3.2.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
 | 模式 | 联网 | 费用 | 适用 |
 | --- | --- | --- | --- |
 | ① 离线规则 | 否 | 0 元 | 25 条离线规则秒出分级问题表，日常自查 |
-| ② 网页粘贴回填 | 只在你自己浏览器里贴 | 0 元 | 页面生成提示词 → 贴到 DeepSeek 网页版 → 回复贴回来 → 自动解析成八列审计表 |
-| ③ 自带 Key 联网 | 是 | 约 1 分钱/千条（DeepSeek 价） | 超大工程分批送模型，用你自己的 key 和额度 |
+| ② AI 一键分析（自动） | 是（按你配置） | 有 Key 按量计费约几分钱；无 Key 走网页版 0 元 | 点一下直接出八列 AI 审计表：本机有 API Key 就直连模型；没有 Key 会自动打开本机 Edge/Chrome 的 DeepSeek 网页版，首次登录一次，之后自动发送提示词并抓回表格解析 |
+| ③ 自带 Key 联网（超大工程） | 是 | 约 1 分钱/千条（DeepSeek 价） | 问题多时自动分批，用你自己的 Key 和额度，避免一次输出被截断 |
 
 审计完页面底部有「打开立创商城下单页」和「导出下单用 BOM」——BOM 已按料号合并、位号按自然序排好，可以直接对照下单。
 
 三档模式下面还有一个独立的**供应链校验开关**（默认关闭）：勾上「联网核对立创商城」后，本次审计会实时查库存、价格、交期、生命周期、RoHS、封装与替代料数（免账号、免 Key），结果区顶部显示「已核对 X / 未核对 Y」；取消勾选立刻回到纯离线。匿名额度用完（立创返回 411）时会自动停查并保留本机缓存 24 小时，重跑自动续查，不误报。
 
-> 说明：模式 ② 的 0 元不是因为程序能白嫖 API，而是这次推理发生在你浏览器里的网页版、由平台承担 token；本机只负责生成提示词和解析回复，不向外发任何请求。
+> 说明：模式 ② 不再需要复制提示词或粘贴回复。没有配置 API Key 时，程序会驱动本机已安装的 Edge/Chrome 打开 DeepSeek 网页版，自动发送提示词、等待回复并把八列表解析回页面（首次登录态保存在本机 `%APPDATA%\easybom\web_profile`，不写入仓库）；已配置 API Key 时直接调用模型，速度和稳定性更好，按量计费约几分钱一次。Linux 等没有 Edge/Chrome 的机器需先执行 `python -m playwright install chromium`。
 
 ### 页面里能直接改的东西
 
@@ -98,7 +98,7 @@ easybom serve --no-open
 
 ## 完整命令清单
 
-环境：Python 3.10+，依赖 `openpyxl`、`python-docx`（见 `pyproject.toml`）。`pip install -e .` 之后可直接用 `easybom` 命令。
+环境：Python 3.10+，依赖 `openpyxl`、`python-docx`、`playwright`（见 `pyproject.toml`）。`pip install -e .` 之后可直接用 `easybom` 命令。
 
 ```powershell
 # 在项目目录中创建虚拟环境并安装（装成 easybom 命令）

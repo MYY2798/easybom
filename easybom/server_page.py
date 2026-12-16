@@ -130,7 +130,7 @@ PAGE_HTML = """<!doctype html>
     <input id="file" type="file" accept=".csv,.xlsx,.xls" hidden>
     <div class="modes" id="modes">
       <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 全部离线规则，秒出</span></button>
-      <button class="mode" data-mode="paste"><b>② 网页粘贴回填</b><span>DeepSeek 网页版 · 0 元 · 复制提示词再贴回来</span></button>
+      <button class="mode" data-mode="paste"><b>② AI 一键分析</b><span>自动生成审计表 · 有 Key 直连，无 Key 用 DeepSeek 网页版 0 元</span></button>
       <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>大工程分批送模型 · 约 1 分钱/千条</span></button>
     </div>
     <div class="supplybar" id="supplybar">
@@ -193,6 +193,18 @@ PAGE_HTML = """<!doctype html>
     <div id="rulesList" class="rules"></div>
   </div>
 
+  <div id="webAiCard" class="card" style="display:none">
+    <div class="row" style="margin-bottom:8px">
+      <b>AI 一键分析 · 直接生成 DeepSeek 审计表</b>
+      <span class="grow"></span>
+      <span class="pill" id="packCost">0 元</span>
+    </div>
+    <div class="row">
+      <button class="primary" id="runWebAi">一键 AI 分析</button>
+      <span class="muted" id="webAiState">点一下直接生成 AI 审计表：本机有 API Key 就直连模型；没有 Key 会自动打开 DeepSeek 网页版，首次登录一次即可（之后自动复用）。</span>
+    </div>
+  </div>
+
   <div id="result" style="display:none">
     <div class="stats">
       <div class="stat"><div class="k">物料行</div><div class="v" id="s-items">0</div></div>
@@ -233,33 +245,13 @@ PAGE_HTML = """<!doctype html>
     <div class="foot" id="srcLine"></div>
   </div>
 
-  <div id="pasteBack" class="card" style="display:none">
-    <div class="row" style="margin-bottom:8px">
-      <b>网页粘贴回填 · 第 2 步：把提示词贴到 DeepSeek 网页版，再把它的回复贴回下面</b>
-      <span class="grow"></span>
-      <span class="pill" id="packCost">0 元</span>
-    </div>
-    <div class="row" style="margin-bottom:6px">
-      <span class="muted">提示词（点「复制」后直接粘到网页对话里）：</span>
-      <span class="grow"></span>
-      <button id="copyPrompt">复制提示词</button>
-      <button id="savePrompt">存成 txt</button>
-    </div>
-    <div class="promptbox" id="promptBox"></div>
-    <div style="margin:12px 0 6px" class="muted">把模型回复（含那张八列表）整段贴回这里：</div>
-    <textarea id="replyBox" placeholder="粘贴模型回复的完整内容，必须包含「| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |」这张表"></textarea>
-    <div class="row" style="margin-top:8px">
-      <button class="primary" id="parseReply">解析成审计表</button>
-      <span class="muted">解析只在本机做，不会把回复再发给任何服务</span>
-    </div>
-  </div>
 </main>
 <div id="toast"></div>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', lcsc:false, orderUrl:'' };
-const MODE_LABEL = { offline:'离线规则', paste:'网页粘贴回填', api:'自带 Key 联网' };
+            mode:'offline', lcsc:false, orderUrl:'', webBusy:false };
+const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
 function toast(msg, ms){
@@ -289,6 +281,10 @@ async function handle(resp){
   try { data = await resp.json(); } catch(e){ toast('服务返回异常'); return; }
   if(!resp.ok || data.error){ toast('审计失败：' + (data.error||resp.status)); return; }
   apply(data);
+  // 当前选的是 ② 网页版 AI：导入 BOM / 从 EDA 读取完成后直接自动分析，不用再点第二次
+  if(S.mode === 'paste' && !(data.ai && (data.ai.rows || []).length)){
+    await runWebAi();
+  }
 }
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
@@ -315,7 +311,7 @@ function apply(data){
   let engine = '引擎：离线规则（未联网）';
   if(ai.available && ai.provider) engine = '引擎：' + ai.provider;
   else if(ai.mode === 'api') engine = '引擎：联网复核未成功，已回退规则摘要';
-  else if(ai.mode === 'paste') engine = '引擎：规则已出表，等待网页版回复回填';
+  else if(ai.mode === 'paste') engine = '引擎：规则已出表，点「一键 AI 分析」自动生成审计表';
 
   const cost = ai.cost && ai.cost.yuan != null
       ? ' · ' + (ai.cost.yuan > 0 ? '估算 ¥' + ai.cost.yuan : 'API 费用 ¥0')
@@ -324,23 +320,50 @@ function apply(data){
   $('srcLine').textContent = '来源：' + data.source + ' · 规则集 ' + data.ruleset
       + ' · ' + data.generatedAt + ' · ' + engine + cost + spent;
 
-  // 粘贴模式：把要复制的提示词摆出来；联网模式：不显示这一块
-  const pack = ai.prompt || '';
-  $('pasteBack').style.display = pack ? 'block' : 'none';
-  if(pack){
-    $('promptBox').textContent = pack;
-    const est = ai.cost || {};
-    $('packCost').textContent = '本机 API 费用 ¥0 · 网页版约 ' +
-      (est.tokensIn ? est.tokensIn + ' tokens' : '—') + '（由平台承担）';
-  }
+  // 网页版模式：显示一键分析卡片；不再展示需要用户手动复制的提示词和回填框
+  updateWebAiCard(ai);
 
   $('result').style.display = 'block';
   render();
+}
+function updateWebAiCard(ai){
+  const box = $('webAiCard');
+  if(!box) return;
+  const live = !window.__EASY_DATA__;
+  const show = live && S.mode === 'paste' && !!S.data;
+  box.style.display = show ? 'block' : 'none';
+  if(!show) return;
+  ai = ai || {};
+  const rows = ai.rows || [];
+  const btn = $('runWebAi');
+  if(btn && !S.webBusy) btn.textContent = rows.length ? '重新 AI 分析' : '一键 AI 分析';
+  const cost = ai.cost || {};
+  const engine = ai.autoEngine || 'web';
+  const yuan = cost.yuan || 0;
+  const costText = yuan > 0 ? ('估算 ¥' + yuan) : '0 元';
+  if(rows.length){
+    $('packCost').textContent = '已出表 ' + rows.length + ' 行 · ' + costText;
+  }else if(engine === 'api'){
+    $('packCost').textContent = '本机 Key 直连 · 约 ¥' + (yuan || '0.001');
+  }else{
+    $('packCost').textContent = '0 元' + (cost.tokensIn ? ' · 约 ' + cost.tokensIn + ' tokens（网页版承担）' : '');
+  }
+  if(!S.webBusy){
+    if(rows.length){
+      const from = (ai.provider || '').indexOf('网页版') >= 0 ? 'DeepSeek 网页版' : '大模型 API';
+      $('webAiState').textContent = '已由 ' + from + ' 自动生成并解析成审计表（' + costText + '）；换 BOM 或想重新核对时再点一次。';
+    }else if(engine === 'api'){
+      $('webAiState').textContent = '本机已配置 API Key：点一下直接调用模型生成 AI 审计表（按用量计费，约几分钱）；不需要复制粘贴任何内容。';
+    }else{
+      $('webAiState').textContent = '点一下会自动打开 DeepSeek 网页版、发送本工程的审计提示词，并把回复直接解析成 AI 审计表。首次使用只需在弹出的窗口登录一次，之后自动复用登录状态。';
+    }
+  }
 }
 function setModeVisual(mode){
   S.mode = mode;
   $('modeName').textContent = MODE_LABEL[mode] || mode;
   document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  if(typeof updateWebAiCard === 'function') updateWebAiCard(S.data && S.data.ai);
 }
 
 /* ---------- 渲染 ---------- */
@@ -463,7 +486,7 @@ function renderAi(){
   }
   if(!ai.summary){
     $('view').innerHTML = '<div class="empty">当前模式没有 AI 复核内容。' +
-      '要结论请切到「网页粘贴回填」或「自带 Key 联网」。</div>';
+      '切到「② AI 一键分析」再点「一键 AI 分析」，或切到「③ 自带 Key 联网」。</div>';
     return;
   }
   const note = ai.available ? '' : '<div class="foot">当前为本地规则摘要（未配置模型或调用失败）。</div>';
@@ -606,11 +629,42 @@ if(IN_FRAME) $('readEda').style.display = '';
 $('readEda').onclick = () => readFromEda(false);
 
 /* ---------- 三档模式切换 ---------- */
+function switchTab(name){
+  S.tab = name;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
+  render();
+}
 document.querySelectorAll('.mode').forEach(btn => btn.onclick = async () => {
   const mode = btn.dataset.mode;
+  const sameMode = S.mode === mode;
   setModeVisual(mode);
-  if(!S.data){ toast('已切到「' + MODE_LABEL[mode] + '」，导入 BOM 后生效'); return; }
-  if(S.mode === mode && S.data.ai && S.data.ai.mode === mode){ return; }
+  if(!S.data){
+    toast(mode === 'paste'
+      ? '已切到「AI 一键分析」：导入 BOM 或从 EDA 读取后会自动分析'
+      : '已切到「' + MODE_LABEL[mode] + '」，导入 BOM 后生效');
+    return;
+  }
+  if(mode === 'paste'){
+    const already = S.data.ai && S.data.ai.mode === 'paste';
+    if(!already){
+      try{
+        const resp = await fetch('/api/mode', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({mode})
+        });
+        const data = await resp.json();
+        if(resp.ok && !data.error) apply(data);
+      }catch(e){ /* 下面 runWebAi 会再次请求并给出明确错误 */ }
+    }
+    if(S.data.ai && (S.data.ai.rows || []).length){
+      switchTab('ai');
+      toast('已显示 AI 审计表；要重新核对可再点「重新 AI 分析」');
+      return;
+    }
+    await runWebAi();
+    return;
+  }
+  if(sameMode && S.data.ai && S.data.ai.mode === mode){ return; }
   toast('正在按「' + MODE_LABEL[mode] + '」重算…');
   try{
     const resp = await fetch('/api/mode', {
@@ -620,7 +674,6 @@ document.querySelectorAll('.mode').forEach(btn => btn.onclick = async () => {
     const data = await resp.json();
     if(!resp.ok || data.error){ toast('切换失败：' + (data.error || resp.status)); return; }
     apply(data);
-    if(mode === 'paste') toast('提示词已生成，复制到 DeepSeek 网页版即可');
   }catch(e){ toast('切换失败：服务未响应'); }
 });
 
@@ -657,31 +710,52 @@ $('lcscToggle').onchange = async (e) => {
   }
 };
 
-/* ---------- 粘贴回填 ---------- */
-$('copyPrompt').onclick = async () => {
-  const text = $('promptBox').textContent || '';
-  try{ await navigator.clipboard.writeText(text); toast('提示词已复制，去 DeepSeek 网页版粘贴'); }
-  catch(e){ toast('浏览器不允许自动复制，请手动全选复制'); }
-};
-$('savePrompt').onclick = () => {
-  const text = $('promptBox').textContent || '';
-  download('easybom-prompt.txt', text);
-};
-$('parseReply').onclick = async () => {
-  const text = $('replyBox').value.trim();
-  if(!text){ toast('先把模型回复贴进来'); return; }
-  const resp = await fetch('/api/parse', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({text})
-  });
-  const data = await resp.json();
-  if(!resp.ok || data.error){ toast('解析失败：' + (data.error || resp.status)); return; }
-  apply(data);
-  S.tab = 'ai';
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === 'ai'));
-  render();
-  toast('已解析 ' + (data.ai.rows || []).length + ' 行');
-};
+/* ---------- ② AI 一键分析（有 Key 直连 API，无 Key 自动走 DeepSeek 网页版） ---------- */
+async function runWebAi(){
+  if(!S.data){ toast('先导入 BOM 或从 EDA 读取工程'); return; }
+  if(S.webBusy) return;
+  S.webBusy = true;
+  const btn = $('runWebAi');
+  const engine = (S.data && S.data.ai && S.data.ai.autoEngine) || 'web';
+  if(btn){ btn.disabled = true; btn.textContent = 'AI 分析中…'; }
+  $('webAiCard').style.display = 'block';
+  $('packCost').textContent = '分析中…';
+  $('webAiState').textContent = engine === 'api'
+    ? '正在调用本机配置的 DeepSeek API 生成审计表，通常 5-20 秒，不用复制任何内容…'
+    : '正在打开 DeepSeek 网页版并发送审计提示词…如果是第一次使用，请在弹出的浏览器窗口完成登录（只需一次），登录后会自动继续，请不要关闭窗口。';
+  toast(engine === 'api' ? '正在一键调用 DeepSeek 生成审计表…' : '已开始 AI 分析：首次使用请在弹出的 DeepSeek 窗口登录一次', 6000);
+  try{
+    const resp = await fetch('/api/ai/web', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
+    });
+    let data = {};
+    try{ data = await resp.json(); }catch(e){}
+    if(!resp.ok || data.error){
+      const msg = data.error || ('服务返回 ' + resp.status);
+      $('packCost').textContent = '未完成';
+      $('webAiState').textContent = 'AI 分析未完成：' + msg;
+      toast('AI 分析未完成：' + msg, 9000);
+      return;
+    }
+    S.webBusy = false;
+    apply(data);
+    switchTab('ai');
+    const n = ((data.ai && data.ai.rows) || []).length;
+    toast('AI 审计表已生成（' + n + ' 行）', 5000);
+  }catch(e){
+    $('packCost').textContent = '未完成';
+    $('webAiState').textContent = 'AI 分析失败：本地服务未响应，请确认 EasyBOM 服务仍在运行';
+    toast('AI 分析失败：本地服务未响应');
+  }finally{
+    S.webBusy = false;
+    if(btn){
+      btn.disabled = false;
+      const n = ((S.data && S.data.ai && S.data.ai.rows) || []).length;
+      btn.textContent = n ? '重新 AI 分析' : '一键 AI 分析';
+    }
+  }
+}
+$('runWebAi').onclick = () => runWebAi();
 
 /* ---------- 报告导出（HTML / Word） ---------- */
 /* 报告走服务端生成：页面里没有完整模板，而且 docx 得靠 python-docx 写盘。

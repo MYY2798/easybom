@@ -319,7 +319,7 @@ def summarize_issues(issues: List[AuditIssue], context: str = "",
 
 
 # ---------------------------------------------------------------------------
-# 三档审计模式：离线规则 / 网页粘贴回填 / 自带 Key 联网（支持超大工程分批）
+# 三档审计模式：离线规则 / 网页版一键 AI 分析 / 自带 Key 联网（支持超大工程分批）
 # ---------------------------------------------------------------------------
 
 # 页面和 CLI 共用这三个名字，避免两边各写一套字符串。
@@ -330,17 +330,17 @@ MODES = (MODE_OFFLINE, MODE_PASTE, MODE_API)
 
 MODE_LABEL = {
     MODE_OFFLINE: "离线规则",
-    MODE_PASTE: "网页粘贴回填",
+    MODE_PASTE: "网页版一键分析",
     MODE_API: "自带 Key 联网",
 }
 
 
 def build_prompt_pack(issues: List[AuditIssue], context: str = "",
                       items: Optional[List[Any]] = None) -> str:
-    """生成「网页粘贴用」的完整提示词。
+    """生成网页版 AI 分析用的完整提示词。
 
-    与联网模式的提示词完全相同，只是不经过 API：用户把它整段贴到 DeepSeek/豆包
-    网页版，再把回复贴回来解析。这样零 API 费用，结论格式仍然一致。
+    与联网模式的提示词完全相同，只是不经过 API：服务端会通过本机浏览器自动送进
+    DeepSeek 网页版并抓回回复解析，零 API 费用，结论格式仍然一致。
     """
     return _build_prompt(issues, context, items)
 
