@@ -10,12 +10,12 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.0 推荐）
+## Windows 一键安装（v0.6.1 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.0-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.0-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `EasyBOM-Setup-v0.6.1-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.1-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
 - `easybom_v0.6.0.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.0.eext
+#    release/easybom_v0.6.1.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.0.eext
+#    产物：build/easybom_v0.6.1.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.0.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.1.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,18 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.1 参数可信度、目录导入与 Benchmark 升级
+
+- **可信度指标（新口径）**：在保留旧 `coverage` 字段兼容的基础上，新增六项指标：物料身份匹配率、设计要求完整率、目录参数完整率、参数可比较率、参数核对完成率与参数符合率；每项都带明确的分子/分母与统计口径。未匹配、来源冲突、目录缺值不再被算作“已完成核对”；样例 BOM 总检查项由 144 扩为 156（含未收录/缺料号物料声明的字段），完成率 139/156 = 89.1%，旧口径 97.2% 仍保留但标注为“仅目录命中”。
+- **检查级状态**：逐项输出 `parameterChecks`（`PC-000001` 起），区分一致/满足要求/不符/缺目录值/要求无法解析/来源冲突/身份未确认/身份歧义，可作为后续人工审核和回归测试的统一底表。
+- **参数目录导入**：新增 CSV / XLSX / JSON 导入（自动识别 UTF-8/GBK/UTF-16 与中英文表头别名、多工作表、重复料号保留多来源、原始行字段 `rawFields`、未知列告警、错误不丢行）；新增 `easybom catalog template|import|validate`，`verify --catalog` 直接支持 `.csv/.xlsx`。
+- **身份匹配收紧**：采购料号 → 厂商+MPN → 唯一 MPN 的优先级；MPN 改为完整料号精确比较，禁止子串匹配；多料号共用同一 MPN 时报 `ambiguous_identity`，不自动挑选；目录重复料号合并为多来源并进入冲突检测。
+- **供应链结果复用**：`/api/verify` 支持 `reuseSupply`，从本机立创商城缓存复用已查到的包装/型号/来源信息，不重新联网；页面提供“复用本次供应链结果”开关。
+- **证据绑定与隔离**：结果带 `verificationId / auditId / sourceBomHash / sourceCatalogHash / rulesetVersion / parserVersion`；新增 `GET /api/verifications/<vid>` 与 `GET /api/verifications/<vid>/evidence/<eid>`，不同任务即使都使用 `EV-000001` 也不会串证据；旧 `/api/evidence/<id>` 保持兼容并优先按当前标签页过滤。
+- **审计台面板升级**：支持上传 JSON/CSV/XLSX 参数目录、下载 XLSX 目录模板、显示导入映射/告警摘要、六项指标卡、可筛选检查项明细、导出未完成清单 CSV。
+- **独立 Benchmark 回归**：新增 `REG-verify-all-rules`（20 个问题、覆盖全部 18 条参数规则）与 `REG-verify-clean`（零误报干净样例）；Benchmark 总计 9/9 案例、TP 60 / FP 0 / FN 0，较 v0.5.0 无回退，新增基线 `benchmark/baselines/v0.6.1.json`。
+- **发行包同步**：`EasyBOM-Setup-v0.6.1-x64.exe`、`EasyBOM-Portable-v0.6.1-x64.zip`、`easybom_v0.6.1.eext` 从 v0.6.1 源码重建。
 
 ### v0.6.0 采购料号参数交叉核对
 

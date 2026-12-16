@@ -35,6 +35,7 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -443,10 +444,10 @@ def _verification_scope() -> str:
 def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
     """执行 /api/verify：在请求体给 bomText 或复用当前审计会话的物料。
 
-    请求体：``{bomText?, name?, catalog?, catalogText?, catalogName?, params?}``。
-    ``catalog`` 可为 JSON 对象/数组或 JSON 字符串；缺省时读 ``catalogText``。
-    目录/要求解析失败抛 ValueError，由 HTTP 层转成 400 提示。
+    v0.6.1：除 JSON 对象/字符串外，还支持 ``catalogFileBase64`` + ``catalogName``
+    上传 CSV/XLSX/JSON 目录；``reuseSupply=True`` 时复用当前审计会话的供应链缓存结果。
     """
+    from .catalog import catalog_entries_from_lcsc_cache, catalog_payload_from_bytes
     from .verify import ParameterCatalog, verify_bom_text, verify_items
 
     raw_catalog: Any = req.get("catalog")
@@ -454,14 +455,28 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
         raw_catalog = None
     if raw_catalog is None:
         raw_catalog = req.get("catalogText")
+    catalog_filename = str(req.get("catalogName") or "catalog.json")
+    catalog_payload: Optional[Dict[str, Any]] = None
     if isinstance(raw_catalog, str):
         raw_catalog = raw_catalog.strip()
-        if not raw_catalog:
-            raise ValueError("请提供参数目录 JSON（catalog 或 catalogText）")
+        if raw_catalog and raw_catalog[:1] not in "{[":
+            # 兼容直接传 CSV 文本的情况
+            catalog_payload = catalog_payload_from_bytes(raw_catalog.encode("utf-8"), catalog_filename)
+            raw_catalog = catalog_payload
+        elif raw_catalog:
+            try:
+                raw_catalog = json.loads(raw_catalog)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"参数目录不是合法 JSON：{exc}") from exc
+    if raw_catalog is None and req.get("catalogFileBase64"):
         try:
-            raw_catalog = json.loads(raw_catalog)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"参数目录不是合法 JSON：{exc}") from exc
+            data = base64.b64decode(str(req.get("catalogFileBase64")))
+        except Exception as exc:
+            raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+        catalog_payload = catalog_payload_from_bytes(data, catalog_filename)
+        raw_catalog = catalog_payload
+    if raw_catalog is None:
+        raise ValueError("请提供参数目录（JSON/CSV/XLSX 文件或 catalog/catalogText）")
     if not isinstance(raw_catalog, (dict, list)):
         raise ValueError("参数目录应为 JSON 对象或数组")
 
@@ -480,14 +495,43 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(params, dict) and isinstance(params.get("requirements"), dict):
         params = params["requirements"]
 
+    # 保持原始请求内容用于哈希绑定；复用供应链时把缓存条目并入目录
+    catalog_hash_source = json.dumps(raw_catalog, ensure_ascii=False, sort_keys=True, default=str)
+    if isinstance(raw_catalog, dict) and isinstance(raw_catalog.get("entries"), list):
+        normalized_entries = list(raw_catalog["entries"])
+    elif isinstance(raw_catalog, dict):
+        normalized_entries = [dict(v, supplier_pn=k) if isinstance(v, dict) else v
+                              for k, v in raw_catalog.items() if isinstance(v, dict)]
+    elif isinstance(raw_catalog, list):
+        normalized_entries = list(raw_catalog)
+    else:
+        normalized_entries = []
+    if _truthy(req.get("reuseSupply")):
+        with _LOCK:
+            session_items = list(_current().get("items") or [])
+        pns = []
+        for it in session_items:
+            pn = str(getattr(it, "supplier_pn", "") or "").strip()
+            if pn:
+                pns.append(pn)
+        reused = catalog_entries_from_lcsc_cache(pns)
+        if isinstance(raw_catalog, dict):
+            raw_catalog = dict(raw_catalog)
+            raw_catalog["entries"] = list(normalized_entries) + reused
+            raw_catalog["source"] = str(raw_catalog.get("source") or "") + "；已复用供应链查询结果"
+        else:
+            raw_catalog = {"name": catalog_filename.rsplit(".", 1)[0],
+                           "source": "页面上传参数目录；已复用供应链查询结果",
+                           "entries": list(normalized_entries) + reused}
     catalog = ParameterCatalog.from_obj(
         raw_catalog,
         name=str(req.get("catalogName") or "页面上传参数目录"),
-        source="页面上传 JSON 参数目录",
+        source="页面上传参数目录" if catalog_payload else "页面上传 JSON 参数目录",
     )
     text = str(req.get("bomText") or "").strip()
     if text:
         name = str(req.get("name") or "粘贴的BOM.csv")
+        bom_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         result = verify_bom_text(text, catalog, params, name=name)
     else:
         with _LOCK:
@@ -496,15 +540,30 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
         if not items:
             raise ValueError("还没有审计结果，请先导入并审计 BOM，或提供 bomText")
         name = str(req.get("name") or session_name)
+        bom_hash = hashlib.sha256(
+            json.dumps([getattr(it, "raw", None) or vars(it) for it in items],
+                       ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()[:16]
         result = verify_items(items, catalog, params, name=name)
 
+    catalog_hash = hashlib.sha256(catalog_hash_source.encode("utf-8")).hexdigest()[:16]
+    scope = _verification_scope()
     global _VERIFY_SEQ
     with _LOCK:
         _VERIFY_SEQ += 1
         verification_id = f"VF-{_VERIFY_SEQ:04d}"
         result["verificationId"] = verification_id
+        result["auditId"] = scope
+        result["createdAt"] = result.get("generatedAt") or ""
+        result["sourceBomHash"] = bom_hash
+        result["sourceCatalogHash"] = catalog_hash
+        result["rulesetVersion"] = "1.0"
+        result["parserVersion"] = "0.6.1"
+        for ev in result.get("evidence") or []:
+            ev["verificationId"] = verification_id
+            ev["auditId"] = scope
         _VERIFY_RESULTS[verification_id] = result
-        _VERIFY_LATEST[_verification_scope()] = verification_id
+        _VERIFY_LATEST[scope] = verification_id
         # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
         while len(_VERIFY_RESULTS) > 5:
             oldest = next(iter(_VERIFY_RESULTS))
@@ -526,13 +585,30 @@ def latest_verification() -> Optional[Dict[str, Any]]:
         return result
 
 
-def find_verification_evidence(evidence_id: str) -> Optional[Dict[str, Any]]:
-    """按证据编号（如 EV-000012）在最近几次核对结果里查单条证据。"""
+def get_verification(verification_id: str) -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        return _VERIFY_RESULTS.get(str(verification_id or "").strip())
+
+
+def find_verification_evidence(evidence_id: str, *, verification_id: str = "",
+                               audit_scope: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """按证据编号查单条证据；指定 verificationId 时严格只在该次结果内查找。"""
     target = str(evidence_id or "").strip().upper()
     if not target:
         return None
     with _LOCK:
-        for result in reversed(list(_VERIFY_RESULTS.values())):
+        if verification_id:
+            result = _VERIFY_RESULTS.get(str(verification_id).strip())
+            results = [result] if result else []
+        elif audit_scope is not None and audit_scope:
+            # 旧接口带当前标签页上下文：只在该标签页的结果里找，找不到再回退全局最近
+            results = [r for r in reversed(list(_VERIFY_RESULTS.values()))
+                       if str(r.get("auditId") or "") == audit_scope]
+            if not results:
+                results = list(reversed(list(_VERIFY_RESULTS.values())))
+        else:
+            results = list(reversed(list(_VERIFY_RESULTS.values())))
+        for result in results:
             for ev in result.get("evidence") or []:
                 if str(ev.get("evidenceId", "")).upper() == target:
                     return dict(ev)
@@ -1517,8 +1593,48 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, result)
             return
+        if path.startswith("/api/verifications/"):
+            # v0.6.1：按 verificationId 取回整次结果或指定证据，避免仅凭 EV 编号跨任务串证据
+            rest = path[len("/api/verifications/"):].strip("/")
+            parts = rest.split("/")
+            vid = parts[0] if parts else ""
+            result = get_verification(vid)
+            if not result:
+                self._json(404, {"error": "未找到该核对记录，可能已过期"})
+                return
+            if len(parts) == 1:
+                self._json(200, result)
+                return
+            if len(parts) == 3 and parts[1] == "evidence":
+                ev = find_verification_evidence(parts[2], verification_id=vid)
+                if not ev:
+                    self._json(404, {"error": "该核对记录中未找到此证据编号"})
+                    return
+                self._json(200, ev)
+                return
+            self._json(404, {"error": "接口路径不存在"})
+            return
+        if path == "/api/catalog/template":
+            fmt = (query.get("format") or ["xlsx"])[0].lower()
+            if fmt not in {"xlsx", "csv"}:
+                self._json(400, {"error": "模板格式仅支持 xlsx 或 csv"})
+                return
+            from .catalog import write_catalog_template
+
+            filename = f"EasyBOM_参数目录模板.{fmt}"
+            with tempfile.TemporaryDirectory() as td:
+                tmp = write_catalog_template(Path(td) / filename)
+                data = tmp.read_bytes()
+            saved = save_download_bytes(filename, data)
+            self._json(200, {"path": saved, "filename": filename, "format": fmt, "size": len(data)})
+            return
         if path.startswith("/api/evidence/"):
-            evidence = find_verification_evidence(path[len("/api/evidence/"):])
+            vid = (query.get("verificationId") or [""])[0]
+            evidence = find_verification_evidence(
+                path[len("/api/evidence/"):],
+                verification_id=vid,
+                audit_scope=_verification_scope(),
+            )
             if not evidence:
                 self._json(404, {"error": "未找到该证据编号，可能核对结果已过期"})
                 return
@@ -1633,6 +1749,23 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 self._json(200, payload)
                 return
 
+            if parsed.path == "/api/catalog/import":
+                # v0.6.1：上传 CSV/XLSX/JSON 参数目录，返回标准化 JSON 与导入报告（不持久化）
+                from .catalog import catalog_payload_from_bytes
+
+                name = unquote((query.get("name") or ["catalog.csv"])[0])
+                data = self._read_body()
+                if not data:
+                    self._error(400, "参数目录文件内容为空")
+                    return
+                try:
+                    payload = catalog_payload_from_bytes(data, name)
+                except (ValueError, OSError, json.JSONDecodeError) as exc:
+                    self._error(400, f"参数目录导入失败：{exc}")
+                    return
+                self._json(200, payload)
+                return
+
             if parsed.path == "/api/verify":
                 body = self._read_body()
                 try:
@@ -1727,7 +1860,15 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/save":
                 body = self._read_body()
                 req = json.loads(body.decode("utf-8") or "{}")
-                path = save_download(str(req.get("name") or ""), str(req.get("text") or ""))
+                if req.get("base64"):
+                    try:
+                        data = base64.b64decode(str(req.get("base64")))
+                    except Exception as exc:
+                        self._error(400, f"文件内容解码失败：{exc}")
+                        return
+                    path = save_download_bytes(str(req.get("name") or "download.bin"), data)
+                else:
+                    path = save_download(str(req.get("name") or ""), str(req.get("text") or ""))
                 self._json(200, {"path": path})
                 return
 

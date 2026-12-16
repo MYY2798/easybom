@@ -217,14 +217,39 @@ class ParameterCatalog:
         self.retrieved_at = retrieved_at
         self.entries: Dict[str, Dict[str, Any]] = {}
         self.by_mpn: Dict[str, Dict[str, Any]] = {}
+        self.by_mpn_all: Dict[str, List[Dict[str, Any]]] = {}
         for key, entry in entries:
             if not isinstance(entry, dict):
                 continue
             k = str(key).strip().upper()
-            self.entries[k] = entry
+            if k in self.entries and self.entries[k] is not entry:
+                # 重复 supplier_pn 不静默覆盖：合并为多来源，冲突交给来源冲突规则
+                first = self.entries[k]
+                sources = first.setdefault("sources", [])
+                if not sources:
+                    sources.append({
+                        "name": first.get("source") or "来源1",
+                        "url": first.get("source_url") or first.get("url") or "",
+                        "retrieved_at": first.get("retrieved_at") or "",
+                        "parameters": dict(first.get("parameters") or {}) if isinstance(first.get("parameters"), dict) else {},
+                        "package": first.get("package") or "",
+                    })
+                sources.append({
+                    "name": entry.get("source") or f"来源{len(sources) + 1}",
+                    "url": entry.get("source_url") or entry.get("url") or "",
+                    "retrieved_at": entry.get("retrieved_at") or "",
+                    "parameters": dict(entry.get("parameters") or {}) if isinstance(entry.get("parameters"), dict) else {},
+                    "package": entry.get("package") or "",
+                })
+                entry = first
+            else:
+                self.entries[k] = entry
             mpn = _norm_id(_entry_get(entry, "mpn", "part_number", "manufacturer_part_number",
                                       "mfr_pn", "manufacturerPartNumber", "型号", "料号"))
             if mpn:
+                bucket = self.by_mpn_all.setdefault(mpn, [])
+                if all(x is not entry for x in bucket):
+                    bucket.append(entry)
                 self.by_mpn[mpn] = entry
 
     @classmethod
@@ -232,11 +257,13 @@ class ParameterCatalog:
         meta_name = name
         meta_source = source
         meta_at = ""
+        import_report: Dict[str, Any] = {}
         raw_entries: Any = obj
         if isinstance(obj, dict) and isinstance(obj.get("entries"), (dict, list)):
             meta_name = str(obj.get("name") or meta_name)
             meta_source = str(obj.get("source") or meta_source)
             meta_at = str(obj.get("retrieved_at") or obj.get("updated_at") or "")
+            import_report = obj.get("importReport") if isinstance(obj.get("importReport"), dict) else {}
             raw_entries = obj.get("entries")
         pairs: List[Tuple[str, Dict[str, Any]]] = []
         if isinstance(raw_entries, dict):
@@ -250,24 +277,65 @@ class ParameterCatalog:
                 pairs.append((str(key), entry))
         else:
             raise ValueError("参数目录应为 {料号: 属性} 的 JSON 对象/数组")
-        return cls(pairs, name=meta_name, source=meta_source, retrieved_at=meta_at)
+        catalog = cls(pairs, name=meta_name, source=meta_source, retrieved_at=meta_at)
+        catalog.import_report = import_report
+        return catalog
 
     @classmethod
     def from_file(cls, path: str | Path) -> "ParameterCatalog":
         p = Path(path)
+        if p.suffix.lower() not in {".json"}:
+            from .catalog import catalog_payload_from_file
+            payload = catalog_payload_from_file(p)
+            return cls.from_obj(payload, name=p.name, source=f"本地参数目录（{p.name}）")
         obj = json.loads(p.read_text(encoding="utf-8-sig"))
-        return cls.from_obj(obj, name=p.name, source=f"本地参数目录（{p.name}）")
+        cat = cls.from_obj(obj, name=p.name, source=f"本地参数目录（{p.name}）")
+        cat.import_report = getattr(cat, "import_report", {})
+        return cat
 
-    def lookup(self, item: BomItem) -> Optional[Dict[str, Any]]:
+    @classmethod
+    def from_bytes(cls, data: bytes, filename: str = "catalog", *,
+                   manual_mapping: Optional[Dict[str, str]] = None) -> "ParameterCatalog":
+        from .catalog import catalog_payload_from_bytes
+        payload = catalog_payload_from_bytes(data, filename, manual_mapping=manual_mapping)
+        return cls.from_obj(payload, name=str(payload.get("name") or filename),
+                            source=str(payload.get("source") or f"导入参数目录（{filename}）"))
+
+    def lookup_detail(self, item: BomItem) -> Dict[str, Any]:
+        """返回身份匹配详情：精确供应商料号 > 制造商+MPN > 唯一 MPN；不做部分料号/近似匹配。"""
         sp = str(item.supplier_pn or "").strip().upper()
         if sp and sp in self.entries:
-            return self.entries[sp]
+            return {"entry": self.entries[sp], "key": sp, "method": "supplier_pn", "status": "matched", "candidates": []}
         mpn_key = _norm_id(item.mpn)
-        if mpn_key and mpn_key in self.by_mpn:
-            return self.by_mpn[mpn_key]
+        if mpn_key and mpn_key in self.by_mpn_all:
+            bucket = self.by_mpn_all[mpn_key]
+            # 如果 BOM 带厂商，优先与厂商一致的候选；仍不唯一则标歧义
+            mfr = _norm_id(item.manufacturer)
+            if mfr:
+                narrowed = [e for e in bucket
+                            if _norm_id(_entry_get(e, "manufacturer", "brand", "厂商", "品牌")) == mfr]
+                if len(narrowed) == 1:
+                    e = narrowed[0]
+                    return {"entry": e, "key": str(_entry_get(e, "supplier_pn") or mpn_key),
+                            "method": "manufacturer_mpn", "status": "matched", "candidates": []}
+            if len(bucket) == 1 and not sp:
+                e = bucket[0]
+                return {"entry": e, "key": str(_entry_get(e, "supplier_pn") or item.mpn or mpn_key),
+                        "method": "mpn", "status": "matched", "candidates": []}
+            if len(bucket) == 1 and sp:
+                # 供应商料号没命中但 MPN 唯一：作为候选中高可信匹配，并标明依据
+                e = bucket[0]
+                return {"entry": e, "key": str(_entry_get(e, "supplier_pn") or item.mpn or mpn_key),
+                        "method": "mpn", "status": "matched", "candidates": []}
+            cands = [str(_entry_get(e, "supplier_pn") or "") for e in bucket]
+            return {"entry": None, "key": "", "method": "mpn", "status": "ambiguous", "candidates": cands}
         if mpn_key and mpn_key in self.entries:
-            return self.entries[mpn_key]
-        return None
+            return {"entry": self.entries[mpn_key], "key": mpn_key, "method": "mpn_key", "status": "matched", "candidates": []}
+        return {"entry": None, "key": "", "method": "none", "status": "not_found", "candidates": []}
+
+    def lookup(self, item: BomItem) -> Optional[Dict[str, Any]]:
+        detail = self.lookup_detail(item)
+        return detail.get("entry") if detail.get("status") == "matched" else None
 
 
 def load_params_file(path: str | Path) -> Dict[str, Any]:
@@ -680,12 +748,61 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
     skipped_dnp = 0
     not_in_catalog = 0
     no_part_number = 0
+    ambiguous_identity = 0
     checked = 0
     matched = 0
     mismatch = 0
     warning_only = 0
     incomplete = 0
     in_catalog_count = 0
+    parameter_checks: List[Dict[str, Any]] = []
+    check_seq = 0
+
+    def add_check(item: BomItem, parameter: str, *, requirement_available: bool,
+                  actual_available: bool, identity_confirmed: bool, comparable: bool,
+                  status: str, expected: Any, actual: Any,
+                  evidence_ids: Optional[List[str]] = None) -> None:
+        nonlocal check_seq
+        check_seq += 1
+        parameter_checks.append({
+            "checkId": f"PC-{check_seq:06d}",
+            "componentId": ",".join(item.designators) or (item.supplier_pn or item.mpn or ""),
+            "designators": list(item.designators),
+            "parameter": parameter,
+            "label": _PARAM_LABELS.get(parameter, parameter),
+            "applicable": True,
+            "requirement_available": bool(requirement_available),
+            "actual_available": bool(actual_available),
+            "identity_confirmed": bool(identity_confirmed),
+            "comparable": bool(comparable),
+            "status": status,
+            "expected": expected,
+            "actual": actual,
+            "evidenceIds": list(evidence_ids or []),
+        })
+
+    def add_unresolved_checks(item: BomItem, family: str, status: str) -> None:
+        """未命中/身份歧义物料：仍按 BOM 明确字段建立检查项，计入总分母。"""
+        extra = None
+        for key_candidate in [*item.designators, f"supplier_pn:{item.supplier_pn}", f"mpn:{item.mpn}"]:
+            if key_candidate and key_candidate in params and isinstance(params[key_candidate], dict):
+                extra = params[key_candidate]
+                break
+        reqs = _requirements_for_item(item, family, extra)
+        if item.footprint:
+            add_check(item, "package", requirement_available=True, actual_available=False,
+                      identity_confirmed=False, comparable=False, status=status,
+                      expected=item.footprint, actual=None)
+        for field, val in (("mpn", item.mpn), ("manufacturer", item.manufacturer), ("category", family)):
+            if str(val or "").strip():
+                add_check(item, field, requirement_available=True, actual_available=False,
+                          identity_confirmed=False, comparable=False, status=status,
+                          expected=val, actual=None)
+        for param, req in reqs.items():
+            req_norm = req.get("normalized")
+            add_check(item, param, requirement_available=req_norm is not None,
+                      actual_available=False, identity_confirmed=False, comparable=False,
+                      status=status, expected=req.get("raw"), actual=None)
 
     for item in items:
         family = _item_family(item)
@@ -716,6 +833,7 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 break
 
         entry = catalog.lookup(item)
+        detail = catalog.lookup_detail(item)
         if entry is None:
             has_key = bool(str(item.supplier_pn or "").strip() or str(item.mpn or "").strip())
             if not has_key:
@@ -723,6 +841,7 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 issue = _make_issue("parameter_verification_incomplete", list(item.designators),
                                     "缺少采购料号/制造商料号，无法从参数目录核对")
                 findings.append(issue)
+                add_unresolved_checks(item, family, "identity_unresolved")
                 result_items.append({
                     "designators": list(item.designators), "category": item.category or family,
                     "family": family, "supplierPn": "", "mpn": "",
@@ -730,8 +849,23 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                     "summary": "缺少采购料号/制造商料号，无法核对",
                 })
                 incomplete += 1
+            elif detail.get("status") == "ambiguous":
+                ambiguous_identity += 1
+                cands = "、".join(detail.get("candidates") or [])
+                issue = _make_issue("parameter_verification_incomplete", list(item.designators),
+                                    f"制造商料号同时匹配多个目录料号（{cands}），身份存在歧义，未自动选择")
+                findings.append(issue)
+                add_unresolved_checks(item, family, "ambiguous")
+                result_items.append({
+                    "designators": list(item.designators), "category": item.category or family,
+                    "family": family, "supplierPn": item.supplier_pn, "mpn": item.mpn,
+                    "status": "ambiguous_identity", "issues": [issue], "comparisons": [],
+                    "summary": f"物料身份存在歧义：多个候选 {cands}",
+                })
+                incomplete += 1
             else:
                 not_in_catalog += 1
+                add_unresolved_checks(item, family, "identity_unresolved")
                 result_items.append({
                     "designators": list(item.designators), "category": item.category or family,
                     "family": family, "supplierPn": item.supplier_pn, "mpn": item.mpn,
@@ -740,7 +874,8 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 })
             continue
 
-        key = str(item.supplier_pn or item.mpn).strip().upper()
+        match_key = str(detail.get("key") or item.supplier_pn or item.mpn).strip().upper()
+        key = match_key
         in_catalog_count += 1
         meta = _catalog_meta(entry, key, catalog)
         cat_sources = _catalog_parameter_sources(entry, catalog)
@@ -757,14 +892,21 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 cov_bump("mpn", "missing_actual")
                 missing_parts.append("型号")
                 comparisons.append({"parameter": "mpn", "status": "missing_actual", "required": bom_mpn, "actual": ""})
+                add_check(item, "mpn", requirement_available=True, actual_available=False,
+                          identity_confirmed=True, comparable=False, status="missing_actual",
+                          expected=bom_mpn, actual=None)
             else:
-                ok = _norm_id(bom_mpn) == _norm_id(act_mpn) or _norm_id(bom_mpn) in _norm_id(act_mpn)
+                ok = _norm_id(bom_mpn) == _norm_id(act_mpn)
                 eid = add_evidence(item, key, meta, "mpn", bom_mpn, bom_mpn, act_mpn, act_mpn,
                                    "matched" if ok else "mismatch")
                 cov_bump("mpn", "matched" if ok else "mismatch")
                 comparisons.append({"parameter": "mpn", "status": "matched" if ok else "mismatch",
                                     "required": bom_mpn, "actual": act_mpn, "evidenceId": eid})
                 compared_count += 1
+                add_check(item, "mpn", requirement_available=True, actual_available=True,
+                          identity_confirmed=True, comparable=True,
+                          status="match" if ok else "mismatch", expected=bom_mpn, actual=act_mpn,
+                          evidence_ids=[eid])
                 if not ok:
                     issues.append(_make_issue(
                         "supplier_mpn_mismatch", list(item.designators),
@@ -777,15 +919,22 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
             if not act_mfr:
                 cov_bump("manufacturer", "missing_actual")
                 missing_parts.append("厂商")
+                add_check(item, "manufacturer", requirement_available=True, actual_available=False,
+                          identity_confirmed=True, comparable=False, status="missing_actual",
+                          expected=bom_mfr, actual=None)
             else:
                 a, b = _norm_id(bom_mfr), _norm_id(act_mfr)
-                ok = bool(a and b and (a == b or a in b or b in a))
+                ok = bool(a and b and a == b)
                 eid = add_evidence(item, key, meta, "manufacturer", bom_mfr, bom_mfr, act_mfr, act_mfr,
                                    "matched" if ok else "mismatch")
                 cov_bump("manufacturer", "matched" if ok else "mismatch")
                 comparisons.append({"parameter": "manufacturer", "status": "matched" if ok else "mismatch",
                                     "required": bom_mfr, "actual": act_mfr, "evidenceId": eid})
                 compared_count += 1
+                add_check(item, "manufacturer", requirement_available=True, actual_available=True,
+                          identity_confirmed=True, comparable=True,
+                          status="match" if ok else "mismatch", expected=bom_mfr, actual=act_mfr,
+                          evidence_ids=[eid])
                 if not ok:
                     issues.append(_make_issue(
                         "supplier_manufacturer_mismatch", list(item.designators),
@@ -801,6 +950,10 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
             comparisons.append({"parameter": "category", "status": "matched" if ok else "mismatch",
                                 "required": family, "actual": meta["category"], "evidenceId": eid})
             compared_count += 1
+            add_check(item, "category", requirement_available=True, actual_available=True,
+                      identity_confirmed=True, comparable=True,
+                      status="match" if ok else "mismatch", expected=family,
+                      actual=meta["category"], evidence_ids=[eid])
             if not ok:
                 issues.append(_make_issue(
                     "supplier_category_mismatch", list(item.designators),
@@ -809,6 +962,9 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
         else:
             cov_bump("category", "missing_actual")
             missing_parts.append("类别")
+            add_check(item, "category", requirement_available=True, actual_available=False,
+                      identity_confirmed=True, comparable=False, status="missing_actual",
+                      expected=family, actual=None)
 
         # --- 封装 ---
         if item.footprint:
@@ -816,11 +972,17 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
             if not act_pkg:
                 cov_bump("package", "missing_actual")
                 missing_parts.append("封装")
+                add_check(item, "package", requirement_available=True, actual_available=False,
+                          identity_confirmed=True, comparable=False, status="missing_actual",
+                          expected=item.footprint, actual=None)
             else:
                 compat = _package_compatible(act_pkg, item.footprint)
                 if compat is None:
                     cov_bump("package", "missing_requirement")
                     missing_parts.append("封装无法判定")
+                    add_check(item, "package", requirement_available=True, actual_available=True,
+                              identity_confirmed=True, comparable=False, status="ambiguous",
+                              expected=item.footprint, actual=act_pkg)
                 else:
                     ok = bool(compat)
                     eid = add_evidence(item, key, meta, "package", item.footprint, item.footprint,
@@ -829,6 +991,10 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                     comparisons.append({"parameter": "package", "status": "matched" if ok else "mismatch",
                                         "required": item.footprint, "actual": act_pkg, "evidenceId": eid})
                     compared_count += 1
+                    add_check(item, "package", requirement_available=True, actual_available=True,
+                              identity_confirmed=True, comparable=True,
+                              status="match" if ok else "mismatch", expected=item.footprint,
+                              actual=act_pkg, evidence_ids=[eid])
                     if not ok:
                         issues.append(_make_issue(
                             "package_dimension_mismatch", list(item.designators),
@@ -844,6 +1010,9 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 missing_parts.append(f"{_PARAM_LABELS.get(param, param)}要求无法解析")
                 comparisons.append({"parameter": param, "status": "missing_requirement",
                                     "required": req_raw, "actual": None})
+                add_check(item, param, requirement_available=False, actual_available=False,
+                          identity_confirmed=True, comparable=False, status="missing_requirement",
+                          expected=req_raw, actual=None)
                 continue
             sources = cat_sources.get(param, [])
             act_norm, act_raw, conflict, distinct = _pick_actual(sources, param)
@@ -854,6 +1023,9 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                                    act_raw, None, "missing_actual", sources)
                 comparisons.append({"parameter": param, "status": "missing_actual",
                                     "required": req_raw, "actual": act_raw, "evidenceId": eid})
+                add_check(item, param, requirement_available=True, actual_available=False,
+                          identity_confirmed=True, comparable=False, status="missing_actual",
+                          expected=req_raw, actual=act_raw, evidence_ids=[eid])
                 continue
             if conflict:
                 eid = add_evidence(item, key, meta, param, req_raw, req_norm,
@@ -862,6 +1034,9 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
                 compared_count += 1
                 comparisons.append({"parameter": param, "status": "conflict",
                                     "required": req_raw, "actual": act_raw, "evidenceId": eid})
+                add_check(item, param, requirement_available=True, actual_available=True,
+                          identity_confirmed=True, comparable=False, status="source_conflict",
+                          expected=req_raw, actual=act_raw, evidence_ids=[eid])
                 rendered = " / ".join(format_value(param, v) if isinstance(v, (int, float)) else str(v) for v in distinct)
                 issues.append(_make_issue(
                     "parameter_source_conflict", list(item.designators),
@@ -875,6 +1050,11 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
             compared_count += 1
             comparisons.append({"parameter": param, "status": "matched" if ok else "mismatch",
                                 "required": req_raw, "actual": act_raw, "evidenceId": eid})
+            threshold = param in {"tolerance", "power", "voltage", "isat", "irms", "dcr"}
+            check_status = ("meets_requirement" if threshold else "match") if ok else "mismatch"
+            add_check(item, param, requirement_available=True, actual_available=True,
+                      identity_confirmed=True, comparable=True, status=check_status,
+                      expected=req_raw, actual=act_raw, evidence_ids=[eid])
             if not ok:
                 issues.append(_make_issue(
                     _rule_for_mismatch(family, param), list(item.designators), diff,
@@ -933,6 +1113,45 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
     for f in findings:
         count_levels[f["level"]] = count_levels.get(f["level"], 0) + 1
 
+    # ---- v0.6.1 新口径：按实际检查项统计，未匹配/冲突/缺值不再被算作已完成 ----
+    def _metric(key: str, label: str, num: int, den: int, scope: str) -> Dict[str, Any]:
+        return {"key": key, "label": label, "numerator": num, "denominator": den,
+                "percentage": round(num * 100.0 / den, 1) if den else None, "scope": scope}
+
+    applicable_total = len(parameter_checks)
+    req_available_total = sum(1 for c in parameter_checks if c["requirement_available"])
+    actual_available_total = sum(1 for c in parameter_checks
+                                 if c["requirement_available"] and c["actual_available"])
+    comparable_total = sum(1 for c in parameter_checks if c["comparable"])
+    completed_statuses = {"match", "meets_requirement", "mismatch"}
+    completed_total = sum(1 for c in parameter_checks if c["status"] in completed_statuses)
+    conforming_total = sum(1 for c in parameter_checks if c["status"] in {"match", "meets_requirement"})
+    judged_total = completed_total
+    identity_den = max(0, (len(items) - skipped_non_passive) - skipped_dnp)
+    status_counts: Dict[str, int] = {}
+    for c in parameter_checks:
+        status_counts[c["status"]] = status_counts.get(c["status"], 0) + 1
+    metrics = {
+        "identity_match_rate": _metric(
+            "identity_match_rate", "物料身份匹配率", in_catalog_count, identity_den,
+            "目录精确匹配的被动器件行 ÷ 应核对的被动器件行（排除 DNP）"),
+        "requirement_coverage": _metric(
+            "requirement_coverage", "设计要求完整率", req_available_total, applicable_total,
+            "BOM 明确声明且可解析的字段数 ÷ 全部适用的 BOM 声明字段数"),
+        "catalog_parameter_coverage": _metric(
+            "catalog_parameter_coverage", "目录参数完整率", actual_available_total, req_available_total,
+            "目录可获得实际值的字段数 ÷ 有明确设计要求的字段数"),
+        "comparable_rate": _metric(
+            "comparable_rate", "参数可比较率", comparable_total, applicable_total,
+            "身份确认、双方有值且无来源冲突的字段数 ÷ 全部适用检查项"),
+        "verification_completion_rate": _metric(
+            "verification_completion_rate", "参数核对完成率", completed_total, applicable_total,
+            "(一致+满足要求+明确不符) 检查项 ÷ 全部适用检查项；未匹配/冲突/缺值不算完成"),
+        "parameter_conformance_rate": _metric(
+            "parameter_conformance_rate", "参数符合率", conforming_total, judged_total,
+            "(一致+满足要求) ÷ (一致+满足要求+明确不符)；无已判断项时为 N/A"),
+    }
+
     summary = {
         "bomItems": len(items),
         "passiveItems": len(items) - skipped_non_passive,
@@ -944,12 +1163,19 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
         "incomplete": incomplete,
         "notInCatalog": not_in_catalog,
         "noPartNumber": no_part_number,
+        "ambiguousIdentity": ambiguous_identity,
         "skippedNonPassive": skipped_non_passive,
         "skippedDnp": skipped_dnp,
         "errorCount": count_levels.get("Error", 0),
         "warningCount": count_levels.get("Warning", 0),
         "infoCount": count_levels.get("Info", 0),
+        "parameterCheckCount": applicable_total,
+        "checkStatusCounts": status_counts,
+        "metrics": metrics,
         "coverage": {
+            # 兼容 v0.6.0 字段；仅统计已命中目录物料的参数可比较率，不能当作全 BOM 覆盖率
+            "scope": "legacy_hit_only",
+            "scopeNote": "旧口径仅统计目录已命中的被动件字段；全 BOM 请同时看 metrics.verification_completion_rate",
             "required": required_total,
             "compared": compared_total,
             "matched": sum(r["matched"] for r in coverage_rows),
@@ -971,9 +1197,11 @@ def verify_items(items: List[BomItem], catalog: ParameterCatalog,
             "source": catalog.source,
             "retrievedAt": catalog.retrieved_at,
             "entries": len(catalog.entries),
+            "importReport": getattr(catalog, "import_report", {}) or {},
         },
         "summary": summary,
         "coverage": coverage_rows,
+        "parameterChecks": parameter_checks,
         "rules": {k: {"title": v["title"], "level": v["level"]} for k, v in VERIFY_RULES.items()},
         "items": result_items,
         "findings": findings,
@@ -1035,10 +1263,20 @@ def verification_markdown(result: Dict[str, Any]) -> str:
         f"一致 {s.get('matched', 0)} · 不符 {s.get('mismatch', 0)} · 仅警告 {s.get('warning', 0)} · "
         f"信息不足 {s.get('incomplete', 0)} · 目录未收录 {s.get('notInCatalog', 0)} · 跳过 DNP {s.get('skippedDnp', 0)}",
         f"- 问题计数：Error {s.get('errorCount', 0)} · Warning {s.get('warningCount', 0)} · Info {s.get('infoCount', 0)}",
-        f"- 参数覆盖率：{cov.get('percent', 'N/A')}%（已比对 {cov.get('compared', 0)} / 要求 {cov.get('required', 0)}，"
+        f"- 参数覆盖率（旧口径，仅目录已命中物料）：{cov.get('percent', 'N/A')}%（已比对 {cov.get('compared', 0)} / 要求 {cov.get('required', 0)}，"
         f"目录缺字段 {cov.get('missingActual', 0)}，要求/封装无法判定 {cov.get('missingRequirement', 0)}）",
         "",
-        "## 参数覆盖率",
+        "## 可信度指标（v0.6.1 新口径）",
+        "",
+        "| 指标 | 分子/分母 | 比例 | 统计口径 |",
+        "|---|---:|---:|---|",
+    ]
+    for m in (s.get("metrics") or {}).values():
+        pct = "N/A" if m.get("percentage") is None else f"{m['percentage']}%"
+        lines.append(f"| {_md_escape(m.get('label'))} | {m.get('numerator', 0)} / {m.get('denominator', 0)} | {pct} | {_md_escape(m.get('scope'))} |")
+    lines += [
+        "",
+        "## 参数覆盖率（旧口径：仅目录已命中物料）",
         "",
         "| 参数 | 要求数 | 已比对 | 一致 | 不符 | 缺失目录值 | 未判定 | 冲突 | 覆盖率 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -1124,6 +1362,13 @@ def verification_html(result: Dict[str, Any]) -> str:
             ]) + "</tr>"
         )
     ev_rows = []
+    metric_cards = []
+    for m in (s.get("metrics") or {}).values():
+        pct = "N/A" if m.get("percentage") is None else f"{m['percentage']}%"
+        metric_cards.append(
+            f"<div class='stat'><span>{html_escape(m.get('label',''))}</span><b>{html_escape(pct)}</b>"
+            f"<small>{m.get('numerator',0)} / {m.get('denominator',0)}</small></div>"
+        )
     for ev in result.get("evidence") or []:
         unit = ev.get("unit") or ""
         bom_norm = ev.get("bomNormalized")
@@ -1173,16 +1418,18 @@ th{{background:#eef2f6;color:#334e68}} .mono{{font-family:Consolas,monospace}}
 <div class="stat"><span>一致</span><b>{s.get('matched',0)}</b></div>
 <div class="stat"><span>不符</span><b>{s.get('mismatch',0)}</b></div>
 <div class="stat"><span>Error / Warning / Info</span><b>{s.get('errorCount',0)} / {s.get('warningCount',0)} / {s.get('infoCount',0)}</b></div>
-<div class="stat"><span>参数覆盖率</span><b>{cov.get('percent', 'N/A')}%</b></div>
+<div class="stat"><span>旧口径覆盖率（仅命中目录）</span><b>{cov.get('percent', 'N/A')}%</b></div>
 </div>
+<h2>可信度指标（v0.6.1 新口径）</h2>
+<div class="stats">{''.join(metric_cards)}</div>
 <h2>问题清单</h2>{issues_html}
-<h2>参数覆盖率</h2>
+<h2>参数覆盖率（旧口径：仅目录已命中物料）</h2>
 <table><thead><tr><th>参数</th><th>要求</th><th>已比对</th><th>一致</th><th>不符</th><th>缺目录值</th><th>未判定</th><th>冲突</th><th>覆盖率</th></tr></thead>
 <tbody>{''.join(cov_rows)}</tbody></table>
 <h2>证据链</h2>
 <table><thead><tr><th>证据编号</th><th>位号</th><th>参数</th><th>BOM 原值</th><th>BOM 归一值</th><th>目录原值</th><th>目录归一值</th><th>单位</th><th>状态</th><th>来源</th><th>数据时间</th></tr></thead>
 <tbody>{''.join(ev_rows)}</tbody></table>
-<p class="muted">本报告由 EasyBOM v0.6 离线核对生成；只有 BOM 明确写出的要求才核对，目录缺字段只提示信息不足，查不到料号单独列为目录未收录。</p>
+<p class="muted">本报告由 EasyBOM v0.6.1 离线核对生成；只有 BOM 明确写出的要求才核对，目录缺字段只提示信息不足，查不到料号单独列为目录未收录；未匹配、来源冲突与缺失值不计入核对完成率。</p>
 </body></html>"""
 
 

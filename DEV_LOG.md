@@ -332,3 +332,14 @@
 - 关键决策：参数目录为本地可复现数据，不自动选料/不推替代料、不联网补参数；目录多来源不一致时只报 Warning 并保留冲突值；覆盖率同时统计缺目录值与无法判定要求；Windows 安装包/便携包/扩展同步升到 v0.6.0。
 - 版本/文档：版本升到 0.6.0（`__init__.py` / `pyproject.toml` / `extension.json`），更新 README、QUICKSTART 与 roadmap，重建 `release/easybom_v0.6.0.eext` 及 Windows 发布包。
 - 遗留问题：生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化、真实工程人工标注 Benchmark 与 v1.0 发布尚未完成。
+
+
+## v0.6.1：参数可信度、目录导入与 Benchmark 升级（2026-12-16）
+
+- 技术进度（可信度口径）：保留旧 `coverage` 字段兼容并标注 `legacy_hit_only`；新增 `parameterChecks` 检查级状态与六项指标；未匹配/来源冲突/缺值不计入完成率。样例 23 行 BOM：旧口径 140/144 = 97.2%（仅目录命中 19 行），新口径总检查项 156、完成 139（89.1%）、身份匹配 19/21（90.5%）、目录参数完整 140/156（89.7%）、可比较 139/156（89.1%）、参数符合 123/139（88.5%）。
+- 技术进度（目录导入）：新增 `easybom/catalog.py`，CSV/XLSX/JSON 导入、编码识别、表头别名映射、多工作表、重复料号多来源合并、rawFields 留存、未知列与无法解析单位告警、模板生成与目录校验；CLI 新增 `catalog template/import/validate`。
+- 技术进度（身份与证据）：MPN 改为完整精确比较，多候选报 `ambiguous_identity`；结果新增 `verificationId/auditId/sourceBomHash/sourceCatalogHash/rulesetVersion/parserVersion`，新增按 verificationId 隔离的整次结果与证据接口。
+- 技术进度（供应链复用与页面）：`/api/verify` 支持 `reuseSupply` 读取本机立创缓存；页面升级 JSON/CSV/XLSX 目录上传、模板下载、导入摘要、指标卡、检查项筛选与未完成清单导出。
+- 技术进度（Benchmark）：新增 `REG-verify-all-rules` 与 `REG-verify-clean` 回归案例并将 18 条参数规则纳入规则级统计；9/9 案例 TP 60 / FP 0 / FN 0，对 v0.5.0 无回退，新增 v0.6.1 基线。
+- 测试结果：新增 `tests/test_v061_verify_upgrade.py` 12 条；全量 pytest `313 passed`（79.78s）；Playwright + Edge 页面实测通过——上传 BOM 与 JSON 参数目录、指标文案与数值显示、`source_conflict` 筛选定位检查项、`.evlink` 隔离证据详情（EV-000012，10kΩ vs 4.7kΩ）、模板保存提示、`verificationId=VF-0001`、`rulesetVersion=1.0`、`pageerrors: []`。
+- 遗留问题：成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。

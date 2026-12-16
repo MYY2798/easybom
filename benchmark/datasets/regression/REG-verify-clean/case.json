@@ -1,0 +1,29 @@
+{
+  "case_id": "REG-verify-clean",
+  "dataset_type": "regression",
+  "bom": "bom.csv",
+  "verify_catalog": "verify_catalog.json",
+  "annotations": "annotations.json",
+  "reviewed_rules": [
+    "capacitance_mismatch",
+    "capacitor_dielectric_mismatch",
+    "capacitor_polarity_mismatch",
+    "capacitor_tolerance_mismatch",
+    "capacitor_voltage_insufficient",
+    "inductance_mismatch",
+    "inductor_dcr_exceeded",
+    "inductor_irms_insufficient",
+    "inductor_isat_insufficient",
+    "package_dimension_mismatch",
+    "parameter_source_conflict",
+    "parameter_verification_incomplete",
+    "resistance_mismatch",
+    "resistor_power_insufficient",
+    "resistor_tolerance_mismatch",
+    "supplier_category_mismatch",
+    "supplier_manufacturer_mismatch",
+    "supplier_mpn_mismatch"
+  ],
+  "annotation_complete": true,
+  "notes": "v0.6.1 参数核对正常样例：3 个器件全字段匹配，应零误报"
+}

@@ -41,6 +41,10 @@ from .rules import (
     rule_title,
 )
 from .supplier import open_provider
+from .verify import VERIFY_RULES
+
+# 参数核对规则与级别（v0.6.1 起纳入统一 Benchmark 评测）
+VERIFY_RULE_LEVELS: Dict[str, str] = {k: v["level"] for k, v in VERIFY_RULES.items()}
 
 # CPL 规则与级别（与 easybom/cpl.py 保持一致；benchmark 只做登记，不重复实现规则）
 CPL_RULE_LEVELS: Dict[str, str] = {
@@ -61,6 +65,7 @@ ALL_RULE_LEVELS: Dict[str, str] = {
     **RULESET_LEVELS,
     **SUPPLY_RULE_LEVEL,
     **CPL_RULE_LEVELS,
+    **VERIFY_RULE_LEVELS,
 }
 
 DATASET_TYPES = {"real_annotated", "injected", "regression", "public", "holdout"}
@@ -127,7 +132,7 @@ def validate_case(case_dir: Path) -> Dict[str, Any]:
         errors.append("缺少 bom 路径")
     elif not bom or not bom.exists():
         errors.append(f"BOM 文件不存在：{meta.get('bom')}")
-    for key in ("cpl", "catalog", "annotations"):
+    for key in ("cpl", "catalog", "verify_catalog", "annotations"):
         if meta.get(key):
             p = _resolve(case_dir, meta.get(key))
             if not p or not p.exists():
@@ -456,6 +461,7 @@ def _prepare_case(case_dir: Path) -> Dict[str, Any]:
         raise FileNotFoundError(f"BOM 文件不存在：{meta.get('bom')}")
     cpl_path = _resolve(case_dir, meta.get("cpl"))
     catalog = _resolve(case_dir, meta.get("catalog"))
+    verify_catalog = _resolve(case_dir, meta.get("verify_catalog"))
     injection = meta.get("injection")
     tmp_ctx = None
     manifest = None
@@ -498,6 +504,7 @@ def _prepare_case(case_dir: Path) -> Dict[str, Any]:
         "bom_path": bom_path,
         "cpl_path": cpl_path,
         "catalog": catalog,
+        "verify_catalog": verify_catalog,
         "expected": expected,
         "reviewed_rules": reviewed_set,
         "annotation_complete": bool(meta.get("annotation_complete", False)),
@@ -521,6 +528,18 @@ def evaluate_case(case_dir: Path | str) -> Dict[str, Any]:
             if callable(close):
                 close()
         predictions = _issue_dicts_from_audit(audit_issues, "bom")
+        verify_summary = None
+        if ctx.get("verify_catalog"):
+            from .verify import ParameterCatalog, verify_items
+
+            verify_cat = ParameterCatalog.from_file(ctx["verify_catalog"])
+            verify_result = verify_items(items, verify_cat, name=str(ctx["bom_path"]))
+            predictions.extend(_issue_dicts_from_audit(verify_result.get("findings") or [], "verify"))
+            verify_summary = {
+                "findings": len(verify_result.get("findings") or []),
+                "metrics": verify_result.get("summary", {}).get("metrics") or {},
+                "parameterChecks": verify_result.get("summary", {}).get("parameterCheckCount", 0),
+            }
         cpl_summary = None
         if ctx["cpl_path"]:
             cpl_result = check_bom_cpl_files(ctx["bom_path"], ctx["cpl_path"])
@@ -573,6 +592,7 @@ def evaluate_case(case_dir: Path | str) -> Dict[str, Any]:
             "annotationComplete": ctx["annotation_complete"],
             "injection": bool(ctx["manifest"]),
             "cpl": cpl_summary,
+            "verify": verify_summary,
             "metrics": metrics,
             "counts": counts,
             "details": scored["details"],

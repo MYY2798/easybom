@@ -261,11 +261,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="采购料号参数交叉核对（R/C/L 阻容感、精度/功率/耐压/电流/DCR、封装、身份与多来源冲突）",
     )
     verify.add_argument("bom", help="BOM CSV/XLSX 文件")
-    verify.add_argument("--catalog", required=True, help="本地参数目录 JSON（按采购料号/制造商料号索引）")
+    verify.add_argument("--catalog", required=True, help="本地参数目录 JSON/CSV/XLSX（按采购料号/制造商料号索引）")
     verify.add_argument("--params", help="可选：BOM 要求补充参数 JSON（按位号或 supplier_pn:/mpn: 覆盖）")
     verify.add_argument("-o", "--output", help="报告输出路径（.md / .html / .json），默认打印 Markdown")
     verify.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
     verify.add_argument("--json", action="store_true", help="以 JSON 输出完整核对结果")
+
+    # 参数目录工具：模板、导入（CSV/XLSX -> 标准 JSON）、校验
+    cat_p = subparsers.add_parser("catalog", help="参数目录工具：生成模板、导入 CSV/XLSX、校验目录")
+    cat_sub = cat_p.add_subparsers(dest="catalog_command", required=True)
+    c_tpl = cat_sub.add_parser("template", help="生成参数目录模板（.xlsx 或 .csv）")
+    c_tpl.add_argument("-o", "--output", default="catalog_template.xlsx", help="模板输出路径（.xlsx / .csv）")
+    c_imp = cat_sub.add_parser("import", help="把 CSV/XLSX 参数目录转换为标准 JSON")
+    c_imp.add_argument("source", help="待导入的 CSV / XLSX / JSON 文件")
+    c_imp.add_argument("-o", "--output", help="输出标准 JSON 路径；省略则打印到标准输出")
+    c_imp.add_argument("--mapping", help="可选：手工列映射 JSON（{原表头: 标准字段}）")
+    c_val = cat_sub.add_parser("validate", help="校验参数目录结构、字段与单位")
+    c_val.add_argument("catalog", help="标准 JSON 目录路径")
+    c_val.add_argument("--json", action="store_true", help="以 JSON 输出校验结果")
 
     # Benchmark：真实/注入案例统一评测，支持基线对比与 HTML/Markdown/JSON 报告
     bench = subparsers.add_parser("benchmark", help="工程质量评测：运行案例、校验数据集、对比基线、生成报告")
@@ -329,16 +342,74 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(verification_markdown(result))
         summary = result.get("summary") or {}
         cov = summary.get("coverage") or {}
+        metrics = summary.get("metrics") or {}
+        completion = (metrics.get("verification_completion_rate") or {})
         print(
             f"[EasyBOM] 采购参数核对：Error {summary.get('errorCount', 0)}，"
             f"Warning {summary.get('warningCount', 0)}，Info {summary.get('infoCount', 0)}；"
-            f"参数覆盖率 {cov.get('percent', 'N/A')}%"
+            f"核对完成率 {completion.get('percentage', 'N/A')}%"
+            f"（{completion.get('numerator', 0)}/{completion.get('denominator', 0)}）；"
+            f"旧口径覆盖率 {cov.get('percent', 'N/A')}%"
             + (f"，报告已写入 {args.output}" if args.output else ""),
             file=sys.stderr,
         )
         if args.strict and summary.get("errorCount", 0) > 0:
             return 1
         return 0
+
+    if args.command == "catalog":
+        import json as _json
+        from .catalog import (
+            catalog_payload_from_file,
+            import_catalog,
+            validate_catalog_payload,
+            write_catalog_template,
+        )
+
+        try:
+            if args.catalog_command == "template":
+                out = write_catalog_template(args.output)
+                print(f"[EasyBOM] 参数目录模板已生成：{out}", file=sys.stderr)
+                return 0
+            if args.catalog_command == "import":
+                mapping = None
+                if args.mapping:
+                    mapping = _json.loads(Path(args.mapping).read_text(encoding="utf-8-sig"))
+                payload = import_catalog(args.source, filename=Path(args.source).name, manual_mapping=mapping)
+                text = _json.dumps(payload, ensure_ascii=False, indent=2)
+                if args.output:
+                    out = Path(args.output)
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_text(text, encoding="utf-8")
+                    report = payload.get("importReport") or {}
+                    print(
+                        f"[EasyBOM] 已导入参数目录：{len(payload.get('entries') or [])} 条，"
+                        f"映射 {len(report.get('mappedFields') or {})} 列，"
+                        f"未识别 {len(report.get('unknownHeaders') or [])} 列，"
+                        f"警告 {len(report.get('warnings') or [])} 条，问题 {len(report.get('issues') or [])} 条"
+                        + (f"；输出 {out}" if args.output else ""),
+                        file=sys.stderr,
+                    )
+                else:
+                    print(text)
+                return 0
+            if args.catalog_command == "validate":
+                payload = catalog_payload_from_file(args.catalog)
+                report = validate_catalog_payload(payload)
+                if args.json:
+                    print(_json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    status = "通过" if report["ok"] else "未通过"
+                    print(f"[EasyBOM] 目录校验{status}：{report['entryCount']} 条；"
+                          f"错误 {len(report['errors'])}，警告/提示 {len(report['warnings'])}")
+                    for err in report["errors"]:
+                        print(f"  [错误] {err}")
+                    for warn in report["warnings"]:
+                        print(f"  [提示] {warn}")
+                return 0 if report["ok"] else 1
+        except (OSError, ValueError, _json.JSONDecodeError) as exc:
+            print(f"[EasyBOM] 参数目录操作失败：{exc}", file=sys.stderr)
+            return 2
 
     if args.command in {"cpl-check", "cpl"}:
         import json as _json

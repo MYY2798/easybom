@@ -1,0 +1,164 @@
+{
+  "findings": [
+    {
+      "rule_id": "resistance_mismatch",
+      "designators": [
+        "R2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "阻值要求 10kΩ，目录 4.7kΩ"
+    },
+    {
+      "rule_id": "resistor_power_insufficient",
+      "designators": [
+        "R3"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 100mW，目录 63mW（不足）"
+    },
+    {
+      "rule_id": "resistor_tolerance_mismatch",
+      "designators": [
+        "R3"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求精度 ±1%，目录 ±5%（精度更宽）"
+    },
+    {
+      "rule_id": "capacitance_mismatch",
+      "designators": [
+        "C2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "容值要求 100nF，目录 10nF"
+    },
+    {
+      "rule_id": "capacitor_voltage_insufficient",
+      "designators": [
+        "C3"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 50V，目录 25V（不足）"
+    },
+    {
+      "rule_id": "capacitor_tolerance_mismatch",
+      "designators": [
+        "C4"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求精度 ±5%，目录 ±20%（精度更宽）"
+    },
+    {
+      "rule_id": "capacitor_dielectric_mismatch",
+      "designators": [
+        "C5"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求介质 X7R，目录 X5R"
+    },
+    {
+      "rule_id": "capacitor_polarity_mismatch",
+      "designators": [
+        "C6"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 polarized，目录 nonpolarized"
+    },
+    {
+      "rule_id": "inductance_mismatch",
+      "designators": [
+        "L2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "感值要求 22uH，目录 10uH"
+    },
+    {
+      "rule_id": "inductor_isat_insufficient",
+      "designators": [
+        "L3"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 5，目录 3（不足）"
+    },
+    {
+      "rule_id": "inductor_irms_insufficient",
+      "designators": [
+        "L4"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 3，目录 2（不足）"
+    },
+    {
+      "rule_id": "inductor_dcr_exceeded",
+      "designators": [
+        "L5"
+      ],
+      "label": "confirmed_defect",
+      "reason": "要求 DCR ≤ 50mΩ，目录 100mΩ（超上限）"
+    },
+    {
+      "rule_id": "supplier_mpn_mismatch",
+      "designators": [
+        "R4"
+      ],
+      "label": "confirmed_defect",
+      "reason": "BOM 制造商料号 RC0603FR-0710KL 与目录型号 ACTUAL-MPN-01 不一致"
+    },
+    {
+      "rule_id": "supplier_manufacturer_mismatch",
+      "designators": [
+        "R4"
+      ],
+      "label": "confirmed_defect",
+      "reason": "BOM 厂商 YAGEO 与目录厂商 OTHERBRAND 不一致"
+    },
+    {
+      "rule_id": "supplier_category_mismatch",
+      "designators": [
+        "R5"
+      ],
+      "label": "confirmed_defect",
+      "reason": "BOM 类别 电阻 与目录类别 电容 不一致"
+    },
+    {
+      "rule_id": "parameter_verification_incomplete",
+      "designators": [
+        "R5"
+      ],
+      "label": "confirmed_defect",
+      "reason": "目录/BOM 缺少可核对信息：阻值、精度、功率（未做结论，不误判为不符）"
+    },
+    {
+      "rule_id": "package_dimension_mismatch",
+      "designators": [
+        "R6"
+      ],
+      "label": "confirmed_defect",
+      "reason": "BOM 封装 0603 与目录封装 0805 不兼容"
+    },
+    {
+      "rule_id": "parameter_source_conflict",
+      "designators": [
+        "R7"
+      ],
+      "label": "confirmed_defect",
+      "reason": "阻值 在目录多来源中不一致：10kΩ / 12kΩ"
+    },
+    {
+      "rule_id": "parameter_verification_incomplete",
+      "designators": [
+        "R8"
+      ],
+      "label": "confirmed_defect",
+      "reason": "目录/BOM 缺少可核对信息：功率（未做结论，不误判为不符）"
+    },
+    {
+      "rule_id": "parameter_verification_incomplete",
+      "designators": [
+        "R11"
+      ],
+      "label": "confirmed_defect",
+      "reason": "缺少采购料号/制造商料号，无法从参数目录核对"
+    }
+  ]
+}

@@ -103,7 +103,8 @@ def test_repo_injected_and_cpl_cases_scored():
     by_type = report["summary"]["byDatasetType"]
     assert by_type["injected"]["metrics"]["tp"] >= 30
     assert by_type["injected"]["metrics"]["fn"] == 0
-    assert by_type["regression"]["metrics"]["tp"] == 6
+    # v0.6.1 起 regression 数据集合入 REG-verify-all-rules（20 条）与 REG-verify-clean（0 条）
+    assert by_type["regression"]["metrics"]["tp"] == 26
     assert by_type["regression"]["metrics"]["fp"] == 0
     # 注入案例未全量标注自然命中，精确率必须是 N/A 而不是 100%
     assert by_type["injected"]["metrics"]["precision"] is None
@@ -134,8 +135,8 @@ def test_cli_benchmark_run_report_compare(tmp_path, capsys):
                    "--type", "regression", "-o", str(out)])
     assert rc == 0
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["summary"]["scoredCases"] == 2
-    assert data["summary"]["metrics"]["tp"] == 6
+    assert data["summary"]["scoredCases"] == 4
+    assert data["summary"]["metrics"]["tp"] == 26
     html = tmp_path / "report.html"
     assert cli_main(["benchmark", "report", "--input", str(out), "--output", str(html)]) == 0
     text = html.read_text(encoding="utf-8")

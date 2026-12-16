@@ -161,3 +161,16 @@
 - 已完成：采购料号参数交叉核对（本地参数目录 JSON + `sources[]` 多来源；R/C/L 参数/精度/功率/耐压/介质/极性/Isat/Irms/DCR/封装/料号身份共 18 条规则；多来源冲突 Warning 不贸然判对错；目录缺字段只报 Info；查不到料号单列不计错误）；参数归一模块 `parameters.py` 并统一审计规则阻容感解析；覆盖率摘要与 `EV-` 连续证据链；Markdown/HTML/JSON 报告；CLI `verify`、`/api/verify`、`/api/verification/latest`、`/api/evidence/<id>` 与审计台核对面板；样例 `cases/verify_catalog.json` + `cases/verify_bom.csv`。
 - 测试：新增 `tests/test_v06_verify.py` 8 条；全量 301 passed；CLI 与 Playwright + Edge 页面实测通过。
 - 继续待办：生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队工程化、真实工程人工标注 Benchmark 与 v1.0 发布。
+
+## 12. v0.6.1 落地（2026-12-16）
+
+- 已完成（任务 A 可信度口径）：旧 `coverage` 字段兼容保留并标注 `legacy_hit_only`；新增 `parameterChecks` 检查级状态与六项指标 `identity_match_rate / requirement_coverage / catalog_parameter_coverage / comparable_rate / verification_completion_rate / parameter_conformance_rate`；未匹配、冲突、缺值不再计入完成率，报告 Markdown/HTML/页面同步展示。
+- 已完成（任务 B 目录导入）：新增 `easybom/catalog.py`，支持 CSV/XLSX/JSON、UTF-8/GBK/UTF-16、中英文表头别名、多工作表、重复料号合并多来源、原值保留、未知列/坏单位告警、模板生成与目录校验；审计台与服务端支持上传与模板下载。
+- 已完成（任务 C CLI）：新增 `easybom catalog template|import|validate`；`easybom verify --catalog` 直接支持 CSV/XLSX；错误返回结构化提示。
+- 已完成（任务 D 供应链复用）：`/api/verify` 支持 `reuseSupply`，从本机立创缓存读取已查询到的包装/型号/来源，不发起网络请求；页面增加开关。
+- 已完成（任务 E 身份匹配）：采购料号优先、厂商+MPN 次之、唯一 MPN 兜底；MPN 完整精确相等，禁止子串；多候选报 `ambiguous_identity` 不自动选；重复 supplier_pn 合并为多来源。
+- 已完成（任务 F 证据绑定）：结果绑定 `verificationId/auditId/sourceBomHash/sourceCatalogHash/rulesetVersion/parserVersion`；新增 `/api/verifications/<vid>` 与 `/api/verifications/<vid>/evidence/<eid>`，旧 `/api/evidence/<id>` 兼容并按标签页优先。
+- 已完成（任务 G 页面）：目录上传支持 JSON/CSV/XLSX、模板下载、导入映射摘要、六项指标卡、检查项筛选、未完成清单 CSV 导出。
+- 已完成（任务 H Benchmark）：新增 `REG-verify-all-rules`（20 条、18 规则全覆盖）与 `REG-verify-clean`（零误报）；`VERIFY_RULE_LEVELS` 纳入统一评测，9/9 案例 TP 60 / FP 0 / FN 0，无回退，新增 `benchmark/baselines/v0.6.1.json`。
+- 测试：新增 `tests/test_v061_verify_upgrade.py` 12 条；全量 pytest `313 passed`；Playwright 页面实测记录见 DEV_LOG。
+- 遗留问题：成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 仍待后续版本。

@@ -1,0 +1,42 @@
+{
+  "name": "v0.6.1 Benchmark 干净样例",
+  "entries": {
+    "C25804": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      }
+    },
+    "C25805": {
+      "mpn": "CC0603KRX7R9BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "tolerance": "±10%",
+        "voltage": "50V",
+        "dielectric": "X7R",
+        "polarity": "无极性"
+      }
+    },
+    "C25806": {
+      "mpn": "SWPA3015S4R7MT",
+      "manufacturer": "Sunlord",
+      "category": "电感",
+      "package": "0603",
+      "parameters": {
+        "inductance": "4.7uH",
+        "tolerance": "±20%",
+        "isat": "2A",
+        "irms": "1.5A",
+        "dcr": "80mΩ"
+      }
+    }
+  }
+}
