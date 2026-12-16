@@ -35,7 +35,7 @@ STRONG_RULES = {
 
 def test_inject_writes_copy_and_manifest(tmp_path):
     manifest = inject_defects.inject(BOARD1, tmp_path)
-    assert len(manifest["items"]) == 14
+    assert len(manifest["items"]) == 16
     assert manifest["output_xlsx"].endswith(".xlsx")
 
     copy = tmp_path / manifest["output_xlsx"]
@@ -82,3 +82,37 @@ def test_original_file_unchanged_after_inject(tmp_path):
     assert [(i.designators, i.mpn, i.footprint) for i in before] == [
         (i.designators, i.mpn, i.footprint) for i in after
     ]
+
+
+def test_plans_cover_all_offline_rules_and_levels_match():
+    """五板方案声明规则并集应覆盖全部离线规则，且分级以规则表为准。"""
+    from easybom.rules import RULESET_LEVELS, SUPPLY_RULE_LEVEL
+
+    declared = {item["rule"] for plan in inject_defects.PLANS.values() for item in plan}
+    assert set(RULESET_LEVELS) <= declared
+    assert declared.isdisjoint(SUPPLY_RULE_LEVEL)
+
+    actual = {**RULESET_LEVELS, **SUPPLY_RULE_LEVEL}
+    for rule, level in actual.items():
+        assert inject_defects.RULE_LEVEL.get(rule) == level, rule
+
+
+def test_extra_columns_added_only_when_plan_uses_them(tmp_path):
+    """替代料/装配状态列按需补列，且副本能被 EasyBOM 正常解析。"""
+    from openpyxl import load_workbook
+
+    board3 = OPENHW / "board3_132_lushan_k230.xlsx"
+    m3 = inject_defects.inject(board3, tmp_path)
+    ws3 = load_workbook(tmp_path / m3["output_xlsx"], data_only=True).active
+    headers3 = [c.value for c in ws3[1]]
+    assert "装配状态" in headers3
+
+    board5 = OPENHW / "board5_317_x86_mainboard.xlsx"
+    m5 = inject_defects.inject(board5, tmp_path)
+    ws5 = load_workbook(tmp_path / m5["output_xlsx"], data_only=True).active
+    headers5 = [c.value for c in ws5[1]]
+    assert "替代料" in headers5
+
+    b5 = load_bom(tmp_path / m5["output_xlsx"])
+    r790 = [i for i in b5 if "R790" in i.designators][0]
+    assert r790.alternative == "RC0402FR-0727KL"

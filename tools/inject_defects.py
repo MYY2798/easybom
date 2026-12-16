@@ -37,6 +37,11 @@ COL_MANUFACTURER = "Manufacturer"
 COL_SUPPLIER = "Supplier"
 COL_SUPPLIER_PN = "Supplier Part"
 COL_VALUE = "Value"  # 平台原表没有，需要演示参数不一致时由脚本补列
+COL_CATEGORY = "分类"
+COL_ALTERNATIVE = "替代料"
+COL_ASSEMBLY_STATUS = "装配状态"
+# 平台原表没有、按注入方案需要才补到表尾的列（EasyBOM 表头别名都能识别）
+EXTRA_COLUMNS = (COL_VALUE, COL_ASSEMBLY_STATUS, COL_ALTERNATIVE, COL_CATEGORY)
 
 # 规则级别映射，与 easybom/rules.py 的分级保持一致，仅用于清单标注
 RULE_LEVEL: Dict[str, str] = {
@@ -44,11 +49,12 @@ RULE_LEVEL: Dict[str, str] = {
     "quantity_invalid": "Error",
     "missing_purchase_info": "Error",
     "unresolved_placeholder": "Warning",
-    "missing_manufacturer_pn": "Warning",
+    "missing_manufacturer_pn": "Info",
+    "purchase_key_missing": "Warning",
     "missing_footprint": "Warning",
     "missing_value": "Warning",
     "comment_value_mismatch": "Warning",
-    "designator_gap": "Warning",
+    "designator_gap": "Info",
     "quantity_ref_mismatch": "Warning",
     "quantity_unparseable": "Warning",
     "mpn_conflict": "Warning",
@@ -205,6 +211,22 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "value": "MISC-01",
             "reason": "封装改为中性描述，保留非空封装，避免连带触发缺封装告警。",
         },
+        {
+            "target": "H2",
+            "rule": "mpn_series_only",
+            "action": "set_field",
+            "field": COL_MPN,
+            "value": "HDR",
+            "reason": "料号只填纯字母系列名 HDR，没有完整订货号后缀，演示按系列名采购的 Warning。",
+        },
+        {
+            "target": "MIC1",
+            "rule": "zero_qty_unmarked",
+            "action": "set_field",
+            "field": COL_QUANTITY,
+            "value": 0,
+            "reason": "数量改为 0 且未标注 DNP/选装，演示无法判断漏贴/禁贴/填错的 Warning。",
+        },
     ],
     "board2": [
         {
@@ -248,6 +270,27 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "value": "U-5",
             "reason": "位号含连字符，不符合字母前缀加数字的规范，演示非法位号告警。",
         },
+        {
+            "target": "U1",
+            "rule": "purchase_key_missing",
+            "action": "clear_field",
+            "field": COL_MPN,
+            "reason": "清空制造商料号（下一步同步清空供应商料号），只留型号名称，演示没有任何可采购料号的 Warning。",
+        },
+        {
+            "target": "U1",
+            "rule": "purchase_key_missing",
+            "action": "clear_field",
+            "field": COL_SUPPLIER_PN,
+            "reason": "配合清空制造商料号，使该行两个采购料号字段都为空，只凭型号名称无法直接采购核对。",
+        },
+        {
+            "target": "R2",
+            "rule": "param_spec_missing",
+            "action": "clear_field",
+            "field": COL_MPN,
+            "reason": "清空制造商料号、保留供应商料号与普通阻值名称 232kΩ，缺少精度/功率等关键参数，演示参数规格不完整的 Info。",
+        },
     ],
     "board3": [
         {
@@ -280,6 +323,14 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "field": COL_QUANTITY,
             "value": "3只",
             "reason": "数量列填了中文单位「只」，解析不出纯数字，演示数量无法识别 Warning（区别于真正留空）。",
+        },
+        {
+            "target": "R7",
+            "rule": "dnp_marked",
+            "action": "set_field",
+            "field": COL_ASSEMBLY_STATUS,
+            "value": "DNP",
+            "reason": "装配状态标为 DNP（补临时列），演示不贴装器件计数与 Info 提醒。",
         },
     ],
     "board4": [
@@ -316,6 +367,14 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "value": "IND-4X4",
             "reason": "电阻行挂到电感封装族 IND-4X4（强信号封装），演示封装与器件类别矛盾，提示核对封装是否选错。",
         },
+        {
+            "target": "C82",
+            "rule": "polarity_note_missing",
+            "action": "set_field",
+            "field": COL_NAME,
+            "value": "10uF 电解电容",
+            "reason": "名称加入「电解」使其被识别为有极性器件，但备注/名称/封装都没有极性标注，演示极性标注缺失的 Info。",
+        },
     ],
     "board5": [
         {
@@ -342,6 +401,14 @@ PLANS: Dict[str, List[Dict[str, Any]]] = {
             "value": "Z1",
             "reason": "改用未登记前缀 Z，演示分类推断失败的 Info 提示。",
         },
+        {
+            "target": "R790",
+            "rule": "alternative_missing_condition",
+            "action": "set_field",
+            "field": COL_ALTERNATIVE,
+            "value": "RC0402FR-0727KL",
+            "reason": "补临时「替代料」列填入替代型号，但备注/名称/替代料都没写批准/适用条件，演示替代料缺条件的 Warning。",
+        },
     ],
 }
 
@@ -364,10 +431,21 @@ def inject(source: Path, out_dir: Path, plan_name: Optional[str] = None) -> Dict
     def col_index(name: str) -> int:
         return headers.index(name) if name in headers else -1
 
-    # Value 列按需补到表尾，供参数不一致演示使用
+    plan = PLANS[plan_name] if plan_name else _select_plan(source.name)
+    used_fields = {str(e.get("field")) for e in plan}
+    added_columns: List[str] = []
+
+    # Value 列沿用旧行为补到表尾，供参数不一致演示使用
     if COL_VALUE not in headers:
         headers.append(COL_VALUE)
         ws.cell(row=1, column=len(headers), value=COL_VALUE)
+        added_columns.append(COL_VALUE)
+    # 替代料/装配状态等扩展列只在方案确实用到时补列，避免污染其他板的副本
+    for extra in EXTRA_COLUMNS:
+        if extra != COL_VALUE and extra in used_fields and extra not in headers:
+            headers.append(extra)
+            ws.cell(row=1, column=len(headers), value=extra)
+            added_columns.append(extra)
 
     # 位号 -> 数据行号（Excel 行号，含表头），用于按位号定位
     ref_to_row: Dict[str, int] = {}
@@ -376,11 +454,10 @@ def inject(source: Path, out_dir: Path, plan_name: Optional[str] = None) -> Dict
         for ref in refs:
             ref_to_row.setdefault(ref, r_idx)
 
-    plan = PLANS[plan_name] if plan_name else _select_plan(source.name)
-
     manifest: Dict[str, Any] = {
         "source": source.name,
         "plan": plan_name or source.stem,
+        "added_columns": added_columns,
         "items": [],
     }
 

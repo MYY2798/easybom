@@ -278,3 +278,7 @@
 - 修复：页面脚本中 `askOut` 提示语里的裸换行导致整个页面 JS 语法错误，改为转义 `\n`；新增 `test_page_script_has_valid_javascript`（用 `node --check` 静态检查页面脚本，无 node 时跳过）。
 - 测试结果：新增 `tests/test_v04_features.py` 9 项用例；全量 `245 passed`（本地 Windows，pytest 51s）；Playwright 实测页面导入 problem_board.csv、规则包切换、提问、修复计划渲染无 pageerror；CLI 实测 gate（clean 退出 0 / problem 退出 1）、fix、product（standard/lite 变体）输出正常。
 - 版本/发布：版本升到 v0.4.0（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.4.0.eext`；README 同步 v0.4 能力与命令，测试数字更新为 245 passed。
+
+- 技术进度（缺陷注入器补齐 25/25）：`tools/inject_defects.py` 新增 7 条离线规则注入——board1 H2 料号改纯系列名 `HDR`（`mpn_series_only`）、MIC1 数量改 0 且不标 DNP（`zero_qty_unmarked`）；board2 U1 同时清空制造商料号与供应商料号（`purchase_key_missing`）、R2 清空料号保留普通阻值名称（`param_spec_missing`）；board3 R7 装配状态写 `DNP`（`dnp_marked`）；board4 C82 名称改「10uF 电解电容」且无极性标注（`polarity_note_missing`）；board5 R790 补「替代料」列填替代型号且无条件说明（`alternative_missing_condition`）。五板方案共 38 条改动，声明规则并集覆盖全部 25 条离线规则。
+- 关键决策：扩展列（`装配状态`、`替代料` 等）只在方案确实用到时补到副本表尾，并在 manifest 记录 `added_columns` 便于修复脚本还原；`Value` 列沿用旧行为；`RULE_LEVEL` 同步修正 `missing_manufacturer_pn`、`designator_gap` 为 Info 并补 `purchase_key_missing`，与 `RULESET_LEVELS` 对齐。
+- 测试结果：新增「五板方案并集覆盖全部离线规则且分级一致」「扩展列按需补列且副本可解析」两条回归；`tests/test_inject_defects.py` 6 passed；五板注入实测声明规则全部逐条命中（含目标位号进入对应 issue），原始板文件未改动。全量 `247 passed`（本地 Windows，pytest 49s）。
