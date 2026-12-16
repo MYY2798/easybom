@@ -343,3 +343,12 @@
 - 技术进度（Benchmark）：新增 `REG-verify-all-rules` 与 `REG-verify-clean` 回归案例并将 18 条参数规则纳入规则级统计；9/9 案例 TP 60 / FP 0 / FN 0，对 v0.5.0 无回退，新增 v0.6.1 基线。
 - 测试结果：新增 `tests/test_v061_verify_upgrade.py` 12 条；全量 pytest `313 passed`（79.78s）；Playwright + Edge 页面实测通过——上传 BOM 与 JSON 参数目录、指标文案与数值显示、`source_conflict` 筛选定位检查项、`.evlink` 隔离证据详情（EV-000012，10kΩ vs 4.7kΩ）、模板保存提示、`verificationId=VF-0001`、`rulesetVersion=1.0`、`pageerrors: []`。
 - 遗留问题：成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。
+
+## v0.6.2：工程实例同步、修改检测与增量复审（2026-12-16）
+
+- 技术进度（实例模型）：新增 `easybom/instances.py`，把 BOM 行（含一行多位号）拆为统一实例，关联原理图/PCB/BOM/CPL/采购字段；支持多板同位号歧义标记 `component_identity_ambiguous`；按位号前缀与 BOM 文本推断器件角色（电气/测试点/机械/安装孔/光学定位/文档/未识别）与装配方式（SMT/THT/手焊/机械/外购/DNP/选装/未识别）；快照归一化、摘要哈希、快照对比与字段级 `detect_changes`、问题状态机（Open/Resolved/Changed/Removed/Waived，支持 Stale 备注）、`quick_recheck` 增量复审（受影响 BOM 行局部规则 + 全局规则全量；未受影响问题按当前 BOM 行号重映射；与全量结果比对不一致自动回退）。
+- 技术进度（EDA 桥接与 CLI）：新增 `tools/export_project_snapshot.js` 只读采集工程各板原理图页与 PCB 器件（位号/器件ID/值/封装/是否入BOM/MPN/厂商/采购料号/PCB 层/坐标/角度）；`bridge.load_project_snapshot`；CLI 新增 `project-snapshot` 与 `instances`。
+- 技术进度（服务端与页面）：`server.py` 会话保存快照/实例索引/变更报告/问题状态/豁免；首次快照为基线，后续变化标记 Stale；新增 `GET /api/project/instances`、`POST /api/project/snapshot`、`POST /api/project/recheck`（affected/full，lcsc 会话强制全量）、`POST /api/issue-status`；页面新增工程同步面板、状态徽标与豁免按钮，多工程按 `X-EasyBOM-Audit-Id` 隔离。
+- 测试结果：新增 `tests/test_v062_project_sync.py` 9 条；单文件 9 passed；全量 pytest 322 passed；页面脚本 `node --check` 通过。
+- 版本/文档：版本升到 0.6.2（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.2 说明。
+- 遗留问题：真实嘉立创 EDA 工程中的快照脚本需人工打开软件后复测；v0.6.3 多源工程一致性与 v0.6.5 生产交付中心待实现。

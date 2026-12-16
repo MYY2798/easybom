@@ -122,6 +122,9 @@ PAGE_HTML = """<!doctype html>
   .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;
         background:#eef4ff;color:var(--accent);border:1px solid #cfe0ff}
   /* v0.6 采购料号参数交叉核对：本地参数目录上传 + 结果摘要/问题表/覆盖率/证据链 */
+  .projectbox{margin:0 0 14px;padding:10px 12px;border:1px solid #dbeafe;border-radius:8px;background:#f8fbff}
+  .projectbox.stale{border-color:#f59e0b;background:#fffbeb}
+  .projectbox .pout{margin-top:6px;font-size:12.5px}
   .verifybox{margin:0 0 14px;padding:10px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fff}
   .verifybox .vout{margin-top:8px;font-size:12.5px}
   .verifybox table{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -251,6 +254,17 @@ PAGE_HTML = """<!doctype html>
       <div class="stat info"><div class="k">Info</div><div class="v" id="s-info">0</div></div>
     </div>
     <div class="supplyline" id="supplyLine" style="display:none"></div>
+    <div class="projectbox" id="projectBox">
+      <div class="row">
+        <b>工程实例与修改同步</b>
+        <span class="muted">统一关联原理图 / PCB / BOM 器件实例；工程变化后标记旧结果过期，可只重核受影响位号</span>
+        <span class="grow"></span>
+        <button id="syncProjectBtn" style="display:none">刷新工程快照</button>
+        <button id="quickRecheckBtn" class="primary" style="display:none">重新核对相关器件</button>
+        <button id="fullRecheckBtn" style="display:none">全量重新审计</button>
+      </div>
+      <div id="projectOut" class="pout muted">审计后点击「刷新工程快照」可建立实例索引并检测工程修改；单文件/静态快照模式不会读取 EDA 工程。</div>
+    </div>
     <div class="cplbox" id="cplBox">
       <div class="row" style="margin-bottom:0">
         <b>生产文件一致性 · BOM ↔ 贴片坐标（CPL）</b>
@@ -363,7 +377,7 @@ PAGE_HTML = """<!doctype html>
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
-            feedback:{}, fixSelected:new Set(), locate:null,
+            feedback:{}, fixSelected:new Set(), locate:null, project:null, issueStatuses:{}, recheckBusy:false,
             verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'' };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
@@ -711,6 +725,8 @@ function renderVerify(){
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
   S.data = data; S.collapsed.clear(); S.feedback = {};
+  S.project = data.project || null;
+  S.issueStatuses = (data.issueStatuses && data.issueStatuses.statuses) || (data.project && data.project.issueStatuses) || {};
   S.fixSelected = new Set(((data.fix && data.fix.actions) || [])
       .filter(a => a.kind === 'auto' && a.changeId).map(a => a.changeId));
   const ai = data.ai || {};
@@ -776,6 +792,7 @@ function apply(data){
   }
   renderFix();
   renderOrder();
+  renderProject();
 
   $('result').style.display = 'block';
   render();
@@ -889,6 +906,11 @@ function renderIssues(){
     if(open) for(const r of g.rows){
       const fid = r.findingId || '';
       const cur = fid ? (S.feedback[fid] || '') : '';
+      const st = fid ? (S.issueStatuses[fid] || null) : null;
+      const stLabel = st ? (ISSUE_STATUS_LABEL[st.status] || st.status) : '';
+      const stColor = st && st.status === 'Waived' ? '#6b7280' : (st && st.status === 'Resolved' ? '#166534' : (st && st.status === 'Changed' ? '#b45309' : '#3730a3'));
+      const stBg = st && st.status === 'Waived' ? '#f3f4f6' : (st && st.status === 'Resolved' ? '#f0fdf4' : (st && st.status === 'Changed' ? '#fffbeb' : '#eef2ff'));
+      const stBadge = st ? '<span title="' + esc(st.note || '') + '" style="margin-left:6px;padding:1px 6px;border-radius:999px;font-size:11px;background:' + stBg + ';color:' + stColor + '">' + esc(stLabel) + '</span>' : '';
       let fbHtml = '';
       if(fid){
         fbHtml = '<div class="fbrow" style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">';
@@ -914,10 +936,15 @@ function renderIssues(){
         opsHtml += '<button type="button" class="copyDesBtn" data-des="' + esc(desJoined) + '" ' +
           'style="padding:1px 7px;font-size:11px;border:1px solid #d0d7de;border-radius:4px;background:#fff;color:#57606a">复制位号</button>';
       }
+      if(fid && !window.__EASY_DATA__){
+        const waived = st && st.status === 'Waived';
+        opsHtml += '<button type="button" class="waiveBtn" data-fid="' + esc(fid) + '" data-waive="' + (waived ? '0' : '1') + '" ' +
+          'style="padding:1px 7px;font-size:11px;border:1px solid ' + (waived ? '#f59e0b' : '#d0d7de') + ';border-radius:4px;background:#fff;color:' + (waived ? '#b45309' : '#57606a') + '">' + (waived ? '恢复待处理' : '标记豁免') + '</button>';
+      }
       opsHtml += '</div>';
       html += '<tr class="child"><td></td>' +
         '<td class="mono">' + esc(r.designators.join(', ')) + '</td>' +
-        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + opsHtml + fbHtml + '</td>' +
+        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + stBadge + opsHtml + fbHtml + '</td>' +
         '<td class="muted">' + esc(r.suggestion || r.action || '') + '</td></tr>';
     }
   }
@@ -940,6 +967,10 @@ function renderIssues(){
   $('view').querySelectorAll('.copyDesBtn').forEach(btn => btn.onclick = (ev) => {
     ev.stopPropagation();
     copyText(btn.dataset.des || '');
+  });
+  $('view').querySelectorAll('.waiveBtn').forEach(btn => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    if(btn.dataset.fid) markIssueStatus(btn.dataset.fid, btn.dataset.waive === '1');
   });
 }
 function renderItems(){
@@ -1305,6 +1336,228 @@ async function jumpToLocateCandidate(index){
     toast('定位失败：' + (e && e.message ? e.message : e));
   }
 }
+/* ---------- v0.6.2 工程实例快照、修改同步与增量复审 ---------- */
+const ISSUE_STATUS_LABEL = {Open:'待处理', Resolved:'已解决', Changed:'已变化', Stale:'已过期', Removed:'已移除', Waived:'已豁免', Unverified:'未验证'};
+function compGet(comp, prop, method){
+  try{ if(comp && typeof comp[method] === 'function') return comp[method](); }catch(e){}
+  try{ return comp ? comp[prop] : undefined; }catch(e){ return undefined; }
+}
+function compFootprintText(comp){
+  let fp = compGet(comp, 'footprint', 'getState_Footprint');
+  if(fp == null) fp = compGet(comp, 'package', 'getState_Package');
+  if(!fp) return '';
+  if(typeof fp === 'string') return fp;
+  return String(fp.name || fp.title || fp.footprint || '');
+}
+function snapshotComponent(comp, kind){
+  const designator = String(compDesignator(comp) || '').trim().toUpperCase();
+  if(!designator) return null;
+  let other = {};
+  try{ other = compGet(comp, 'otherProperty', 'getState_OtherProperty') || {}; }catch(e){ other = {}; }
+  const out = {
+    designator: designator,
+    componentId: compPrimitiveId(comp),
+    value: String(compGet(comp, 'value', 'getState_Value') || other.Value || other.value || other['LCSC Part Name'] || (comp && comp.component && comp.component.name) || compGet(comp, 'name', 'getState_Name') || ''),
+    footprint: compFootprintText(comp),
+    addIntoBom: (function(){ const v = compGet(comp, 'addIntoBom', 'getState_AddIntoBom'); return (v === true || v === false) ? v : null; })(),
+    mpn: String(compGet(comp, 'manufacturerId', 'getState_ManufacturerId') || other['Manufacturer Part'] || other.MPN || ''),
+    manufacturer: String(compGet(comp, 'manufacturer', 'getState_Manufacturer') || other.Manufacturer || other['制造商'] || ''),
+    supplier_pn: String(compGet(comp, 'supplierId', 'getState_SupplierId') || other['Supplier Part'] || other['供应商料号'] || '')
+  };
+  if(kind === 'pcb'){
+    let layer = compGet(comp, 'layer', 'getState_Layer');
+    if(String(layer) === '1') layer = 'Top'; else if(String(layer) === '2') layer = 'Bottom';
+    out.layer = layer == null ? '' : String(layer);
+    const x = compGet(comp, 'x', 'getState_X'); const y = compGet(comp, 'y', 'getState_Y');
+    const rot = compGet(comp, 'rotation', 'getState_Rotation');
+    if(typeof x === 'number') out.x = x; if(typeof y === 'number') out.y = y;
+    if(typeof rot === 'number') out.rotation = rot;
+  }
+  return out;
+}
+async function collectProjectSnapshot(){
+  const root = edaRoot();
+  if(!root) throw new Error('请从嘉立创 EDA 扩展里打开这个页面再同步工程');
+  const info = await root.dmt_Project.getCurrentProjectInfo() || {};
+  const boards = [];
+  for(const b of (info.data || [])){
+    const outBoard = {
+      boardId: b.uuid || b.name || '', name: b.name || 'BOARD', pages: [],
+      pcb: {docId:(b.pcb && b.pcb.uuid) || '', name:(b.pcb && b.pcb.name) || 'PCB', uuid:(b.pcb && b.pcb.uuid) || '', components:[]}
+    };
+    const pages = (b.schematic && b.schematic.page) || [];
+    for(const p of pages){
+      const outPage = {sheetId:p.uuid || '', name:p.name || 'PAGE', uuid:p.uuid || '', components:[]};
+      try{
+        await edaOpenAndWait(root, p.uuid);
+        let comps = [];
+        try{ comps = await root.sch_PrimitiveComponent.getAll(); }catch(e){ comps = []; }
+        for(const c of (comps || [])){
+          const ctype = String(compGet(c, 'componentType', 'getState_ComponentType') || '').toLowerCase();
+          if(ctype === 'sheet') continue;
+          const rc = snapshotComponent(c, 'sch');
+          if(rc) outPage.components.push(rc);
+        }
+      }catch(e){ /* 单页失败不阻断其它页 */ }
+      outBoard.pages.push(outPage);
+    }
+    if(outBoard.pcb.uuid){
+      try{
+        await edaOpenAndWait(root, outBoard.pcb.uuid);
+        let pcomps = [];
+        try{ pcomps = await root.pcb_PrimitiveComponent.getAll(); }catch(e){ pcomps = []; }
+        for(const c of (pcomps || [])){
+          const rc = snapshotComponent(c, 'pcb');
+          if(rc) outBoard.pcb.components.push(rc);
+        }
+      }catch(e){ /* PCB 读取失败不阻断原理图实例 */ }
+    }
+    boards.push(outBoard);
+  }
+  return {
+    schemaVersion:'1.0', projectId: info.uuid || '', projectName: info.name || info.projectName || '',
+    variant:'STANDARD', source:'eda_page', boards:boards
+  };
+}
+async function edaBomRaw(){
+  const root = edaRoot();
+  if(!root) return null;
+  const cands = [];
+  try{ if(root.sch_ManufactureData) cands.push(root.sch_ManufactureData); }catch(e){}
+  try{ if(root.pcb_ManufactureData) cands.push(root.pcb_ManufactureData); }catch(e){}
+  for(const api of cands){
+    try{
+      const file = await api.getBomFile('BOM', 'csv');
+      if(!file) continue;
+      const text = decodeBomBuffer(await file.arrayBuffer());
+      if(text && text.trim()) return text;
+    }catch(e){}
+  }
+  return null;
+}
+function adoptProject(project, statusObj){
+  if(project) S.project = project;
+  const st = (statusObj && statusObj.statuses) || (project && project.issueStatuses) || S.issueStatuses || {};
+  S.issueStatuses = st || {};
+  renderProject();
+}
+function renderProject(){
+  const box = $('projectBox');
+  if(!box) return;
+  const p = S.project || {};
+  const isEda = !!edaRoot() || IN_FRAME;
+  const syncBtn = $('syncProjectBtn'); const qBtn = $('quickRecheckBtn'); const fBtn = $('fullRecheckBtn');
+  if(syncBtn) syncBtn.style.display = (!window.__EASY_DATA__ && isEda) ? '' : 'none';
+  const report = p.changeReport || {};
+  const changed = !!(report && report.changed) || !!p.stale;
+  if(qBtn) qBtn.style.display = (changed && !window.__EASY_DATA__) ? '' : 'none';
+  if(fBtn) fBtn.style.display = (changed && !window.__EASY_DATA__) ? '' : 'none';
+  box.classList.toggle('stale', !!p.stale);
+  const out = $('projectOut');
+  if(!out) return;
+  if(!p.projectName && !p.snapshotDigest && !p.instanceSummary){
+    out.className = 'pout muted';
+    out.textContent = '审计后点击「刷新工程快照」可建立实例索引并检测工程修改；单文件/静态快照模式不会读取 EDA 工程。';
+    return;
+  }
+  const s = p.instanceSummary || {};
+  const counts = p.issueStatusCounts || {};
+  const statusText = Object.keys(counts).map(k => (ISSUE_STATUS_LABEL[k] || k) + ' ' + counts[k]).join(' · ');
+  let html = '<div>工程：<b>' + esc(p.projectName || '—') + '</b> · 实例 ' + (s.instanceCount || 0) +
+    ' 个（原理图 ' + (s.schematicComponentCount || 0) + ' / PCB ' + (s.pcbComponentCount || 0) + '）' +
+    (s.boardCount ? ' · 板 ' + s.boardCount : '') +
+    ((s.ambiguousDesignators || []).length ? ' · <span style="color:#b45309">歧义位号 ' + esc(s.ambiguousDesignators.join(', ')) + '</span>' : '') +
+    (statusText ? ' · 问题状态：' + esc(statusText) : '') + '</div>';
+  if(p.stale){
+    html += '<div style="margin-top:4px;color:#b45309"><b>工程已修改：</b>' +
+      esc(p.changeSummary || report.summary || '检测到工程器件变化') +
+      '。当前问题清单仍基于修改前数据（Stale），请选择「重新核对相关器件」或「全量重新审计」。</div>';
+  }else if(report && report.baseline){
+    html += '<div class="muted" style="margin-top:4px">已建立工程实例基线：' + esc(p.changeSummary || '快照未变化') + '</div>';
+  }else if(p.changeSummary && !p.stale){
+    html += '<div class="muted" style="margin-top:4px">' + esc(p.changeSummary) + '</div>';
+  }
+  out.className = 'pout';
+  out.innerHTML = html;
+}
+async function syncProjectSnapshot(silent){
+  if(S.recheckBusy) return null;
+  const root = edaRoot();
+  if(!root){ if(!silent) toast('请从嘉立创 EDA 扩展里打开这个页面再同步工程'); renderProject(); return null; }
+  S.recheckBusy = true;
+  const btn = $('syncProjectBtn'); if(btn){ btn.disabled = true; btn.textContent = '正在扫描工程…'; }
+  try{
+    const snapshot = await collectProjectSnapshot();
+    const resp = await fetch('/api/project/snapshot', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({snapshot:snapshot})});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('工程快照同步失败：' + (d.error || resp.status)); return null; }
+    if(d.project) S.project = d.project;
+    adoptProject(d.project, d.issueStatuses);
+    if(d.stale){
+      toast(d.changeSummary || '检测到工程修改，当前审计结果已过期', 4200);
+    }else if(!silent){
+      toast(d.changeReport && d.changeReport.baseline ? '已建立工程实例基线' : '工程快照已同步，未发现修改');
+    }
+    return d;
+  }catch(e){
+    if(!silent) toast('工程快照同步失败：' + (e && e.message ? e.message : e));
+    return null;
+  }finally{
+    S.recheckBusy = false;
+    if(btn){ btn.disabled = false; btn.textContent = '刷新工程快照'; }
+    renderProject();
+  }
+}
+async function recheckProject(mode){
+  if(S.recheckBusy) return;
+  S.recheckBusy = true;
+  const qBtn = $('quickRecheckBtn'); const fBtn = $('fullRecheckBtn');
+  if(qBtn) qBtn.disabled = true; if(fBtn) fBtn.disabled = true;
+  try{
+    const req = {mode: mode};
+    if(mode === 'affected' && S.project && S.project.changeReport){
+      req.designators = S.project.changeReport.affectedDesignators || [];
+    }
+    if(edaRoot()){
+      const bomText = await edaBomRaw();
+      if(bomText) req.bomText = bomText;
+      try{ req.snapshot = await collectProjectSnapshot(); }catch(e){}
+    }
+    const resp = await fetch('/api/project/recheck', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('重新核对失败：' + (d.error || resp.status), 4200); return; }
+    if(d.project) S.project = d.project;
+    apply(d);
+    adoptProject(d.project, d.issueStatuses);
+    const rc = d.recheck || {};
+    if(rc.mode === 'affected'){
+      toast('已重核 ' + ((rc.affectedDesignators || []).join(', ') || '相关器件') + '：问题 ' + rc.issueCount + ' 条，新增 ' + (rc.newIssueCount || 0) + '，已解决 ' + (rc.resolvedIssueCount || 0) + (rc.consistentWithFull ? '' : '（已回退全量）'), 5200);
+    }else{
+      toast('已全量重新审计：问题 ' + rc.issueCount + ' 条（Error ' + rc.errorCount + ' / Warning ' + rc.warningCount + '）', 4200);
+    }
+  }catch(e){
+    toast('重新核对失败：' + (e && e.message ? e.message : e), 4200);
+  }finally{
+    S.recheckBusy = false;
+    if(qBtn) qBtn.disabled = false; if(fBtn) fBtn.disabled = false;
+    renderProject();
+    if(S.tab === 'issues' && S.data) renderIssues();
+  }
+}
+async function markIssueStatus(fid, waived){
+  try{
+    const resp = await fetch('/api/issue-status', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({findingId:fid, status:waived ? 'waived' : 'open'})});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('状态保存失败：' + (d.error || resp.status)); return; }
+    adoptProject(d.project, d.issueStatuses);
+    if(S.tab === 'issues' && S.data) renderIssues();
+    toast(waived ? '已标记豁免' : '已恢复待处理');
+  }catch(e){ toast('状态保存失败：' + (e && e.message ? e.message : e)); }
+}
+if($('syncProjectBtn')) $('syncProjectBtn').onclick = () => syncProjectSnapshot(false);
+if($('quickRecheckBtn')) $('quickRecheckBtn').onclick = () => recheckProject('affected');
+if($('fullRecheckBtn')) $('fullRecheckBtn').onclick = () => recheckProject('full');
+
 async function readFromEda(silent){
   const root = edaRoot();
   if(!root){ if(!silent) toast('拿不到 EDA 接口，请手动导出 BOM 拖进来'); return false; }

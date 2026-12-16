@@ -255,6 +255,24 @@ def build_parser() -> argparse.ArgumentParser:
     cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
     cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
 
+    # v0.6.2 工程实例快照与统一实例索引
+    snap = subparsers.add_parser("project-snapshot", help="从嘉立创 EDA 工程只读导出器件实例快照（原理图 + PCB）")
+    snap.add_argument("project", help=".eprj3 工程路径")
+    snap.add_argument("-o", "--output", required=True, help="快照 JSON 输出路径")
+    snap.add_argument("--headless", action="store_true", help="以无窗口方式启动 EDA（默认开启）")
+    snap.add_argument("--no-pcb", action="store_true", help="不采集 PCB 器件，只采原理图")
+    snap.add_argument("--variant", default="STANDARD", help="装配变体标记，默认 STANDARD")
+    snap.add_argument("--evidence", help="可选：把桥接采集证据 JSON 另存到该路径")
+
+    inst = subparsers.add_parser("instances", help="把 BOM 与工程快照关联为统一元器件实例索引 JSON")
+    inst.add_argument("bom", help="BOM CSV/XLSX 文件")
+    inst.add_argument("--snapshot", help="可选：project-snapshot 导出的工程快照 JSON")
+    inst.add_argument("--cpl", help="可选：贴片坐标文件 CSV/XLSX")
+    inst.add_argument("--project-id", default="", help="可选：工程 ID（快照缺失时使用）")
+    inst.add_argument("--variant", default="", help="可选：装配变体")
+    inst.add_argument("-o", "--output", help="实例索引 JSON 输出路径；省略则打印摘要")
+    inst.add_argument("--json", action="store_true", help="在终端输出完整 JSON")
+
     # 采购料号参数交叉核对：用本地参数目录核对 BOM 中 R/C/L 的参数、封装、身份与多来源冲突
     verify = subparsers.add_parser(
         "verify",
@@ -317,6 +335,72 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(doctor_markdown(report))
         return 0 if report.get("ok") else 1
+
+    if args.command == "project-snapshot":
+        import json as _json
+        from .bridge import load_project_snapshot
+
+        project_path = Path(args.project)
+        if not project_path.exists():
+            print(f"[EasyBOM] 工程不存在：{project_path}")
+            return 2
+        try:
+            snapshot, evidence = load_project_snapshot(
+                project_path, headless=True,
+                include_pcb=not args.no_pcb, variant=args.variant,
+            )
+        except Exception as exc:
+            print(f"[EasyBOM] 工程快照导出失败：{exc}", file=sys.stderr)
+            return 1
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(_json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        if args.evidence:
+            evidence_path = Path(args.evidence)
+            evidence_path.parent.mkdir(parents=True, exist_ok=True)
+            evidence_path.write_text(_json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(
+            f"[EasyBOM] 工程快照：{snapshot.get('projectName') or project_path.stem}，"
+            f"板 {evidence.get('boardCount', 0)}，原理图器件 {evidence.get('schematicComponents', 0)}，"
+            f"PCB 器件 {evidence.get('pcbComponents', 0)} -> {out}"
+        )
+        return 0
+
+    if args.command == "instances":
+        import json as _json
+        from .instances import build_instance_index, index_projection
+        from .cpl import parse_cpl
+
+        bom_path = Path(args.bom)
+        if not bom_path.exists():
+            print(f"[EasyBOM] BOM 不存在：{bom_path}")
+            return 2
+        items = load_bom(bom_path)
+        snapshot = None
+        if args.snapshot:
+            snapshot = _json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
+        cpl_rows = None
+        if args.cpl:
+            cpl_rows = list(parse_cpl(args.cpl).rows)
+        index = build_instance_index(items, snapshot, cpl_rows=cpl_rows,
+                                     project_id=args.project_id, variant=args.variant)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(_json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        if args.json:
+            print(_json.dumps(index_projection(index), ensure_ascii=False, indent=2))
+        elif not args.output:
+            s = index.get("summary") or {}
+            print(
+                f"[EasyBOM] 实例 {s.get('instanceCount', 0)} 个，BOM 行 {s.get('bomRowCount', 0)}，"
+                f"已映射 {s.get('mappedBomRowCount', 0)}；歧义位号 "
+                f"{', '.join(s.get('ambiguousDesignators') or []) or '无'}"
+            )
+        elif not args.json:
+            s = index.get("summary") or {}
+            print(f"[EasyBOM] 实例索引 {s.get('instanceCount', 0)} 个 -> {args.output}")
+        return 0
 
     if args.command == "verify":
         import json as _json

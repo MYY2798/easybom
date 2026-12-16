@@ -47,3 +47,11 @@ easybom doctor
 - 勾选「复用本次供应链结果」可复用本机立创商城缓存，不会重新联网；
 - 概览展示六项可信度指标（身份匹配率、设计要求完整率、目录参数完整率、可比较率、核对完成率、符合率），旧覆盖率仅作兼容参考；
 - 检查项明细可按状态筛选，并可导出未完成清单 CSV。
+
+## v0.6.2 工程实例同步与 EDA 深化
+
+- 从 EDA 工程采集统一快照（原理图图页 + PCB 器件 + 板信息），生成每个位号的统一实例索引（支持 BOM 一行多位号拆分、多板同位号歧义标记）。
+- 工程修改后自动检测变化并逐字段列出前后值，旧结果标记 Stale；页面提供「重新核对相关器件」（增量）与「全量重新审计」。
+- 增量复审保留未受影响行问题并重映射 BOM 行号，全局规则全量重算，与全量结果不一致时自动回退。
+- 问题支持人工豁免/恢复，问题状态 Open / Resolved / Changed / Stale / Removed / Waived / Unverified；多标签页/多工程状态按 auditId 隔离。
+- CLI：`easybom project-snapshot 工程.eprj3 -o snapshot.json`、`easybom instances BOM --snapshot snapshot.json -o instances.json`。

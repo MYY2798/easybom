@@ -174,3 +174,10 @@
 - 已完成（任务 H Benchmark）：新增 `REG-verify-all-rules`（20 条、18 规则全覆盖）与 `REG-verify-clean`（零误报）；`VERIFY_RULE_LEVELS` 纳入统一评测，9/9 案例 TP 60 / FP 0 / FN 0，无回退，新增 `benchmark/baselines/v0.6.1.json`。
 - 测试：新增 `tests/test_v061_verify_upgrade.py` 12 条；全量 pytest `313 passed`；Playwright 页面实测记录见 DEV_LOG。
 - 遗留问题：成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 仍待后续版本。
+
+## 13. v0.6.2 工程实例同步与问题定位深化（2026-12-16）
+
+- 已完成：统一器件实例模型（`easybom/instances.py`：BOM 多位号拆实例、原理图/PCB/BOM/CPL/采购关联、角色与装配方式推断、多板歧义）；EDA 工程快照只读导出（`tools/export_project_snapshot.js`、`bridge.load_project_snapshot`、CLI `project-snapshot` / `instances`）；工程修改检测与逐字段差异、Stale 标记、快速复审（局部规则增量 + 全局规则全量 + 全量一致性校验/回退/行号重映射）；问题状态生命周期与人工豁免；多工程按 auditId 隔离。
+- 接口与页面：新增 `GET /api/project/instances`、`POST /api/project/snapshot`、`POST /api/project/recheck`、`POST /api/issue-status`；审计台结果区新增「工程实例与修改同步」面板（刷新快照、重新核对相关器件、全量重新审计、问题状态标签与豁免按钮）。
+- 测试：新增 `tests/test_v062_project_sync.py` 9 条；全量 pytest 322 passed；Playwright + mock EDA 页面实测通过。
+- 遗留问题：真实 EDA 工程快照采集尚需在已启动的嘉立创 EDA 专业版实测；v0.6.3 多源工程一致性、v0.6.5 生产交付中心待继续。

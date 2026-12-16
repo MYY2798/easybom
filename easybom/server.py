@@ -79,6 +79,16 @@ from .rules import (
 )
 from .server_page import PAGE_HTML
 from .supplier import collect_part_numbers
+from .instances import (
+    build_instance_index,
+    compare_snapshots,
+    compute_issue_statuses,
+    detect_changes,
+    index_projection,
+    normalize_snapshot,
+    quick_recheck,
+    summarize_changes_for_ui,
+)
 
 # 只允许这几种后缀写临时文件；其余一律当 CSV 处理，避免路径注入。
 _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
@@ -171,6 +181,19 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
         f"{key}|{stamp}|{time.time_ns()}".encode("utf-8")
     ).hexdigest()[:10].upper()
     with _LOCK:
+        base_snapshot = normalize_snapshot({
+            "projectName": str((context or {}).get("projectName") or key),
+            "projectId": str((context or {}).get("projectId") or ""),
+            "variant": str((context or {}).get("variant") or "STANDARD"),
+            "revision": str((context or {}).get("revision") or ""),
+            "source": "context",
+            "boards": (context or {}).get("boards") if isinstance((context or {}).get("boards"), list) else [],
+        })
+        instance_index = build_instance_index(items, base_snapshot)
+        empty_change = detect_changes(None, instance_index)
+        empty_change["changed"] = False
+        current_payload_issues = [_issue_payload(i) for i in issues]
+        issue_statuses = compute_issue_statuses([], current_payload_issues, stale=False)
         entry = {
             "name": key,
             "auditId": audit_id,
@@ -187,11 +210,20 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "lastFix": None,
             "lastUndo": None,
             "at": stamp,
+            # v0.6.2：工程快照 / 统一实例索引 / 变化同步 / 问题生命周期状态
+            "projectSnapshot": base_snapshot,
+            "instanceIndex": instance_index,
+            "changeReport": empty_change,
+            "stale": False,
+            "waivedIssues": {},
+            "previousIssues": [],
+            "issueStatuses": issue_statuses,
         }
         _SESSIONS[key] = entry
         _AUDIT_SESSIONS[audit_id] = entry
         payload["auditId"] = audit_id
         payload["context"] = dict(context or {})
+        payload["project"] = _project_payload(entry)
         try:
             if isinstance(payload.get("fix"), dict):
                 payload["fix"]["auditId"] = audit_id
@@ -203,6 +235,302 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
         del history[:-_HISTORY_LIMIT]  # 只留最近几次，够做改版对比就行
         _CURRENT["key"] = key
     return audit_id
+
+
+def _project_payload(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """v0.6.2：页面/接口共用的工程上下文摘要。"""
+    index = entry.get("instanceIndex") or {}
+    snapshot = entry.get("projectSnapshot") or {}
+    report = entry.get("changeReport") or {}
+    statuses = entry.get("issueStatuses") or {}
+    return {
+        "projectName": index.get("projectName") or snapshot.get("projectName") or entry.get("name") or "",
+        "projectId": index.get("projectId") or snapshot.get("projectId") or "",
+        "variant": index.get("variant") or snapshot.get("variant") or "STANDARD",
+        "revision": index.get("revision") or snapshot.get("revision") or "",
+        "snapshotDigest": index.get("snapshotDigest") or snapshot.get("digest") or "",
+        "snapshotSource": snapshot.get("source") or "",
+        "stale": bool(entry.get("stale")),
+        "instanceSummary": index.get("summary") or {},
+        "changeReport": report,
+        "changeSummary": summarize_changes_for_ui(report),
+        "issueStatusCounts": statuses.get("counts") or {},
+        "issueStatuses": statuses.get("statuses") or {},
+        "waivedCount": len(entry.get("waivedIssues") or {}),
+    }
+
+
+def _snapshot_component_count(snapshot: Optional[Dict[str, Any]]) -> int:
+    total = 0
+    for board in (snapshot or {}).get("boards") or []:
+        for page in board.get("pages") or []:
+            total += len(page.get("components") or [])
+        total += len((board.get("pcb") or {}).get("components") or [])
+    return total
+
+
+def _active_session_or_error() -> Dict[str, Any]:
+    entry = _active_entry()
+    if not entry:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    return entry
+
+
+def _issue_payloads_from_entry(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    payload = entry.get("payload") or {}
+    issues = payload.get("issues")
+    if isinstance(issues, list):
+        return issues
+    return [_issue_payload(i) for i in entry.get("issues") or []]
+
+
+def _sync_snapshot_for_entry(entry: Dict[str, Any], raw_snapshot: Any,
+                             *, source: str = "eda_page") -> Dict[str, Any]:
+    """把页面/CLI 采集的工程快照同步到当前审计会话，并比较是否发生工程修改。"""
+    snapshot = normalize_snapshot(raw_snapshot, source=source)
+    items = list(entry.get("items") or [])
+    latest_index = build_instance_index(items, snapshot)
+    audited_snapshot = entry.get("auditedSnapshot") or entry.get("projectSnapshot") or {}
+    audited_index = entry.get("auditedIndex") or entry.get("instanceIndex")
+    baseline = _snapshot_component_count(audited_snapshot) == 0
+    if baseline:
+        # 审计时只有工程名字/图页名字（没有器件级快照）：第一次采集作为基线，不判过期
+        report = detect_changes(None, latest_index)
+        report["changed"] = False
+        report["baseline"] = True
+        entry["auditedSnapshot"] = snapshot
+        entry["auditedIndex"] = latest_index
+        entry["stale"] = False
+    else:
+        report = detect_changes(audited_index, latest_index)
+        report["baseline"] = False
+        entry["stale"] = bool(report.get("changed"))
+    entry["projectSnapshot"] = snapshot
+    entry["instanceIndex"] = latest_index
+    entry["changeReport"] = report
+    previous_payloads = entry.get("previousIssues") or []
+    current_payloads = _issue_payloads_from_entry(entry)
+    # v0.6.2：首次采集仅是建立基线，不应把全部当前问题误标为「已变化」。
+    status_report = report
+    if report.get("baseline"):
+        status_report = {**report, "affectedDesignators": [], "removedDesignators": []}
+    entry["issueStatuses"] = compute_issue_statuses(
+        previous_payloads, current_payloads, change_report=status_report,
+        waived=entry.get("waivedIssues"), stale=bool(entry.get("stale")),
+    )
+    entry["payload"]["project"] = _project_payload(entry)
+    return report
+
+
+def sync_project_snapshot(req: Dict[str, Any]) -> Dict[str, Any]:
+    """POST /api/project/snapshot：接收工程快照，比较变化并标记旧结果 Stale。"""
+    entry = _active_session_or_error()
+    raw = req.get("snapshot")
+    if raw is None and isinstance(req.get("snapshotBase64"), str):
+        try:
+            raw = json.loads(base64.b64decode(req["snapshotBase64"]).decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"工程快照解码失败：{exc}") from exc
+    if raw is None:
+        raise ValueError("缺少工程快照 snapshot")
+    with _LOCK:
+        report = _sync_snapshot_for_entry(entry, raw, source=str(req.get("source") or "eda_page"))
+        state = get_project_state()
+    return {
+        "ok": True,
+        "auditId": entry.get("auditId", ""),
+        "project": state["project"],
+        "changeReport": report,
+        "changeSummary": summarize_changes_for_ui(report),
+        "stale": bool(entry.get("stale")),
+        "instanceSummary": (entry.get("instanceIndex") or {}).get("summary") or {},
+        "issueStatuses": entry.get("issueStatuses") or {},
+    }
+
+
+def get_project_state() -> Dict[str, Any]:
+    """当前会话的工程上下文：实例索引摘要 + 变化报告 + 问题状态。"""
+    with _LOCK:
+        entry = _active_entry() or {}
+        project = _project_payload(entry)
+        return {
+            "auditId": entry.get("auditId", ""),
+            "project": project,
+            "changeReport": entry.get("changeReport") or {},
+            "changeSummary": project.get("changeSummary") or "",
+            "stale": bool(entry.get("stale")),
+            "issueStatuses": entry.get("issueStatuses") or {},
+            "index": index_projection(entry.get("instanceIndex")),
+        }
+
+
+def _parse_items_from_text(text: str, name: str = "BOM.csv") -> List[BomItem]:
+    payload = str(text or "")
+    if not payload.strip():
+        raise ValueError("bomText 为空")
+    suffix = Path(name or "BOM.csv").suffix.lower()
+    if suffix not in _ALLOWED_SUFFIX:
+        suffix = ".csv"
+    with tempfile.TemporaryDirectory(prefix="easybom-recheck-") as tmp:
+        path = Path(tmp) / ("upload" + suffix)
+        path.write_text(payload, encoding="utf-8")
+        items = load_bom(path)
+        for item in items:
+            item.source_file = name or "BOM.csv"
+        return items
+
+
+def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
+    """POST /api/project/recheck：按受影响位号增量复审，或全量重新审计。
+
+    增量结果会与全量离线审计做一致性对照；不一致时自动回退全量结果。
+    供应链在线模式或显式 ``mode=full`` 时直接走全量重审（复用缓存，不重复造逻辑）。
+    """
+    entry = _active_session_or_error()
+    with _LOCK:
+        snapshot_raw = req.get("snapshot")
+        if snapshot_raw is not None:
+            _sync_snapshot_for_entry(entry, snapshot_raw,
+                                     source=str(req.get("source") or "eda_page"))
+        new_items = None
+        if isinstance(req.get("bomText"), str) and req["bomText"].strip():
+            new_items = _parse_items_from_text(req["bomText"], str(req.get("bomName") or entry.get("name") or "BOM.csv"))
+        items = new_items if new_items is not None else list(entry.get("items") or [])
+        if not items:
+            raise ValueError("当前会话没有物料，请先审计 BOM")
+
+        # 如果只收到新 BOM 文本（没有新快照），用当前快照重建实例索引并比较差异
+        latest_snapshot = entry.get("projectSnapshot") or {"projectName": entry.get("name") or "", "boards": []}
+        latest_index = build_instance_index(items, latest_snapshot)
+        audited_index = entry.get("auditedIndex") or entry.get("instanceIndex")
+        change_report = entry.get("changeReport") or {}
+        if new_items is not None:
+            change_report = detect_changes(audited_index, latest_index)
+            entry["instanceIndex"] = latest_index
+            entry["changeReport"] = change_report
+            entry["stale"] = bool(change_report.get("changed")) or bool(entry.get("stale"))
+
+        requested_refs = req.get("designators")
+        if isinstance(requested_refs, list) and requested_refs:
+            changed_refs = [str(x).strip().upper() for x in requested_refs if str(x).strip()]
+        else:
+            changed_refs = list(change_report.get("affectedDesignators") or [])
+            # 如果没有任何快照变化但用户点“重新核对相关器件”，默认全量更安全
+        mode = str(req.get("mode") or ("affected" if changed_refs else "full")).lower()
+        if req.get("full") is True:
+            mode = "full"
+        if entry.get("lcsc"):
+            mode = "full"
+        if mode == "affected" and not changed_refs:
+            mode = "full"
+
+        previous_issues = list(entry.get("issues") or [])
+        previous_payloads = _issue_payloads_from_entry(entry)
+        recheck_meta: Dict[str, Any] = {"mode": mode, "affectedDesignators": changed_refs}
+        if mode == "affected":
+            full_issues = _filter_issues(audit_items(items, rule_pack=entry.get("rule_pack", "")))
+            result = quick_recheck(
+                items, previous_issues, changed_refs,
+                rule_pack=entry.get("rule_pack", ""), provider=None,
+                full_issues=full_issues, verify_full=False,
+            )
+            issues = _filter_issues(result["issues"])
+            recheck_meta.update({
+                "affectedRows": result.get("affectedRows") or [],
+                "globalRules": result.get("globalRules") or [],
+                "consistentWithFull": result.get("consistentWithFull", True),
+                "fallbackFull": result.get("fallbackFull", False),
+                "keptCount": result.get("keptCount", 0),
+                "recomputedLocalCount": result.get("recomputedLocalCount", 0),
+                "recomputedGlobalCount": result.get("recomputedGlobalCount", 0),
+                "newIssueCount": result.get("newIssueCount", 0),
+                "resolvedIssueCount": result.get("resolvedIssueCount", 0),
+            })
+        else:
+            raw_issues, supply = _audit_with_supply(items, bool(entry.get("lcsc")), entry.get("rule_pack", ""))
+            issues = _filter_issues(raw_issues)
+            entry["supply"] = supply
+            recheck_meta.update({
+                "affectedRows": [], "globalRules": [], "consistentWithFull": True,
+                "fallbackFull": False, "newIssueCount": None, "resolvedIssueCount": None,
+            })
+
+        payload = build_payload(
+            items, issues, entry.get("name") or "当前工程", ai_adapter.MODE_OFFLINE,
+            supply=entry.get("supply") or {}, rule_pack=entry.get("rule_pack") or "",
+            context=entry.get("context") or {},
+        )
+        payload["auditId"] = entry.get("auditId", "")
+        if isinstance(payload.get("fix"), dict):
+            payload["fix"]["auditId"] = entry.get("auditId", "")
+
+        issue_statuses = compute_issue_statuses(
+            previous_payloads, payload.get("issues") or [],
+            change_report=change_report, waived=entry.get("waivedIssues"), stale=False,
+        )
+        entry.update({
+            "items": items,
+            "issues": issues,
+            "payload": payload,
+            "text": str(req.get("bomText")) if new_items is not None else entry.get("text", ""),
+            "previousIssues": previous_payloads,
+            "issueStatuses": issue_statuses,
+            "auditedSnapshot": latest_snapshot,
+            "auditedIndex": latest_index,
+            "instanceIndex": latest_index,
+            "changeReport": change_report,
+            "lastChangeReport": change_report,
+            "stale": False,
+        })
+        payload["project"] = _project_payload(entry)
+        payload["issueStatuses"] = issue_statuses
+        history = _HISTORY.setdefault(entry.get("name") or _session_key(entry.get("name", "")), [])
+        if history:
+            history[-1]["items"] = items
+            history[-1]["issues"] = list(issues)
+            history[-1]["text"] = entry.get("text", "")
+        result_payload = dict(payload)
+        result_payload["recheck"] = {
+            **recheck_meta,
+            "changeReport": change_report,
+            "changeSummary": summarize_changes_for_ui(change_report),
+            "stale": False,
+            "issueCount": len(issues),
+            "errorCount": sum(1 for i in issues if i.level == "Error"),
+            "warningCount": sum(1 for i in issues if i.level == "Warning"),
+            "infoCount": sum(1 for i in issues if i.level == "Info"),
+        }
+        result_payload["project"] = _project_payload(entry)
+        result_payload["issueStatuses"] = issue_statuses
+        return result_payload
+
+
+def set_issue_status(req: Dict[str, Any]) -> Dict[str, Any]:
+    """POST /api/issue-status：人工标记问题豁免/恢复，返回最新生命周期状态。"""
+    entry = _active_session_or_error()
+    finding = str(req.get("findingId") or "").strip()
+    if not finding:
+        raise ValueError("缺少 findingId")
+    status = str(req.get("status") or "").strip().lower()
+    with _LOCK:
+        waived = dict(entry.get("waivedIssues") or {})
+        if status in {"waived", "waive", "豁免"}:
+            waived[finding] = {"note": str(req.get("note") or "人工标记豁免"), "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        else:
+            waived.pop(finding, None)
+        entry["waivedIssues"] = waived
+        entry["issueStatuses"] = compute_issue_statuses(
+            entry.get("previousIssues") or [], _issue_payloads_from_entry(entry),
+            change_report=entry.get("changeReport"), waived=waived,
+            stale=bool(entry.get("stale")),
+        )
+        entry["payload"]["project"] = _project_payload(entry)
+        entry["payload"]["issueStatuses"] = entry["issueStatuses"]
+        return {
+            "ok": True,
+            "issueStatuses": entry["issueStatuses"],
+            "project": _project_payload(entry),
+        }
 
 
 def _item_payload(item: BomItem) -> Dict[str, Any]:
@@ -1576,6 +1904,9 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     "benchmark": True,
                     "doctor": True,
                     "verify": True,
+                    "project_sync": True,
+                    "instance_index": True,
+                    "quick_recheck": True,
                 },
             })
             return
@@ -1592,6 +1923,13 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "还没有参数核对结果"})
                 return
             self._json(200, result)
+            return
+        if path in ("/api/project/instances", "/api/project/state", "/api/issue-statuses"):
+            state = get_project_state()
+            if not state.get("auditId"):
+                self._json(404, {"error": "还没有审计结果"})
+                return
+            self._json(200, state)
             return
         if path.startswith("/api/verifications/"):
             # v0.6.1：按 verificationId 取回整次结果或指定证据，避免仅凭 EV 编号跨任务串证据
@@ -1747,6 +2085,45 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     return
                 payload = audit_bytes(data, name, raw_mode, lcsc=lcsc, rule_pack=rule_pack)
                 self._json(200, payload)
+                return
+
+            if parsed.path == "/api/project/snapshot":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}")
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                self._json(200, sync_project_snapshot(req))
+                return
+
+            if parsed.path == "/api/project/recheck":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}") if body else {}
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                self._json(200, recheck_project(req))
+                return
+
+            if parsed.path == "/api/issue-status":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}")
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                self._json(200, set_issue_status(req))
                 return
 
             if parsed.path == "/api/catalog/import":

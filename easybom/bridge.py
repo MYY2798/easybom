@@ -484,6 +484,55 @@ def export_project_bom_from_primitives(
     return items, evidence
 
 
+def load_project_snapshot(
+    project_path: str | Path,
+    headless: bool = True,
+    close_after: bool = True,
+    include_pcb: bool = True,
+    variant: str = "STANDARD",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """v0.6.2：只读导出工程器件实例快照（原理图图页 + PCB 器件）。
+
+    返回 ``(snapshot, evidence)``。快照可用于构建统一实例索引、比较工程修改前后变化，
+    以及 v0.6.3 多源一致性检查；不修改工程内容。
+    """
+    session = open_project(project_path, headless=headless)
+    session_id = session["sessionId"]
+    evidence: Dict[str, Any] = {
+        "sessionId": session_id, "reused": session.get("reused", False),
+        "origin": session.get("origin", ""), "projectPath": str(project_path),
+        "closed": False,
+    }
+    try:
+        wait_ready(session_id, project_path)
+        value = invoke_script(session_id, "export_project_snapshot.js", {
+            "includePcb": bool(include_pcb), "variant": variant,
+        })
+        evidence["diagnostics"] = value.get("diagnostics") or {}
+        evidence["pageCount"] = len((value.get("diagnostics") or {}).get("pages") or [])
+        snapshot = value
+        evidence["projectName"] = snapshot.get("projectName") or ""
+        evidence["projectId"] = snapshot.get("projectId") or ""
+        evidence["boardCount"] = len(snapshot.get("boards") or [])
+        evidence["schematicComponents"] = sum(
+            len(page.get("components") or [])
+            for board in snapshot.get("boards") or []
+            for page in board.get("pages") or []
+        )
+        evidence["pcbComponents"] = sum(
+            len((board.get("pcb") or {}).get("components") or [])
+            for board in snapshot.get("boards") or []
+        )
+    finally:
+        if close_after and session.get("created_here"):
+            try:
+                close_session(session_id, destroy=True)
+                evidence["closed"] = True
+            except RuntimeError:
+                evidence["closed"] = False
+    return snapshot, evidence
+
+
 def load_package_bom(
     package_path: str | Path,
     output_csv: str | Path,

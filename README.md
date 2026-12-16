@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.1 推荐）
+## Windows 一键安装（v0.6.2 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.1-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.1-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.0.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.2-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.2-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.2.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.1.eext
+#    release/easybom_v0.6.2.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.1.eext
+#    产物：build/easybom_v0.6.2.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.1.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.2.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,16 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.2 统一工程实例、修改同步与增量复审
+
+- **统一器件实例模型**：新增 `easybom/instances.py`，把 BOM 一行多个位号拆成独立实例，每个实例关联 `instanceId / projectId / boardId / variant / designator` 以及原理图 `sheetId+componentId`、PCB `componentId/层别/坐标/角度`、BOM 行号、CPL 行与采购料号；多板同位号保留全部候选并标记 `component_identity_ambiguous`，不默认选板。
+- **角色与装配方式**：自动识别电气元器件、测试点、机械器件、安装孔、光学定位点、文档对象与 SMT / THT / 手焊 / 机械装配 / 外购组件 / DNP / 选装，为 v0.6.3 多源一致性打底。
+- **EDA 快照采集**：新增 `easybom project-snapshot <工程.eprj3> -o snapshot.json`（只读遍历原理图图页与 PCB 器件）与 `easybom instances BOM --snapshot snapshot.json -o instances.json`；扩展页面新增「刷新工程快照」按钮，直接扫描当前工程生成同一结构快照。
+- **工程变化同步**：再次采集快照时比较增删改并返回变更位号与逐字段前后值；检测到修改后旧审计结果标记 **Stale**，页面顶部横幅提示「本次工程修改涉及 N 个位号」，提供「重新核对相关器件」「全量重新审计」。
+- **增量复审**：只重算受影响 BOM 行 + 全量重算全局规则（位号重复/跳号/同料号冲突等），并与全量离线审计做一致性对照，不一致时自动回退全量结果；API `POST /api/project/snapshot`、`POST /api/project/recheck`。
+- **问题生命周期与多工程隔离**：问题按 `Open / Resolved / Changed / Stale / Removed / Waived / Unverified` 管理，页面支持人工「标记豁免 / 恢复待处理」；会话按 `auditId` 隔离，多工程/多标签页切换互不覆盖（`GET /api/project/instances`、`POST /api/issue-status`）。
+- **发行包同步**：`EasyBOM-Setup-v0.6.2-x64.exe`、`EasyBOM-Portable-v0.6.2-x64.zip`、`easybom_v0.6.2.eext` 从 v0.6.2 源码重建。
 
 ### v0.6.1 参数可信度、目录导入与 Benchmark 升级
 
