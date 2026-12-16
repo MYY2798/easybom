@@ -261,3 +261,5 @@
 - 测试结果：新增 `tests/test_web_ai.py` 4 条（页面不再含手动粘贴控件、`/api/ai/web` 生成并写回八列表、登录超时返回 408、本地 mock DeepSeek 页面用真实 Edge 无头跑通「填词→回车→HTML 表格转 Markdown→解析」）；全量 `234 passed`。本机实测：问题板 problem_board 离线审计后点模式②，4.7 秒生成 12 行 AI 审计表，估算 ¥0.0036；真实 DeepSeek 登录页判定与登录超时错误分支也跑通。
 - 版本/文档：版本升到 v0.3.2（`__init__.py` / `pyproject.toml` / `extension.json`），`playwright>=1.40` 加入依赖；README 三档模式表与说明改为「AI 一键分析」并说明 0 元网页版与 Key 直连的差异；重建并替换预打包 `release/easybom_v0.3.2.eext`。
 - 遗留问题：真实登录态下的 DeepSeek 对话抓取目前靠本地 mock 页面回归 + 官网前端脚本中的 `.ds-markdown` 类名/输入框 placeholder 佐证，本机没有可用登录账号做端到端实跑；如 DeepSeek 网页版改版，输入框/回复容器选择器可能需要同步调整。无 Key 首次使用需在弹出窗口扫码登录一次。
+
+- CI 修复（v0.3.3）：`Test #27` 在 GitHub Ubuntu runner 失败在 `test_browser_automation_against_mock_deepseek_page` —— 原先把「浏览器启动 + 页面打开」计入 20 秒回复超时，runner 冷启动 Chrome 较慢时还没真正等回复就耗尽预算，报「发送提示词后没等到 DeepSeek 回复」。改为回复等待单独计时（发送后起算 `timeout_s`），浏览器启动/登录不再挤占 AI 生成等待时间；新增 `EASYBOM_WEB_OPEN_WAIT`（测试缩短打开等待）与 `EASYBOM_WEB_CHANNEL`（可强制 Edge/Chrome 通道）环境变量；超时错误区分「没发出去」和「没等到回复」。本地 `234 passed`，GitHub Actions run `49751846358` 通过；版本升到 v0.3.3 并重建 `release/easybom_v0.3.3.eext`。
