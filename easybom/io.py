@@ -124,13 +124,18 @@ def _row_to_item(row: Dict[str, Any], mapping: Dict[str, str], source_file: str,
 
 
 def _read_csv_text(path: Path) -> str:
-    """兼容 EDA 导出的 UTF-16/UTF-8 BOM 文件。"""
+    """兼容 EDA 导出的 UTF-16/UTF-8 BOM，以及中文 Excel 另存出来的 GBK/GB18030 CSV。"""
     data = path.read_bytes()
     if data.startswith(b"\xff\xfe"):
         return data.decode("utf-16-le").lstrip("\ufeff")
     if data.startswith(b"\xfe\xff"):
         return data.decode("utf-16-be").lstrip("\ufeff")
-    return data.decode("utf-8-sig")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # 中文 Windows 用 Excel 另存的 CSV 经常是 GBK/GB18030；回退一次再试，
+        # 仍解不开就照常抛出——宁可报错，也不要把乱码送进审计。
+        return data.decode("gb18030")
 
 
 def load_csv(path: Path) -> List[BomItem]:

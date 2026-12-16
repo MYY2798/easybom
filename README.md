@@ -38,10 +38,10 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.2.2.eext
+#    release/easybom_v0.2.3.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.2.2.eext
+#    产物：build/easybom_v0.2.3.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
@@ -79,6 +79,7 @@ easybom serve --no-open
 ### 本项目做
 - BOM 字段完整性与一致性审计：位号重复/跳号/前缀不符/格式非法、缺参数、缺封装、缺料号、数量异常、数量与位号数不一致、同料号重复行与封装冲突；
 - 多工程物料汇总归并；
+- 目录级批量审计（`audit-dir`）：递归扫描一个目录里的全部 CSV/XLSX BOM，逐文件跑离线规则，出一张「文件 → 行数 → E/W/I → 主要问题 → 规则排行」的汇总表；单个文件读不了只记失败原因，不打断整批（读取失败时退出码为 1）；
 - 两版 BOM 改版对比，并按风险分级：删除物料、封装变化、料号变化为高风险，参数值与数量突变为中风险，新增物料为提示，报告中先列高风险项；
 - 分类数量/金额统计与缺料预警；
 - 单行采购核对表 CSV 与多板归并清单 CSV（UTF-8 BOM，可直接用 Excel 打开）；核对表按核对动作排列（序号 / 位号 / 数量 / 分类 / 参数值 / 封装 / 制造商 / 料号 / 最高等级 / 待确认项 / 建议动作 / 原始行号 / 来源文件），规则名用中文并在括号内保留规则键，右侧直接给可执行动作（如「补封装」「按起订量凑单或换供应商」），空值统一写作「—」，可直接当待办清单用；
@@ -101,7 +102,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 跑离线回归测试，预期 173 passed
+# 跑离线回归测试，预期 179 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -124,6 +125,9 @@ python -m easybom diff cases/demo_all_v1.csv cases/demo_all_v2.csv -o output/dem
 
 # 多板汇总：按料号/参数归并数量，输出分类统计与归并清单
 python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.md
+
+# 批量审计一个目录：递归扫全部 CSV/XLSX，出一张汇总表（行数 / E·W·I / 主要问题 / 规则排行）
+python -m easybom audit-dir output/.bridge -o output/batch_summary.md --details output/batch_reports
 
 # 归并清单导出 CSV（分类/参数值/封装/料号/位号/数量/估算金额/来源工程，UTF-8 BOM）
 python -m easybom merge cases/clean_minimal_board.csv cases/problem_board.csv -o output/merged.csv
@@ -283,7 +287,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`162 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`179 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -295,7 +299,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 173 passed
+pytest -q                      # 预期 179 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

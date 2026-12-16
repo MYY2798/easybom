@@ -109,6 +109,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="供应链目录 JSON（可选）；传了才把供应链规则并入待确认项",
     )
 
+    # 批量审计：一个目录里的全部 BOM 一次性体检，出一张汇总表。
+    audit_dir = subparsers.add_parser(
+        "audit-dir", help="批量审计目录下的全部 BOM（CSV/XLSX），出汇总表"
+    )
+    audit_dir.add_argument("directory", help="BOM 所在目录（递归扫描 .csv / .xlsx）")
+    audit_dir.add_argument("-o", "--output", help="汇总报告输出路径，默认打印到终端")
+    audit_dir.add_argument(
+        "--details",
+        help="把每个文件的离线审计报告写到该目录（可选，按相对路径镜像）",
+    )
+    audit_dir.add_argument(
+        "--catalog",
+        help="供应链目录 JSON（可选）；不传则只跑离线规则",
+    )
+
     # 从嘉立创 EDA 工程（.eprj3）直接审计：桥接导出 BOM 后复用 audit 流程。
     project = subparsers.add_parser(
         "audit-project", help="从嘉立创 EDA 工程（.eprj3）直接审计"
@@ -236,6 +251,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         issues = audit_items(items, provider=provider)
         _write_output(build_checklist_csv(items, issues), args.output)
         return 0
+
+    if args.command == "audit-dir":
+        # 批量审计：目录里每个 CSV/XLSX 各跑一遍离线规则，汇总成一张表。
+        from .batch import audit_directory, batch_report, single_file_report
+
+        root = Path(args.directory)
+        if not root.is_dir():
+            print(f"[EasyBOM] 目录不存在：{root}")
+            return 2
+        provider = open_provider(getattr(args, "catalog", None))
+        results = audit_directory(root, provider=provider)
+        if not results:
+            print(f"[EasyBOM] 目录下没有找到 BOM 文件（.csv / .xlsx）：{root}")
+            return 2
+
+        _write_output(batch_report(results, root), args.output)
+
+        if args.details:
+            # 单文件报告按相对路径镜像存放（board.csv → board.csv.md），避免不同子目录同名互相覆盖。
+            details_dir = Path(args.details)
+            for result in results:
+                if not result.ok:
+                    continue
+                target = details_dir / (result.rel_path + ".md")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(single_file_report(result), encoding="utf-8")
+
+        failed = [r for r in results if not r.ok]
+        print(
+            f"[EasyBOM] 批量审计 {len(results)} 个 BOM：成功 {len(results) - len(failed)}，"
+            f"读取失败 {len(failed)}"
+        )
+        if args.output:
+            print(f"[EasyBOM] 汇总报告：{args.output}")
+        if args.details:
+            print(f"[EasyBOM] 单文件报告目录：{args.details}")
+        return 1 if failed else 0
 
     if args.command == "audit-project":
         # 延迟导入：桥接层依赖本机 lceda-pro 安装，仅在该子命令下才需要。

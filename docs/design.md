@@ -61,19 +61,19 @@ EDA 工程 / BOM 文件
 
 ## 4. 审计规则分级
 
-- **Error（必须处理）**：位号重复（`duplicate_designator`，多板/多页下的判定边界见 4.3）、数量为负（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
-- **Warning（建议确认）**：占位料号未回填、缺制造商料号、缺封装、缺参数值、Comment 与 Value 不一致、位号跳号、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、封装族与器件类别矛盾（`footprint_category_mismatch`）、位号格式非法（`invalid_designator`）、零数量未标注 DNP/选装（`zero_qty_unmarked`）、替代料缺批准状态与适用条件（`alternative_missing_condition`）、料号疑似只写系列名缺完整后缀（`mpn_series_only`）；
-- **Info（提示）**：缺供应商料号、未识别分类、位号前缀与器件分类不符（`designator_prefix_mismatch`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）、已标注 DNP/选装的装配变体（`dnp_marked`）、电阻电容关键参数不完整（`param_spec_missing`）、极性器件未注明方向（`polarity_note_missing`）。
+- **Error（必须处理，3 条）**：位号重复（`duplicate_designator`，多板/多页下的判定边界见 4.3）、数量为负（`quantity_invalid`）、料号/供应商料号/参数/名称全部缺失导致无法采购（`missing_purchase_info`）；
+- **Warning（建议确认，13 条）**：占位料号未回填（`unresolved_placeholder`）、没有任何可采购料号（`purchase_key_missing`，既无制造商料号也无供应商编号）、缺封装（`missing_footprint`）、缺参数值（`missing_value`）、Comment 与 Value 不一致（`comment_value_mismatch`）、数量与位号个数不一致（`quantity_ref_mismatch`）、数量列填了内容但解析不出数字（`quantity_unparseable`）、同料号挂到不同封装族（`mpn_conflict`）、封装族与器件类别矛盾（`footprint_category_mismatch`）、位号格式非法（`invalid_designator`）、零数量未标注 DNP/选装（`zero_qty_unmarked`）、替代料缺批准状态与适用条件（`alternative_missing_condition`）、料号疑似只写系列名缺完整后缀（`mpn_series_only`）；
+- **Info（提示，9 条）**：单缺制造商料号（`missing_manufacturer_pn`，已有供应商编号可下单）、缺供应商料号（`missing_supplier_pn`）、未识别分类（`missing_category`）、位号前缀与器件分类不符（`designator_prefix_mismatch`）、位号跳号（`designator_gap`）、相同料号/参数/封装可合并多行（`duplicate_part_row`）、已标注 DNP/选装的装配变体（`dnp_marked`）、阻容/继电器/蜂鸣器关键参数不完整（`param_spec_missing`）、极性器件未注明方向（`polarity_note_missing`，按板汇总一条）。
 
 每条问题记录：级别、规则名、涉及位号/行号、问题描述、规则兜底建议；接入大模型后由模型在报告末尾复核规则命中项、逐条给整改动作，并在问题相关物料行上列出补充观察（仅作待人工核对线索，不作定级），未接入时回退本地规则摘要。
 
-规则集带版本号（`RULESET_VERSION`），各级别条数由登记表实时计算，写进报告的来源追踪段；32 条规则各有中文名（`RULE_TITLES`）和一句建议动作（`RULE_ACTIONS`），供采购核对表使用，报告正文仍保留规则键以便追溯。
+规则集带版本号（`RULESET_VERSION`），各级别条数由登记表实时计算，写进报告的来源追踪段；每条规则（含 8 条供应链规则）都有中文名（`RULE_TITLES`）和一句建议动作（`RULE_ACTIONS`），供采购核对表使用，报告正文仍保留规则键以便追溯。
 
 ### 4.1 两层审计结构
 
 审计分两层，互不阻塞：
 
-1. **离线规则层（始终运行）**：不依赖任何外部服务，24 条规则只读 BOM 文本；
+1. **离线规则层（始终运行）**：不依赖任何外部服务，25 条规则只读 BOM 文本；
 2. **供应链校验层（默认关闭）**：接入数据源（商城接口或本地目录）后追加 8 条规则——料号查不到、EOL/NRND、库存不足、单一来源、官方封装与 BOM 不一致、低于起订量、无价格、非 RoHS。接口未提供的字段留空即跳过，**不把"未知"当"有问题"**。
 
 `audit_items(items, provider=None)` 的 `provider` 不传时走 `NullProvider`，结果与接入前完全一致；报告会标注「供应链校验：未启用/已启用」及核对料号数，避免读者误以为已核过库存与停产状态。

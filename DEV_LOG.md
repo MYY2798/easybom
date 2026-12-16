@@ -234,3 +234,10 @@
 - 测试结果：新增 `tests/test_real_bom_regressions.py` 11 条用例，逐条对应本轮发现的真实写法；全量 `173 passed`。
 - 文档：新增 `docs/results-20boards.md`（口径、逐条改动依据、每块板明细、规则前后对照、真实缺陷清单、未解决项），README 增「46 块真实开源板的回归结论」并指向该文档。
 - 遗留问题：合并导出的 BOM 只能提示、不能替用户拆板；`U` 当排针/LED 用这类位号规范保留 Info；焊盘/丝印/装配方向需要 PCB/DFM 数据，超出 BOM 文本能力；蜂鸣器样本为 0、继电器仅 S04 四只，等新工程验证；供应链 8 条仍用本地 catalog。
+- 联网后补记：`git push` 恢复。原因是 GitHub 走 HTTP/2 被本地网络重置（`Recv failure: Connection reset`），`git config --local http.version HTTP/1.1` 后推送成功，`4c8d529` 的 CI 为 success。
+- 技术进度：新增 `easybom audit-dir <目录>` 批量审计子命令（`easybom/batch.py`）：递归扫描全部 CSV/XLSX，逐文件跑离线规则，输出汇总表（文件 / 行数 / E·W·I / 主要问题）+ 规则命中排行（含建议动作）；`--details` 按相对路径镜像写单文件离线报告；跳过隐藏文件、`~$` 锁文件和桥接的 `pages/` 逐页中间表；单个文件读不了只记录原因、不中断整批（读失败退出码 1，目录不存在/没有 BOM 退出码 2）；批量模式不调用模型。
+- 技术进度：`_read_csv_text` 增加 GB18030 回退——中文 Windows 下 Excel 另存的 GBK CSV 之前直接 `UnicodeDecodeError`，现在能读；仍解不开才抛错。
+- 技术进度：版本升到 v0.2.3（`__init__.py` / `pyproject.toml` / `extension.json`），扩展描述里的「32 条离线规则」改为「离线 25 条规则」，重建并替换预打包 `release/easybom_v0.2.3.eext`。
+- 文档：统一过期数字——README 的 `162 passed` → `179 passed`，design.md 的规则分级清单按 v1.3.0 重写（Error 3 / Warning 13 / Info 9，含 `purchase_key_missing`、`missing_manufacturer_pn` 与 `designator_gap` 已降级）、「24/32 条」→ 25 条；results.md 标注已被 `results-20boards.md` 取代，并把 24/128 改为 25/179。
+- 测试结果：新增 `tests/test_audit_dir.py` 6 条（跳过隐藏/锁文件/pages、汇总与单文件报告落盘、坏文件不中断且退出码 1、空目录/不存在退出码 2、计数与直接审计一致、GBK CSV 可读）；全量 `179 passed`。
+- 实测：`easybom audit-dir output/.bridge -o output/audit20/bridge_dir_summary.md` 跳过 pages 后扫到 63 个 BOM，全部读成功。

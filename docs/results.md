@@ -1,6 +1,8 @@
 # EasyBOM 当前成果总览
 
 > 数据日期：2026-12-15。台账唯一真源 `cases/eda_native/manifest.json`，报告在 `output/audit/`（不入库）。
+>
+> **已被取代**：规则集 v1.3.0 对 46 块板的逐板复审见 [`docs/results-20boards.md`](results-20boards.md)（2026-12-16）；下文第 2、3 节的逐案计数是 12-15 的初版口径，以新文档为准。
 
 ## 1. 规模
 
@@ -84,13 +86,13 @@
 
 | 类别 | 内容 | 位置 |
 |---|---|---|
-| 代码 | 规则引擎 24 条离线 + 8 条供应链、AI 复核层、报告生成（MD/Docx/HTML） | `easybom/` |
+| 代码 | 规则引擎 25 条离线 + 8 条供应链、AI 复核层、报告生成（MD/Docx/HTML）、批量目录审计（`audit-dir`） | `easybom/` |
 | 桥接 | EDA CLI 会话、导入、按板导出、图元兜底 | `easybom/bridge.py`、`tools/` |
 | 台账 | 20 个工程状态 / 图页 / 物料 / 按板明细 | `cases/eda_native/manifest.json` |
 | 报告 | 项目级 20 份 + 按板 32 份，均带 DeepSeek 复核八列表 | `output/audit/` |
 | BOM | 各工程项目级与按板 CSV | `output/.bridge/` |
 | 文档 | 设计方案（含位号重复判定边界 4.3）、样例清单、验收、路线、日记 | `docs/`、`cases/SAMPLES.md`、`DEV_LOG.md` |
-| 测试 | 128 条离线回归 | `tests/` |
+| 测试 | 179 条离线回归 | `tests/` |
 
 ## 5. 已知限制
 
