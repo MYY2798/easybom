@@ -91,6 +91,13 @@ PAGE_HTML = """<!doctype html>
   .orderbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;
             padding:12px 14px;background:#f7fbff;border:1px solid #d6e6ff;border-radius:10px}
   .orderbar .t{font-weight:600}
+  /* 供应链校验（立创商城实时查询）：默认关闭，勾上才联网；结果区顶部回显核对进度 */
+  .supplybar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;
+             padding:9px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fafbfc}
+  .supplybar.on{border-style:solid;border-color:#bcd4ff;background:#f0f6ff}
+  .supplybar label{display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600}
+  .supplyline{margin:-2px 0 14px;padding:9px 12px;border:1px solid #cfe0ff;background:#f7fbff;
+              border-radius:8px;font-size:12.5px;color:#1f3b66}
   .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;
         background:#eef4ff;color:var(--accent);border:1px solid #cfe0ff}
   #toast{position:fixed;right:18px;bottom:18px;background:#1f2328;color:#fff;padding:10px 14px;
@@ -125,6 +132,10 @@ PAGE_HTML = """<!doctype html>
       <button class="mode on" data-mode="offline"><b>① 离线规则</b><span>不联网 · 0 元 · 全部离线规则，秒出</span></button>
       <button class="mode" data-mode="paste"><b>② 网页粘贴回填</b><span>DeepSeek 网页版 · 0 元 · 复制提示词再贴回来</span></button>
       <button class="mode" data-mode="api"><b>③ 自带 Key 联网</b><span>大工程分批送模型 · 约 1 分钱/千条</span></button>
+    </div>
+    <div class="supplybar" id="supplybar">
+      <label><input type="checkbox" id="lcscToggle"> 供应链校验：联网核对立创商城</label>
+      <span class="muted">库存 / 价格 / 交期 / 生命周期 / RoHS / 替代料 · 免账号免 Key · 匿名额度有限（进度本机缓存 24h，重跑自动续查）· 默认关闭不联网</span>
     </div>
     <div class="row" style="margin-top:12px">
       <span class="muted">当前模式：<b id="modeName">离线规则</b> · 规则结论三档完全一致，只有 AI 复核的来源不同</span>
@@ -189,6 +200,7 @@ PAGE_HTML = """<!doctype html>
       <div class="stat warn"><div class="k">Warning</div><div class="v" id="s-warning">0</div></div>
       <div class="stat info"><div class="k">Info</div><div class="v" id="s-info">0</div></div>
     </div>
+    <div class="supplyline" id="supplyLine" style="display:none"></div>
 
     <div class="tabs">
       <div class="tab on" data-tab="issues">问题清单</div>
@@ -246,7 +258,7 @@ PAGE_HTML = """<!doctype html>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', orderUrl:'' };
+            mode:'offline', lcsc:false, orderUrl:'' };
 const MODE_LABEL = { offline:'离线规则', paste:'网页粘贴回填', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
@@ -260,14 +272,15 @@ function esc(s){
 
 /* ---------- 发起审计 ---------- */
 async function runFile(file){
-  const url = '/api/audit-file?name=' + encodeURIComponent(file.name) + '&mode=' + S.mode;
+  const url = '/api/audit-file?name=' + encodeURIComponent(file.name) + '&mode=' + S.mode
+            + '&lcsc=' + (S.lcsc ? '1' : '0');
   const resp = await fetch(url, {method:'POST', body: await file.arrayBuffer()});
   await handle(resp);
 }
 async function runText(text, name){
   const resp = await fetch('/api/audit', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({bomText:text, name:name||'粘贴的BOM', mode:S.mode})
+    body: JSON.stringify({bomText:text, name:name||'粘贴的BOM', mode:S.mode, lcsc:S.lcsc})
   });
   await handle(resp);
 }
@@ -283,6 +296,17 @@ function apply(data){
   const ai = data.ai || {};
   // 结果里带了模式就以结果为准（切换模式后刷新、或从扩展进来时都是这种情况）
   if(ai.mode) setModeVisual(ai.mode);
+  // 供应链校验（立创商城实时查询）开关与状态行：状态文字由服务端如实给出已核对/未核对
+  const sp = data.supply || {};
+  S.lcsc = !!sp.enabled;
+  $('lcscToggle').checked = !!sp.enabled;
+  $('supplybar').classList.toggle('on', !!sp.enabled);
+  if(sp.enabled && sp.status){
+    $('supplyLine').textContent = sp.status;
+    $('supplyLine').style.display = 'block';
+  }else{
+    $('supplyLine').style.display = 'none';
+  }
   $('s-items').textContent = data.counts.items;
   $('s-error').textContent = data.counts.Error;
   $('s-warning').textContent = data.counts.Warning;
@@ -485,7 +509,8 @@ $('expMd').onclick = () => {
   const c = S.data.counts;
   let md = '# EasyBOM 审计摘要\\n\\n- 来源：' + S.data.source + '\\n- 物料行：' + c.items +
            '\\n- Error：' + c.Error + '，Warning：' + c.Warning + '，Info：' + c.Info +
-           '\\n- 规则集：' + S.data.ruleset + '\\n- 生成时间：' + S.data.generatedAt + '\\n\\n' +
+           '\\n- 规则集：' + S.data.ruleset + '\\n- 生成时间：' + S.data.generatedAt +
+           (S.data.supply && S.data.supply.status ? '\\n- ' + S.data.supply.status : '') + '\\n\\n' +
            '| 级别 | 规则 | 条数 | 位号 |\\n|---|---|---|---|\\n';
   groups().forEach(g => { const rs = g.rows.filter(match); if(rs.length) md += '| ' + g.level + ' | ' + g.title + ' | ' + rs.length + ' | ' + rs.map(r=>r.designators.join(' ')).join(' ') + ' |\\n'; });
   download('easybom-summary.md', md);
@@ -560,7 +585,7 @@ async function readFromEda(silent){
       }catch(e){}
       const resp = await fetch('/api/audit', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({bomText:text, name:name, mode:S.mode})
+        body: JSON.stringify({bomText:text, name:name, mode:S.mode, lcsc:S.lcsc})
       });
       try {
         const url = api.getComponentsOrderUrl ? await api.getComponentsOrderUrl() : '';
@@ -598,6 +623,39 @@ document.querySelectorAll('.mode').forEach(btn => btn.onclick = async () => {
     if(mode === 'paste') toast('提示词已生成，复制到 DeepSeek 网页版即可');
   }catch(e){ toast('切换失败：服务未响应'); }
 });
+
+/* ---------- 供应链校验开关：默认关闭，勾上才联网 ---------- */
+$('lcscToggle').onchange = async (e) => {
+  const on = e.target.checked;
+  S.lcsc = on;
+  $('supplybar').classList.toggle('on', on);
+  if(!S.data){
+    toast(on ? '已开启：下次审计会联网核对立创商城（免账号免 Key）' : '已关闭供应链校验');
+    return;
+  }
+  toast(on ? '正在立创商城核对库存/价格/替代料（已缓存直接命中）…' : '正在关闭供应链校验并重算…', 6000);
+  try{
+    const resp = await fetch('/api/supply', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({enabled:on})
+    });
+    const data = await resp.json();
+    if(!resp.ok || data.error){
+      toast('切换失败：' + (data.error || resp.status));
+      e.target.checked = !on; S.lcsc = !on;
+      $('supplybar').classList.toggle('on', !on);
+      return;
+    }
+    apply(data);
+    const sp = data.supply || {};
+    if(on) toast(sp.status || '已开启并完成立创商城核对', 6000);
+    else toast('已关闭供应链校验（恢复纯离线规则）');
+  }catch(err){
+    toast('切换失败：服务未响应');
+    e.target.checked = !on; S.lcsc = !on;
+    $('supplybar').classList.toggle('on', !on);
+  }
+};
 
 /* ---------- 粘贴回填 ---------- */
 $('copyPrompt').onclick = async () => {

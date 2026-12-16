@@ -391,3 +391,147 @@ def test_bind_server_falls_back_when_port_busy():
         httpd.server_close()
     finally:
         busy.close()
+
+
+# ---------- 审计台里的供应链校验开关（立创商城实时查询，免 Key） ----------
+
+DEMO_CSV = (REPO / "cases" / "demo_all_v2.csv").read_text(encoding="utf-8-sig")
+
+
+def _fake_lcsc(monkeypatch):
+    """假的立创接口：除 C999 查无此料外都能搜到，替代料数统一给 5。"""
+    from easybom import lcsc
+
+    calls = []
+
+    def fake(url, payload, referer, timeout=10.0, retries=2, backoff=0.7, **kwargs):
+        if url == lcsc.SEARCH_URL:
+            code = str(payload["keyword"]).upper()
+            calls.append(code)
+            records = [] if code == "C999" else [{
+                "productVO": {
+                    "productCode": code,
+                    "productId": 1,
+                    "productModel": "M-" + code,
+                    "encapsulationModel": "0603",
+                    "stockNumber": 5000,
+                    "productCycle": "normal",
+                    "minBuyNumber": 1,
+                    "productPriceList": [
+                        {"startPurchasedNumber": 1, "endPurchasedNumber": 9, "productPrice": 0.01}
+                    ],
+                    "rohsLabal": "",
+                    "isMarkAutoOffShelves": None,
+                    "deliveryTimeWayDays": 1,
+                },
+                "rohsLabal": "RoHS",
+            }]
+            return {"code": 200, "ok": True,
+                    "result": {"totalCount": len(records),
+                               "searchResult": {"productRecordList": records}}}
+        return {"code": 200, "ok": True,
+                "result": [{"productCode": c, "subNum": 5 if str(c).upper() != "C999" else 0}
+                           for c in payload["productCodes"]]}
+
+    monkeypatch.setattr(lcsc, "_post_json", fake)
+    return calls
+
+
+def test_page_exposes_supply_toggle_off_by_default(base_url):
+    with urllib.request.urlopen(base_url + "/", timeout=10) as resp:
+        html = resp.read().decode("utf-8")
+    # 供应链开关默认不勾（离线、不联网），切换走 /api/supply
+    assert 'id="lcscToggle"' in html and "/api/supply" in html
+    assert "立创商城" in html and "id=\"supplyLine\"" in html
+
+
+def test_audit_with_lcsc_enables_supply_and_reports_status(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path / "cfg"))
+    calls = _fake_lcsc(monkeypatch)
+
+    # 默认（不传 lcsc）：纯离线，供应链关闭、无供应链规则命中、不联网
+    _, off = _post(base_url + "/api/audit",
+                   json.dumps({"bomText": DEMO_CSV, "name": "demo.csv", "mode": "offline"}).encode("utf-8"))
+    assert off["supply"]["enabled"] is False
+    assert off["supply"]["status"] == ""
+    assert "part_not_found" not in {i["rule"] for i in off["issues"]}
+    assert calls == []
+
+    # 勾上开关：真实走立创数据源，状态行如实写料号数/已核对/查无此料
+    status, on = _post(base_url + "/api/audit",
+                       json.dumps({"bomText": DEMO_CSV, "name": "demo.csv",
+                                   "mode": "offline", "lcsc": True}).encode("utf-8"))
+    assert status == 200
+    supply = on["supply"]
+    assert supply["enabled"] is True
+    assert supply["source"] == "立创商城"
+    assert "立创商城实时查询" in supply["status"]
+    assert "15 个料号" in supply["status"] and "查无此料 1" in supply["status"]
+    assert "part_not_found" in {i["rule"] for i in on["issues"]}
+    assert len(calls) == 15
+    assert (tmp_path / "cfg" / "lcsc_cache.json").is_file()
+
+
+def test_audit_file_query_flag_enables_supply(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path / "cfg"))
+    _fake_lcsc(monkeypatch)
+    payload = DEMO_CSV.encode("utf-8")
+    status, data = _post(base_url + "/api/audit-file?name=demo.csv&lcsc=1", payload,
+                         content_type="text/csv")
+    assert status == 200
+    assert data["supply"]["enabled"] is True
+    assert "立创商城实时查询" in data["supply"]["status"]
+
+
+def test_supply_endpoint_toggles_and_reuses_cache(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("EASYBOM_DOWNLOAD_DIR", str(tmp_path / "dl"))
+    calls = _fake_lcsc(monkeypatch)
+
+    _post(base_url + "/api/audit",
+          json.dumps({"bomText": DEMO_CSV, "name": "demo.csv", "mode": "offline"}).encode("utf-8"))
+    status, on = _post(base_url + "/api/supply", json.dumps({"enabled": True}).encode("utf-8"))
+    assert status == 200 and on["supply"]["enabled"] is True
+    assert "part_not_found" in {i["rule"] for i in on["issues"]}
+    first_calls = len(calls)
+
+    # 关闭：回到纯离线，供应链问题消失，但物料数不变
+    _, off = _post(base_url + "/api/supply", json.dumps({"enabled": False}).encode("utf-8"))
+    assert off["supply"]["enabled"] is False
+    assert "part_not_found" not in {i["rule"] for i in off["issues"]}
+    assert off["counts"]["items"] == on["counts"]["items"]
+
+    # 再开启：15 个料号全走本机缓存，不再联网
+    _, again = _post(base_url + "/api/supply", json.dumps({"enabled": True}).encode("utf-8"))
+    assert again["supply"]["enabled"] is True
+    assert len(calls) == first_calls
+    assert "缓存 15" in again["supply"]["status"]
+
+    # 开着供应链时切规则开关重算，供应链设置不能丢
+    _, rules = _post(base_url + "/api/rules", json.dumps({"disabled": []}).encode("utf-8"))
+    assert rules["audit"]["supply"]["enabled"] is True
+    assert "part_not_found" in {i["rule"] for i in rules["audit"]["issues"]}
+
+    # 导出 HTML 报告要带上供应链状态行
+    _, rep = _post(base_url + "/api/report", json.dumps({"format": "html"}).encode("utf-8"))
+    html = Path(rep["path"]).read_text(encoding="utf-8")
+    assert "供应链校验：已启用（来源 立创商城实时查询" in html
+
+
+def test_supply_toggle_requires_stored_bom_text(base_url, tmp_path, monkeypatch):
+    """XLSX 等没有留下文本原文的会话：明确报错让用户重新上传，不静默成功。"""
+    monkeypatch.setenv("EASYBOM_CONFIG_DIR", str(tmp_path / "cfg"))
+    from easybom import server as server_mod
+    from easybom.model import BomItem
+
+    item = BomItem(designators=["R1"], comment="10k", value="10k", footprint="0603",
+                   mpn="", supplier_pn="C123", quantity=1, category="电阻",
+                   quantity_raw="1")
+    with server_mod._LOCK:
+        server_mod._SESSIONS["x.xlsx"] = {"name": "x.xlsx", "items": [item], "issues": [],
+                                          "payload": {"ai": {"mode": "offline"}}, "text": ""}
+        server_mod._CURRENT["key"] = "x.xlsx"
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(base_url + "/api/supply", json.dumps({"enabled": True}).encode("utf-8"))
+    assert exc.value.code == 400
+    assert "重新拖一次文件" in exc.value.read().decode("utf-8")

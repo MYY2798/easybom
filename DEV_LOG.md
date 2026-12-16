@@ -249,3 +249,9 @@
 - 测试结果：新增 `tests/test_lcsc.py` 13 条（字段映射、查无此料≠搜错命中、替代料批量预取、生命周期/RoHS 三态、网络失败不缓存、替代料降级、缓存持久化与过期、坏缓存容错、411 熔断、断点续查、411 不重试、状态行统计、CLI `--lcsc` 走假接口并落盘缓存）；`tests/test_supplier.py` 增加封装兼容判定真实对照参数化用例（19 兼容 / 9 不兼容 / 4 不判）与键归一示例；全量 `225 passed`。
 - 版本/文档：版本升到 v0.3.0（`__init__.py` / `pyproject.toml` / `extension.json`），重建并替换预打包 `release/easybom_v0.3.0.eext`；README 重写「供应链校验」整节（`--lcsc` 用法、接口字段映射表、匿名额度与断点续查说明、`--catalog` 离线目录保留、换数据源示例）；发布 `v0.3.0` Release。
 - 遗留问题：`--lcsc` 目前是 CLI 开关，尚未接进 `serve` 审计台页面；匿名额度有限，20 板共 501 个唯一料号要分多次重跑（或用登录 Cookie）才能查完；两个立创接口属商城网页前端内部接口（非官方开放平台 API），商城改版需同步调整解析。
+
+- 技术进度（审计台接入立创商城开关）：`server.py` 的 `audit_bytes/audit_text/build_payload` 增加 `lcsc` 与 `supply` 摘要；`/api/audit`（JSON `lcsc`）与 `/api/audit-file?lcsc=1` 可开启实时核对；新增 `/api/supply` `{enabled}` 用同一份 BOM 原文切换开关并重算（关闭恢复纯离线、开启已缓存料号直接命中）；`rerun_mode` 保留 supply，`rerun_rules` 保留原会话的 lcsc 设置；`build_report` 把 `supply.status` 传给 HTML/Word 报告；立创查询在服务端做，大 BOM 控制台刷进度，结束后 `close()` 落盘缓存，匿名 411 熔断与断点续查逻辑原样复用。
+- 页面变化：模式卡下方新增「供应链校验：联网核对立创商城」勾选框（默认不勾、不联网）；勾选/取消立即 POST `/api/supply` 重算，不用重新上传；结果区顶部显示状态行（已核对 X（实查 a、缓存 b）、查无此料 n、未核对 u）；三档模式、EDA 扩展读取当前工程（`readFromEda`）、文件上传与粘贴文本都会带上 `lcsc` 设置；导出的 Markdown 摘要也带状态行。
+- 测试结果：`tests/test_server.py` 新增 5 条（页面有开关且默认关 / 审计 lcsc 开与默认为纯离线 / audit-file 的 lcsc=1 / `/api/supply` 开关往返与重开全走缓存、切规则不丢开关、HTML 报告带状态行 / 没有原文的 XLSX 会话明确 400）；全量 `230 passed`。
+- 版本/文档：版本升到 v0.3.1（`__init__.py` / `pyproject.toml` / `extension.json`，扩展描述补「可选立创商城实时核对」），重建并替换预打包 `release/easybom_v0.3.1.eext`；README 供应链节、页面可改项与测试数字同步。
+- 遗留问题：浏览器页面里对 XLSX 来源的会话切换供应链开关需要重新上传（服务端只保留 CSV/文本原文用于重算）；匿名额度仍有限（约 20 多个料号/轮，缓存 24h 断点续查）；`LcscProvider` 两个接口仍是商城网页前端内部接口，改版需同步调整解析。

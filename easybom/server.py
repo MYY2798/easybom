@@ -7,10 +7,11 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 接口很小：
 - ``GET  /``                    审计页面（单文件 HTML）
 - ``GET  /api/health``          健康检查，返回版本与规则集
-- ``POST /api/audit``           JSON ``{bomText, name, mode}`` → 审计结果 JSON
+- ``POST /api/audit``           JSON ``{bomText, name, mode, lcsc}`` → 审计结果 JSON
 - ``POST /api/audit-file``      body 为文件原始字节，``?name=xxx.csv&mode=api``
 - ``GET  /api/latest``          最近一次审计结果（EDA 扩展先发 BOM、再弹页面用）
 - ``POST /api/mode``            切换审计模式并重算 AI 部分 ``{mode}``
+- ``POST /api/supply``          开关供应链校验（立创商城实时查询）并重算 ``{enabled}``
 - ``POST /api/parse``           把网页版模型的回复贴回来，解析成八列表 ``{text}``
 - ``POST /api/order-url``       扩展把「元件下单页 URL」交给页面 ``{url}``
 - ``GET  /api/export/bom.csv``  导出下单用 BOM（同料合并、按位号排序）
@@ -56,6 +57,7 @@ from .rules import (
     summarize_issues,
 )
 from .server_page import PAGE_HTML
+from .supplier import collect_part_numbers
 
 # 只允许这几种后缀写临时文件；其余一律当 CSV 处理，避免路径注入。
 _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
@@ -106,8 +108,18 @@ def _normalize_mode(value: Any) -> str:
     return ai_adapter.MODE_OFFLINE
 
 
+def _truthy(value: Any) -> bool:
+    """开关参数兼容 JSON 布尔、0/1、以及 query 里的 "1"/"true"/"yes" 字符串。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
-                   payload: Dict[str, Any], text: str = "") -> None:
+                   payload: Dict[str, Any], text: str = "",
+                   supply: Optional[Dict[str, Any]] = None, lcsc: bool = False) -> None:
     key = _session_key(name)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _LOCK:
@@ -117,6 +129,8 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "issues": issues,
             "payload": payload,
             "text": text,
+            "supply": dict(supply or {}),
+            "lcsc": bool(lcsc),
             "at": stamp,
         }
         _SESSIONS[key] = entry
@@ -155,6 +169,44 @@ def _issue_payload(issue: AuditIssue) -> Dict[str, Any]:
     }
 
 
+def _lcsc_progress(done: int, total: int, part: str) -> None:
+    """大 BOM 的立创查询在服务控制台刷进度；页面在请求结束时一次性拿到结果。"""
+    if total >= 20 and (done % 10 == 0 or done >= total):
+        print(f"[easybom] 立创商城查询 {done}/{total}（当前 {part}）", flush=True)
+
+
+def _audit_with_supply(items: List[BomItem], lcsc: bool):
+    """跑规则；lcsc=True 时接立创商城实时数据源，返回 ``(issues, supply 摘要)``。
+
+    默认 False 与接入前完全一致：不建 provider、不联网、不出现供应链规则问题。
+    查询结束后无论成功失败都 close，把本机缓存落盘。
+    """
+    total_parts = len(collect_part_numbers(items))
+    provider = None
+    if lcsc:
+        from .lcsc import LcscProvider
+
+        provider = LcscProvider(progress=_lcsc_progress)
+    try:
+        issues = audit_items(items, provider=provider)
+        if provider is not None:
+            supply = {
+                "enabled": True,
+                "source": provider.name,
+                "status": provider.status_line(total_parts),
+                "parts": total_parts,
+            }
+        else:
+            supply = {"enabled": False, "source": "", "status": "", "parts": total_parts}
+    finally:
+        if provider is not None:
+            try:
+                provider.close()
+            except Exception:
+                pass
+    return issues, supply
+
+
 def build_payload(
     items: List[BomItem],
     issues: List[AuditIssue],
@@ -162,6 +214,7 @@ def build_payload(
     mode: Any = ai_adapter.MODE_OFFLINE,
     batch_size: int = 40,
     max_batches: int = 12,
+    supply: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """把审计结果整理成前端直接可用的结构。
 
@@ -226,12 +279,23 @@ def build_payload(
         "issues": [_issue_payload(i) for i in issues],
         "items": [_item_payload(i) for i in items],
         "ai": ai_payload,
+        "supply": supply or {
+            "enabled": False,
+            "source": "",
+            "status": "",
+            "parts": len(collect_part_numbers(items)),
+        },
     }
 
 
 def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
-                batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
-    """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。"""
+                batch_size: int = 40, max_batches: int = 12,
+                lcsc: bool = False) -> Dict[str, Any]:
+    """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。
+
+    ``lcsc=True`` 时额外连立创商城实时核对供应链（免 Key，匿名额度有限），
+    默认 False 保持纯离线、零联网。
+    """
     suffix = Path(name).suffix.lower()
     if suffix not in _ALLOWED_SUFFIX:
         suffix = ".csv"
@@ -242,16 +306,19 @@ def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
         for item in items:
             # 临时路径没有信息量，报告里显示用户上传的文件名更有用
             item.source_file = name
-        issues = _filter_issues(audit_items(items))
-    payload = build_payload(items, issues, name, mode, batch_size, max_batches)
+        raw_issues, supply = _audit_with_supply(items, lcsc)
+        issues = _filter_issues(raw_issues)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply)
     text = data.decode("utf-8", "ignore") if suffix in {".csv", ".txt", ".tsv"} else ""
-    _store_session(name, items, issues, payload, text)
+    _store_session(name, items, issues, payload, text, supply=supply, lcsc=bool(lcsc))
     return payload
 
 
 def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MODE_OFFLINE,
-               batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
-    return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size, max_batches)
+               batch_size: int = 40, max_batches: int = 12,
+               lcsc: bool = False) -> Dict[str, Any]:
+    return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size,
+                       max_batches, lcsc=lcsc)
 
 
 def latest_payload() -> Optional[Dict[str, Any]]:
@@ -344,6 +411,7 @@ def build_report(fmt: str = "html") -> str:
         items = list(_current().get("items") or [])
         issues = list(_current().get("issues") or [])
         name = _current().get("name") or ""
+        supply_status = str((_current().get("supply") or {}).get("status") or "")
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
 
@@ -352,14 +420,14 @@ def build_report(fmt: str = "html") -> str:
         # 延迟导入：装不上 python-docx 时不影响其它功能
         from . import report_docx
 
-        document = report_docx.build_audit_docx(items, issues, name, "")
+        document = report_docx.build_audit_docx(items, issues, name, supply_status)
         buffer = io.BytesIO()
         document.save(buffer)
         return save_download_bytes(f"{stem}-审计报告.docx", buffer.getvalue())
 
     from . import report_html
 
-    html = report_html.build_audit_html(items, issues, name, "", skip_ai=True)
+    html = report_html.build_audit_html(items, issues, name, supply_status, skip_ai=True)
     return save_download(f"{stem}-审计报告.html", html)
 
 
@@ -475,15 +543,36 @@ def rerun_mode(mode: Any, batch_size: int = 40, max_batches: int = 12) -> Dict[s
         issues = list(_current().get("issues") or [])
         name = _current().get("name") or ""
         raw = _current().get("text") or ""
+        supply = dict(_current().get("supply") or {})
+        lcsc = bool(_current().get("lcsc"))
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
-    payload = build_payload(items, issues, name, mode, batch_size, max_batches)
-    _store_session(name, items, issues, payload, raw)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply)
+    _store_session(name, items, issues, payload, raw, supply=supply, lcsc=lcsc)
     return payload
 
 
 def rerun_rules() -> Dict[str, Any]:
-    """规则开关变了以后，用同一份 BOM 原文重跑一遍（不用用户再拖一次文件）。"""
+    """规则开关变了以后，用同一份 BOM 原文重跑一遍（不用用户再拖一次文件）。
+
+    原会话开过供应链校验就继续开着跑（立创结果有 24h 本机缓存，重跑不会重复烧额度）。
+    """
+    with _LOCK:
+        text = _current().get("text") or ""
+        name = _current().get("name") or ""
+        payload = _current().get("payload") or {}
+        lcsc = bool(_current().get("lcsc"))
+    if not text:
+        raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新拖一次文件")
+    mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
+    return audit_text(text, name, mode, lcsc=lcsc)
+
+
+def rerun_supply(enabled: bool) -> Dict[str, Any]:
+    """开关供应链校验（立创商城实时查询）：用同一份 BOM 原文重算，不用重新上传。
+
+    关闭时走纯离线（原供应链问题消失）；开启时联网核对（已缓存的料号直接命中）。
+    """
     with _LOCK:
         text = _current().get("text") or ""
         name = _current().get("name") or ""
@@ -491,7 +580,7 @@ def rerun_rules() -> Dict[str, Any]:
     if not text:
         raise ValueError("这次审计没有留下 BOM 原文（例如读的是 XLSX），请重新拖一次文件")
     mode = (payload.get("ai") or {}).get("mode") or ai_adapter.MODE_OFFLINE
-    return audit_text(text, name, mode)
+    return audit_text(text, name, mode, lcsc=bool(enabled))
 
 
 def apply_pasted_reply(text: str) -> Dict[str, Any]:
@@ -693,6 +782,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     text,
                     req.get("name") or "粘贴的BOM",
                     req.get("mode") if req.get("mode") is not None else bool(req.get("useAi")),
+                    lcsc=_truthy(req.get("lcsc")),
                 )
                 self._json(200, payload)
                 return
@@ -702,12 +792,19 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 raw_mode = (query.get("mode") or [""])[0]
                 if not raw_mode:
                     raw_mode = (query.get("ai") or ["0"])[0] in ("1", "true", "yes")
+                lcsc = _truthy((query.get("lcsc") or ["0"])[0])
                 data = self._read_body()
                 if not data:
                     self._error(400, "文件内容为空")
                     return
-                payload = audit_bytes(data, name, raw_mode)
+                payload = audit_bytes(data, name, raw_mode, lcsc=lcsc)
                 self._json(200, payload)
+                return
+
+            if parsed.path == "/api/supply":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, rerun_supply(_truthy(req.get("enabled"))))
                 return
 
             if parsed.path == "/api/mode":
