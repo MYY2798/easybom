@@ -152,8 +152,9 @@ def test_browser_automation_against_mock_deepseek_page(monkeypatch, tmp_path):
         monkeypatch.setenv("EASYBOM_WEB_URL", f"http://127.0.0.1:{httpd.server_address[1]}/")
         monkeypatch.setenv("EASYBOM_WEB_PROFILE", str(tmp_path / "profile"))
         monkeypatch.setenv("EASYBOM_WEB_HEADLESS", "1")
+        monkeypatch.setenv("EASYBOM_WEB_OPEN_WAIT", "0.2")
         monkeypatch.setenv("EASYBOM_WEB_STABLE", "0.5")
-        monkeypatch.setenv("EASYBOM_WEB_TIMEOUT", "20")
+        monkeypatch.setenv("EASYBOM_WEB_TIMEOUT", "30")
         monkeypatch.setenv("EASYBOM_WEB_LOGIN_WAIT", "2")
         try:
             result = ai_web.analyze_with_deepseek_web("测试提示词")

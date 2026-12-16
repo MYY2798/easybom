@@ -63,15 +63,18 @@ def _launch_browser(playwright: Any, *, headless: bool) -> Any:
         args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
     )
     errors: List[str] = []
-    for channel in ("msedge", "chrome"):
+    preferred = os.getenv("EASYBOM_WEB_CHANNEL", "").strip()
+    channels = (preferred,) if preferred else ("msedge", "chrome")
+    for channel in channels:
         try:
             return playwright.chromium.launch_persistent_context(channel=channel, **kwargs)
         except Exception as exc:  # noqa: BLE001 - 记录后尝试下一个通道
             errors.append(f"{channel}:{type(exc).__name__}")
-    try:
-        return playwright.chromium.launch_persistent_context(**kwargs)
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"chromium:{type(exc).__name__}")
+    if not preferred:
+        try:
+            return playwright.chromium.launch_persistent_context(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"chromium:{type(exc).__name__}")
     raise WebAIError(
         "没找到可用浏览器。请安装 Microsoft Edge / Google Chrome，"
         "或执行 `python -m playwright install chromium` 后重试。"
@@ -282,12 +285,10 @@ def analyze_with_deepseek_web(
     if headless is None:
         headless = os.getenv("EASYBOM_WEB_HEADLESS", "").strip().lower() in ("1", "true", "yes")
     stable_s = _env_number("EASYBOM_WEB_STABLE", 4.0, 0.2)
+    open_wait_s = _env_number("EASYBOM_WEB_OPEN_WAIT", 2.5, 0.0)
     url = os.getenv("EASYBOM_WEB_URL", "").strip() or DEEPSEEK_URL
     notify = progress or (lambda _message: None)
     started = time.time()
-
-    def remaining() -> float:
-        return timeout_s - (time.time() - started)
 
     with sync_playwright() as playwright:
         context = _launch_browser(playwright, headless=headless)
@@ -297,7 +298,8 @@ def analyze_with_deepseek_web(
             notify("正在打开 DeepSeek 网页版…")
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             # 留一点时间给 SPA 重定向到 /sign_in 或渲染输入框
-            page.wait_for_timeout(2500)
+            if open_wait_s:
+                page.wait_for_timeout(int(open_wait_s * 1000))
 
             if _is_login_page(page):
                 notify("首次使用请在打开的浏览器窗口里登录 DeepSeek（只需一次）…")
@@ -324,7 +326,7 @@ def analyze_with_deepseek_web(
 
             # 等输入框出现；部分页面先跳首页再渲染编辑器
             input_box = None
-            input_deadline = time.time() + min(20.0, max(5.0, remaining()))
+            input_deadline = time.time() + min(20.0, max(5.0, timeout_s))
             while time.time() < input_deadline:
                 input_box = _visible_input(page)
                 if input_box is not None:
@@ -345,6 +347,7 @@ def analyze_with_deepseek_web(
 
             before_count = page.locator(".ds-markdown, .ds-markdown--block, [class*='markdown']").count()
             _fill_prompt(page, input_box, prompt)
+            sent_at = time.time()
             page.keyboard.press("Enter")
             page.wait_for_timeout(1800)
 
@@ -360,12 +363,14 @@ def analyze_with_deepseek_web(
                 page.keyboard.press("Enter")
                 page.wait_for_timeout(1200)
 
+            # 回复等待单独计时：浏览器冷启动、首次登录可能很慢，不应挤掉 AI 生成回复的等待时间
+            reply_deadline = time.time() + timeout_s
             notify("DeepSeek 正在分析，等回复生成完会自动抓取表格…")
             last_text = ""
             last_change = time.time()
             found_rows: List[Dict[str, str]] = []
             got_reply = False
-            while remaining() > 2:
+            while time.time() < reply_deadline - 1:
                 page.wait_for_timeout(1500)
                 text, count = _extract_reply(page, before_count)
                 if count > before_count and text:
@@ -380,12 +385,14 @@ def analyze_with_deepseek_web(
                 # 回复已完整但没有表格：等稳定久一点再判失败，避免生成中误判
                 if got_reply and not found_rows and stable >= max(stable_s * 2, 6.0):
                     break
-                if _input_still_has(page, input_box, prompt) and not got_reply and time.time() - started > 25:
+                if _input_still_has(page, input_box, prompt) and not got_reply and time.time() - sent_at > 25:
                     # 还没发出去且已超 25 秒：再点一次发送按钮
                     _click_send_button(page)
 
             if not got_reply:
-                raise WebAIError("发送提示词后没等到 DeepSeek 回复（可能未发出或网络较慢），请重试。")
+                if _input_still_has(page, input_box, prompt):
+                    raise WebAIError("提示词没能发出去（可能页面按钮改版），请重试一次，或改用 ③ 自带 Key 联网。")
+                raise WebAIError("发送提示词后没等到 DeepSeek 回复（可能网络较慢或页面改版），请重试一次。")
             rows = parse_audit_table(last_text)
             if not rows:
                 raise WebAIError("DeepSeek 回复了，但内容里没找到标准八列表格；请重试一次，或改用 ③ 自带 Key 联网。")
