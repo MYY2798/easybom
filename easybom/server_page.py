@@ -271,7 +271,7 @@ PAGE_HTML = """<!doctype html>
     <div class="prebox" id="preBox">
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <b>打样前一键检查</b>
-        <span class="muted">v0.6.4 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算，输出 PASS / REVIEW / BLOCKED / INCOMPLETE</span>
+        <span class="muted">v0.6.5 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算，输出 PASS / REVIEW / BLOCKED / INCOMPLETE，并可一键生成/校验生产交付包</span>
         <span class="grow"></span>
         <select id="preProfile" title="交付场景模板">
           <option value="personal">个人打样（BOM 完整性/数量）</option>
@@ -1641,7 +1641,9 @@ function renderPreflight(){
     + '<span>' + esc(c.summary || r.summary || '') + '</span>'
     + '<span class="muted">已完成必需检查 ' + esc(c.completedRequired || 0) + ' / ' + esc(c.totalRequired || 0) + '</span>'
     + '<span class="grow"></span>'
-    + '<button id="preDlJson">下载 JSON</button><button id="preDlMd">下载 Markdown</button></div>';
+    + '<button id="preDlJson">下载 JSON</button><button id="preDlMd">下载 Markdown</button>'
+    + '<button class="primary" id="preDlPkgProd" title="对外生产交付包：不含内部价格/采购历史/审核记录">导出生产交付包</button>'
+    + '<button id="preDlPkgInt" title="内部工程完整包：含参考价格、内部审核记录与完整证据链">导出内部完整包</button></div>';
   html += '<div class="muted" style="margin-top:4px">交付场景：' + esc(r.profileLabel || r.profile || '') + ' · 同时存在状态：' + esc((c.states || []).join(', ')) + '</div>';
   const list = r.checklist || [];
   if(list.length){
@@ -1676,32 +1678,70 @@ function renderPreflight(){
   out.className = 'pout2'; out.innerHTML = html;
   if($('preDlJson')) $('preDlJson').onclick = () => downloadTextFile('easybom-preflight.json', JSON.stringify(r, null, 2), 'application/json;charset=utf-8');
   if($('preDlMd')) $('preDlMd').onclick = () => downloadTextFile('easybom-preflight.md', r.markdown || ('# EasyBOM 打样前检查报告' + String.fromCharCode(10, 10) + JSON.stringify(r, null, 2)), 'text/markdown;charset=utf-8');
+  if($('preDlPkgProd')) $('preDlPkgProd').onclick = () => downloadDeliveryPackage('production');
+  if($('preDlPkgInt')) $('preDlPkgInt').onclick = () => downloadDeliveryPackage('internal');
+}
+async function collectPreflightRequest(){
+  const req = {profile: ($('preProfile') && $('preProfile').value) || 'personal', useLatestVerify: true};
+  const snapInput = $('consSnapshot');
+  if(snapInput && snapInput.files && snapInput.files[0]){
+    try{ req.snapshot = JSON.parse(await fileToText(snapInput.files[0])); }
+    catch(e){ throw new Error('工程快照 JSON 解析失败：' + (e && e.message ? e.message : e)); }
+  }else if(edaRoot()){
+    try{ req.snapshot = await collectProjectSnapshot(); }catch(e){ /* 由服务端复用会话快照或标记缺失 */ }
+  }
+  const pcbInput = $('consPcb');
+  if(pcbInput && pcbInput.files && pcbInput.files[0]){
+    req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
+  }
+  const cplInput = $('consCpl');
+  if(cplInput && cplInput.files && cplInput.files[0]){
+    req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
+  }
+  const catInput = $('consCatalog');
+  if(catInput && catInput.files && catInput.files[0]){
+    req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
+  }
+  return req;
+}
+async function downloadDeliveryPackage(mode){
+  if(S.pkgBusy) return;
+  S.pkgBusy = true;
+  const prodBtn = $('preDlPkgProd'), intBtn = $('preDlPkgInt');
+  const activeBtn = mode === 'internal' ? intBtn : prodBtn;
+  if(prodBtn) prodBtn.disabled = true;
+  if(intBtn) intBtn.disabled = true;
+  if(activeBtn) activeBtn.textContent = '生成中…';
+  try{
+    const req = await collectPreflightRequest();
+    req.mode = mode;
+    const resp = await fetch('/api/package', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
+    if(!resp.ok){
+      const d = await resp.json().catch(() => ({}));
+      throw new Error(d.error || ('HTTP ' + resp.status));
+    }
+    const blob = await resp.blob();
+    const fname = resp.headers.get('X-EasyBOM-Filename') || ('EasyBOM_' + mode + '.zip');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => { try{ URL.revokeObjectURL(url); }catch(e){} }, 1500);
+    toast('已生成' + (mode === 'internal' ? '内部工程完整包' : '对外生产交付包') + '：' + fname, 4500);
+  }catch(e){
+    toast('生成交付包失败：' + (e && e.message ? e.message : e), 4500);
+  }finally{
+    S.pkgBusy = false;
+    if(prodBtn){ prodBtn.disabled = false; prodBtn.textContent = '导出生产交付包'; }
+    if(intBtn){ intBtn.disabled = false; intBtn.textContent = '导出内部完整包'; }
+  }
 }
 async function runPreflight(){
   if(S.preBusy) return;
   S.preBusy = true;
   const btn = $('runPreflight'); if(btn){ btn.disabled = true; btn.textContent = '检查中…'; }
   try{
-    const req = {profile: ($('preProfile') && $('preProfile').value) || 'personal', useLatestVerify: true};
-    const snapInput = $('consSnapshot');
-    if(snapInput && snapInput.files && snapInput.files[0]){
-      try{ req.snapshot = JSON.parse(await fileToText(snapInput.files[0])); }
-      catch(e){ throw new Error('工程快照 JSON 解析失败：' + (e && e.message ? e.message : e)); }
-    }else if(edaRoot()){
-      try{ req.snapshot = await collectProjectSnapshot(); }catch(e){ /* 由服务端复用会话快照或标记缺失 */ }
-    }
-    const pcbInput = $('consPcb');
-    if(pcbInput && pcbInput.files && pcbInput.files[0]){
-      req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
-    }
-    const cplInput = $('consCpl');
-    if(cplInput && cplInput.files && cplInput.files[0]){
-      req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
-    }
-    const catInput = $('consCatalog');
-    if(catInput && catInput.files && catInput.files[0]){
-      req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
-    }
+    const req = await collectPreflightRequest();
     const resp = await fetch('/api/preflight', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
     const d = await resp.json().catch(() => ({}));
     if(!resp.ok || d.error) throw new Error(d.error || ('HTTP ' + resp.status));

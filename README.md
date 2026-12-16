@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.4 推荐）
+## Windows 一键安装（v0.6.5 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.4-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.4-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.4.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.5-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.5-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.5.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.4.eext
+#    release/easybom_v0.6.5.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.4.eext
+#    产物：build/easybom_v0.6.5.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.4.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.5.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,15 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.5 生产交付中心与交付包校验
+
+- **生产交付 ZIP**：新增 `easybom/delivery.py`，基于打样前一键检查结果生成 `00_交付说明 / 01_BOM / 02_CPL / 03_参数目录 / 04_采购核对 / 05_报告 / 06_证据` 分目录交付包，附 `manifest.json` 与 `SHA256SUMS.txt`；综合审计报告为自包含可打印 HTML（浏览器打印即可导出 PDF）。
+- **两种交付边界**：`production` 对外生产交付包只包含生产 BOM/CPL、必要检查结果与脱敏证据，明确排除参考价格明细、内部审核记录、完整证据链与采购历史；`internal` 内部工程完整包保留参考价格明细、内部审核记录与完整证据链，并标注请勿直接外发工厂。
+- **交付包校验**：`easybom package-check 交付包.zip`（`--json` 可输出结构化结果）核对 ZIP 路径安全、重复条目、manifest 文件列表、文件大小与 SHA256、`SHA256SUMS.txt` 完整性、核心交付文件与对外生产包脱敏约束，失败返回退出码 1。
+- **CLI**：`easybom package BOM.csv --cpl cpl.csv --profile smt --mode production -o delivery.zip`（`--mode internal` 生成内部完整包，`--json` 输出 manifest 摘要，`--strict` 在 BLOCKED/INCOMPLETE 时生成后返回 1）；`easybom package-check delivery.zip`。
+- **Web 审计台**：打样前一键检查结果页新增「导出生产交付包」「导出内部完整包」按钮，一键下载对应 ZIP；新增 `POST /api/package`，健康检查返回 `package` 能力与 `package_modes: 2`。
+- **发行包同步**：`EasyBOM-Setup-v0.6.5-x64.exe`、`EasyBOM-Portable-v0.6.5-x64.zip`、`easybom_v0.6.5.eext` 从 v0.6.5 源码重建。
 
 ### v0.6.4 打样前一键检查与交付状态体系
 

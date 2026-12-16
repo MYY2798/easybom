@@ -778,6 +778,101 @@ def latest_preflight() -> Optional[Dict[str, Any]]:
         return dict((entry or {}).get("preflightResult") or {}) or None
 
 
+def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str]:
+    """v0.6.5 POST /api/package：生成交付 ZIP（production 对外生产包 / internal 内部完整包）。
+
+    先复用打样前一键检查生成最新状态与报告，再把各项原始材料交给 delivery.build_delivery_zip。
+    """
+    from .delivery import build_delivery_zip
+
+    result = run_preflight_check(req)
+    with _LOCK:
+        entry = _active_entry()
+        session_items = list((entry or {}).get("items") or [])
+        session_text = str((entry or {}).get("text") or "")
+        session_name = (entry or {}).get("name") or "当前BOM.csv"
+        session_snapshot = (entry or {}).get("projectSnapshot")
+        session_supply = dict((entry or {}).get("supply") or {})
+        rule_pack = (entry or {}).get("rule_pack") or ""
+
+    bom_name = str(req.get("bomName") or req.get("name") or session_name)
+    bom_text = str(req.get("bomText") or "").strip()
+    if bom_text:
+        items = _parse_items_from_text(bom_text, bom_name)
+    else:
+        items = session_items
+        bom_text = session_text
+    if not items:
+        raise ValueError("还没有审计结果，请先审计 BOM，或提供 bomText")
+
+    snapshot = req.get("snapshot") if isinstance(req.get("snapshot"), dict) else None
+    if snapshot is None and isinstance(session_snapshot, dict) and session_snapshot.get("boards"):
+        snapshot = session_snapshot
+
+    pcb_export = None
+    pcb_b64 = req.get("pcbFileBase64") or req.get("pcbBase64")
+    if isinstance(pcb_b64, str) and pcb_b64:
+        try:
+            pcb_export = parse_pcb_export_bytes(base64.b64decode(pcb_b64), str(req.get("pcbName") or "pcb.csv"))
+        except Exception as exc:
+            raise ValueError(f"PCB 元件清单文件解码失败：{exc}") from exc
+    elif isinstance(req.get("pcbRows"), list):
+        pcb_export = {"name": str(req.get("pcbName") or "PCB 导出"),
+                      "source": "pcb_export", "components": list(req["pcbRows"])}
+
+    parsed_cpl = None
+    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
+    if isinstance(cpl_b64, str) and cpl_b64:
+        try:
+            parsed_cpl = parse_cpl_bytes(base64.b64decode(cpl_b64), str(req.get("cplName") or "cpl.csv"))
+        except Exception as exc:
+            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
+    elif isinstance(req.get("cplText"), str) and req["cplText"].strip():
+        suffix = Path(str(req.get("cplName") or "cpl.csv")).suffix.lower()
+        if suffix not in _ALLOWED_SUFFIX:
+            suffix = ".csv"
+        with tempfile.TemporaryDirectory(prefix="easybom-pkg-cpl-") as tmp:
+            cpl_path = Path(tmp) / ("cpl" + suffix)
+            cpl_path.write_text(req["cplText"], encoding="utf-8")
+            from .cpl import parse_cpl
+            parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+
+    vid = str(result.get("verificationId") or "").strip()
+    verify_result: Optional[Dict[str, Any]] = None
+    if vid:
+        with _LOCK:
+            verify_result = _VERIFY_RESULTS.get(vid)
+
+    supply = req.get("supply") if isinstance(req.get("supply"), dict) else None
+    if supply is None and session_supply.get("enabled"):
+        supply = session_supply
+
+    mode = str(req.get("mode") or req.get("packageMode") or "production").strip().lower()
+    if mode not in ("production", "internal"):
+        raise ValueError("mode 只能是 production（对外生产交付包）或 internal（内部工程完整包）")
+    data, manifest = build_delivery_zip(
+        result,
+        items,
+        bom_text=bom_text,
+        bom_name=bom_name,
+        snapshot=snapshot,
+        cpl=parsed_cpl,
+        verify_result=verify_result,
+        supply=supply,
+        pcb_export=pcb_export,
+        source_meta=req.get("sourceMeta") if isinstance(req.get("sourceMeta"), dict) else req.get("source_meta"),
+        mode=mode,
+        boards=int(req.get("boards") or 1),
+        rule_pack=rule_pack,
+    )
+    project = (manifest.get("project") or {}).get("name") or ""
+    # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线
+    stem = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "_" for ch in (project or "EasyBOM"))
+    stem = "_".join(part for part in stem.split("_") if part)[:40] or "EasyBOM"
+    filename = f"{stem}_{mode}_v{manifest.get('toolVersion') or ''}.zip"
+    return data, manifest, filename
+
+
 def _item_payload(item: BomItem) -> Dict[str, Any]:
     """物料行只回传页面要展示的字段，避免把原始行整包塞给前端。"""
     return {
@@ -2082,6 +2177,18 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
     def _error(self, code: int, message: str) -> None:
         self._json(code, {"error": message})
 
+    def _download(self, code: int, body: bytes, content_type: str, filename: str) -> None:
+        """下载响应：附带 Content-Disposition，供浏览器另存交付 ZIP。"""
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("X-EasyBOM-Filename", filename)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in self._cors_headers().items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
     def _read_body(self) -> bytes:
         length = self.headers.get("Content-Length")
         if length is not None:
@@ -2156,6 +2263,8 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     "consistency_rules": len(CONSISTENCY_RULES),
                     "preflight": True,
                     "preflight_profiles": len(PREFLIGHT_PROFILES),
+                    "package": True,
+                    "package_modes": 2,
                 },
             })
             return
@@ -2464,6 +2573,28 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     self._error(400, f"打样前检查失败：{exc}")
                     return
                 self._json(200, {"ok": True, **result, "markdown": preflight_markdown(result)})
+                return
+
+            if parsed.path == "/api/package":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}") if body else {}
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                try:
+                    data, manifest, filename = run_package_request(req)
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                except Exception as exc:
+                    self._error(400, f"生成交付包失败：{exc}")
+                    return
+                # 供测试/调试读取的摘要响应头（不含内部数据）
+                self._download(200, data, "application/zip", filename)
                 return
 
             if parsed.path == "/api/cpl-check":

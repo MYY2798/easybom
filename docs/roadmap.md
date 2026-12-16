@@ -194,3 +194,10 @@
 - 接口与页面：CLI 新增 `easybom preflight`（`--snapshot/--pcb/--cpl/--catalog/--meta/--supply/--profile/--boards/--json/--strict/-o`）；服务端新增 `POST /api/preflight`、`GET /api/preflight/latest` 与 health 能力；审计台顶部新增「打样前一键检查」面板（场景模板、状态卡、检查清单、阻塞/待确认列表、下载 JSON/Markdown）。
 - 测试：新增 `tests/test_v064_preflight.py` 8 条；全量 pytest 341 passed；Playwright + mock EDA 实测 PASS（SMT 模板 3/3 必需检查完成）；页面脚本 `node --check` 通过。
 - 遗留问题：v0.6.5 生产交付包（ZIP 目录、内部完整包 vs 对外生产包、package-check）待继续。
+## 16. v0.6.5 生产交付中心与交付包校验（2026-12-16）
+
+- 已完成：新增 `easybom/delivery.py`，基于 v0.6.4 打样前一键检查结果生成 `00_交付说明 / 01_BOM / 02_CPL / 03_参数目录 / 04_采购核对 / 05_报告 / 06_证据` 分目录 ZIP，附 `manifest.json` 与 `SHA256SUMS.txt`；综合审计报告为自包含可打印 HTML（浏览器打印可导出 PDF）。
+- 交付边界：`production` 对外生产交付包仅含生产 BOM/CPL、必要检查状态与脱敏证据，不含内部参考价格明细、采购历史、内部审核记录与完整证据链；`internal` 内部工程完整包保留参考价格明细、内部审核记录与完整证据链，并提示请勿直接外发工厂。
+- 校验与接口：`check_delivery_package` 校验 ZIP 路径安全/重复条目、manifest 文件列表与大小/SHA256、`SHA256SUMS.txt` 完整性、必需交付文件及对外生产包脱敏约束；CLI 新增 `easybom package`（`--mode production|internal`、`--profile`、`--strict`、`--json`、`-o`）与 `easybom package-check`（`--json`）；服务端新增 `POST /api/package`（返回 application/zip 下载，`mode` 非法返回 400），health 增加 `package` / `package_modes`；审计台打样前检查结果区新增「导出生产交付包」「导出内部完整包」按钮。
+- 测试：新增 `tests/test_v065_delivery.py` 6 条通过；全量 pytest `347 passed`；`ui_v065_check.py` Playwright + mock EDA 实测 UI OK（生产包 19 个文件、内部包 21 个文件均通过 `package-check`，pageerrors []）；页面脚本 `node --check` 通过。
+- 遗留问题：综合审计报告 PDF 首版采用可打印 HTML，尚未内置服务端 PDF 渲染；企业批量模板的批准物料/变更记录字段与真实工厂交付格式仍需后续补充。

@@ -318,6 +318,37 @@ def build_parser() -> argparse.ArgumentParser:
     pre.add_argument("--strict", action="store_true",
                      help="结论为 BLOCKED 或 INCOMPLETE 时返回退出码 1，便于 CI 门禁")
 
+    # v0.6.5 生产交付中心：生成 / 校验生产交付 ZIP
+    pkg = subparsers.add_parser(
+        "package",
+        help="生成生产交付 ZIP（00~06 分目录 + manifest.json + SHA256SUMS.txt；支持对外生产包/内部完整包）",
+    )
+    pkg.add_argument("bom", help="BOM CSV/XLSX 文件")
+    pkg.add_argument("--snapshot", help="project-snapshot 导出的工程快照 JSON")
+    pkg.add_argument("--pcb", help="PCB 元件导出清单 CSV/XLSX")
+    pkg.add_argument("--cpl", help="贴片坐标文件 CSV/XLSX")
+    pkg.add_argument("--catalog", help="采购参数目录 JSON/CSV/XLSX")
+    pkg.add_argument("--meta", help="来源元数据 JSON")
+    pkg.add_argument("--supply", help="可选：供应链结果 JSON（含 enabled/status/coverage/quotes）")
+    pkg.add_argument("--profile", default="personal", choices=list(PREFLIGHT_PROFILE_CHOICES),
+                     help="交付场景模板：personal/smt/strict/batch/offline")
+    pkg.add_argument("--mode", default="production", choices=["production", "internal"],
+                     help="交付包类型：production 对外生产交付包（默认，不含内部价格/记录）/ internal 内部工程完整包")
+    pkg.add_argument("--variant", default="", help="覆盖/补充装配变体")
+    pkg.add_argument("--revision", default="", help="覆盖/补充生产修订号")
+    pkg.add_argument("--boards", type=int, default=1, help="估算用板数（默认 1）")
+    pkg.add_argument("-o", "--output", required=True, help="输出 ZIP 路径")
+    pkg.add_argument("--json", action="store_true", help="以 JSON 输出 manifest 摘要")
+    pkg.add_argument("--strict", action="store_true",
+                     help="打样前检查为 BLOCKED 或 INCOMPLETE 时仍生成交付包但返回退出码 1")
+
+    pkg_chk = subparsers.add_parser(
+        "package-check",
+        help="校验交付 ZIP：目录结构、manifest、SHA256SUMS 与对外生产包脱敏约束",
+    )
+    pkg_chk.add_argument("archive", help="待校验的交付 ZIP 路径")
+    pkg_chk.add_argument("--json", action="store_true", help="以 JSON 输出校验结果")
+
     # 采购料号参数交叉核对：用本地参数目录核对 BOM 中 R/C/L 的参数、封装、身份与多来源冲突
     verify = subparsers.add_parser(
         "verify",
@@ -539,6 +570,64 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.strict and result.get("status") in {"BLOCKED", "INCOMPLETE"}:
             return 1
         return 0
+
+    if args.command == "package":
+        import json as _json
+        from .delivery import build_package_from_files, write_delivery_package
+
+        bom_path = Path(args.bom)
+        if not bom_path.exists():
+            print(f"[EasyBOM] BOM 不存在：{bom_path}")
+            return 2
+        try:
+            data, manifest = build_package_from_files(
+                bom_path,
+                snapshot_path=args.snapshot,
+                pcb_path=args.pcb,
+                cpl_path=args.cpl,
+                catalog_path=args.catalog,
+                meta_path=args.meta,
+                supply_path=args.supply,
+                profile=args.profile,
+                variant=args.variant,
+                revision=args.revision,
+                boards=args.boards,
+                mode=args.mode,
+            )
+            out = write_delivery_package(data, args.output)
+        except (OSError, ValueError, _json.JSONDecodeError) as exc:
+            print(f"[EasyBOM] 生成交付包失败：{exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(_json.dumps(manifest, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[EasyBOM] 已生成{'对外生产交付包' if args.mode == 'production' else '内部工程完整包'}：{out}"
+                f"（{len(data)} 字节，{manifest.get('counts', {}).get('files', 0)} 个文件；"
+                f"打样前检查状态 {manifest.get('status', '')}）"
+            )
+        if args.strict and manifest.get("status") in {"BLOCKED", "INCOMPLETE"}:
+            return 1
+        return 0
+
+    if args.command == "package-check":
+        import json as _json
+        from .delivery import check_delivery_package
+
+        check_result = check_delivery_package(args.archive)
+        if args.json:
+            print(_json.dumps(check_result, ensure_ascii=False, indent=2))
+        else:
+            if check_result.get("ok"):
+                print(
+                    f"[EasyBOM] 交付包校验通过：{args.archive}（{check_result.get('packageMode', '')}，"
+                    f"{check_result.get('checkedFiles', 0)} 个文件已核对，状态 {check_result.get('status', '')}）"
+                )
+            else:
+                print(f"[EasyBOM] 交付包校验失败：{args.archive}")
+                for err in check_result.get("errors") or []:
+                    print(f"  - {err}")
+        return 0 if check_result.get("ok") else 1
 
     if args.command == "verify":
         import json as _json

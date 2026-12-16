@@ -368,3 +368,11 @@
 - 测试结果：新增 `tests/test_v064_preflight.py` 8 passed；全量 pytest 341 passed；Playwright + Edge + mock EDA 实测 PASS（SMT 模板 3/3 必需检查完成）。
 - 版本/文档：版本升到 0.6.4（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.4 说明。
 - 遗留问题：v0.6.5 生产交付中心（交付 ZIP、内部完整包与对外生产包区分、package-check 校验）待实现；企业批量模板的批准物料/变更记录字段待后续补充。
+## v0.6.5：生产交付中心与交付包校验（2026-12-16）
+
+- 技术进度（交付包引擎）：新增 `easybom/delivery.py`，生成 `00_交付说明 / 01_BOM / 02_CPL / 03_参数目录 / 04_采购核对 / 05_报告 / 06_证据` 分目录 ZIP，含 `manifest.json`（文件大小/SHA256/状态/场景/工程信息）与 `SHA256SUMS.txt`；综合审计报告为自包含可打印 HTML（浏览器打印即可导出 PDF），未提供的 CPL/目录生成缺失说明报告而不是伪造通过。
+- 技术进度（交付边界）：`production` 对外生产交付包排除 `参考价格明细.csv`、`内部审核记录.json`、`内部证据完整.json` 与供应链报价/采购历史/用户配置；`internal` 内部工程完整包保留参考价格明细、内部审核记录与完整证据链，并在记录中提示请勿直接外发工厂。
+- 技术进度（校验/CLI/服务端/页面）：`check_delivery_package` 校验 ZIP 路径安全、重复条目、manifest 文件列表/大小/SHA256、`SHA256SUMS.txt`、核心交付文件与生产包脱敏约束；CLI 新增 `package`（`--mode`、`--profile`、`--json`、`--strict`、`-o`）与 `package-check`；服务端新增 `POST /api/package`（application/zip 下载，文件名 ASCII 安全，`mode` 非法返回 400）与 health `package` / `package_modes`；审计台打样前一键检查结果区新增「导出生产交付包」「导出内部完整包」按钮。
+- 测试结果：新增 `tests/test_v065_delivery.py` 6 passed；全量 pytest `347 passed`（106.91s）；Playwright + Edge + mock EDA 实测 UI OK（生产包 19 个文件、内部包 21 个文件均通过 `package-check`，pageerrors []）；页面脚本 `node --check` 通过。
+- 版本/文档：版本升到 0.6.5（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.5 说明。
+- 遗留问题：综合审计报告首版采用可打印 HTML，尚未内置服务端 PDF 渲染；真实工厂交付格式与企业批量模板批准物料/变更记录字段待后续补充。
