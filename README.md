@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.5 推荐）
+## Windows 一键安装（v0.6.6 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.5-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.5-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.5.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.6-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.6-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.6.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.5.eext
+#    release/easybom_v0.6.6.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.5.eext
+#    产物：build/easybom_v0.6.6.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.5.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.6.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,15 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.6 遗留问题闭环：真实 PDF 报告、文档交付目录与企业批量闭环
+
+- **综合审计报告 PDF**：新增 `easybom/pdf_report.py`（内置 reportlab，中文字体自动回退），交付包 `04_审计报告/综合审计报告.pdf` 为真正的 PDF 文件，含交付状态、检查总览、阻塞/待确认、BOM 审计、参数核对、多源一致性、供应链与成本估算（对外生产包不列价格明细）、企业批量资料与页码页脚。
+- **交付目录对齐工程交付规范**：ZIP 根目录为 `EasyBOM_<工程>_<变体>/`，内含 `00_交付说明 / 01_BOM / 02_贴片装配 / 03_采购 / 04_审计报告 / 05_工程变更 / 06_证据`、`manifest.json` 与 `SHA256SUMS.txt`（schema 1.1）；`package-check` 同时兼容旧 v0.6.5 扁平结构（schema 1.0）。
+- **工程变更与版本对比**：`05_工程变更/修复记录.json` 可带入显式变更记录或生成审计修复预览（标记 preview）；`变更摘要.csv` 逐条列出前后值；`版本对比报告.html` 支持传入 `--previous-bom` 生成改版差异，未提供上一版时明确说明未对比。
+- **企业批量模板补齐四项必需检查**：`approved`（批准物料核对，支持批准/禁用清单，未批准料号进入阻塞列表）、`change_record`（变更记录状态/修订号核对，预览或不对应当前修订号转人工确认）、`waivers`（豁免记录必须有说明与批准人，有效豁免的审计问题不再阻塞）、`delivery`（交付资料完整性检查）；企业批量模板必需检查由 6 项增至 10 项。
+- **CLI / Web**：`preflight` 与 `package` 新增 `--approved --change-record --waivers`，`package` 另增 `--previous-bom`；Web 打样前一键检查面板新增批准物料 / 变更记录 / 上一版 BOM 文件选择，`POST /api/preflight` 与 `POST /api/package` 支持对应字段并复用会话豁免与修复记录。
+- **发行包同步**：`EasyBOM-Setup-v0.6.6-x64.exe`、`EasyBOM-Portable-v0.6.6-x64.zip`、`easybom_v0.6.6.eext` 从 v0.6.6 源码重建。
 
 ### v0.6.5 生产交付中心与交付包校验
 

@@ -200,4 +200,14 @@
 - 交付边界：`production` 对外生产交付包仅含生产 BOM/CPL、必要检查状态与脱敏证据，不含内部参考价格明细、采购历史、内部审核记录与完整证据链；`internal` 内部工程完整包保留参考价格明细、内部审核记录与完整证据链，并提示请勿直接外发工厂。
 - 校验与接口：`check_delivery_package` 校验 ZIP 路径安全/重复条目、manifest 文件列表与大小/SHA256、`SHA256SUMS.txt` 完整性、必需交付文件及对外生产包脱敏约束；CLI 新增 `easybom package`（`--mode production|internal`、`--profile`、`--strict`、`--json`、`-o`）与 `easybom package-check`（`--json`）；服务端新增 `POST /api/package`（返回 application/zip 下载，`mode` 非法返回 400），health 增加 `package` / `package_modes`；审计台打样前检查结果区新增「导出生产交付包」「导出内部完整包」按钮。
 - 测试：新增 `tests/test_v065_delivery.py` 6 条通过；全量 pytest `347 passed`；`ui_v065_check.py` Playwright + mock EDA 实测 UI OK（生产包 19 个文件、内部包 21 个文件均通过 `package-check`，pageerrors []）；页面脚本 `node --check` 通过。
-- 遗留问题：综合审计报告 PDF 首版采用可打印 HTML，尚未内置服务端 PDF 渲染；企业批量模板的批准物料/变更记录字段与真实工厂交付格式仍需后续补充。
+- 遗留问题：综合审计报告 PDF 依赖浏览器打印；企业批量模板的批准物料/变更记录字段待后续补充。
+## 17. v0.6.6 遗留问题闭环：真实 PDF、文档交付目录与企业批量资料（2026-12-16）
+
+- 已完成（PDF）：新增 `easybom/pdf_report.py`，基于 reportlab Platypus 生成真正的 `综合审计报告.pdf`（交付状态、检查总览、阻塞/待确认、BOM 审计、参数核对、多源一致性、供应链与成本估算、企业批量资料、免责声明与页码页脚），中文字体自动回退；对外生产包不输出参考价格明细。
+- 已完成（交付目录）：交付 ZIP 按文档规范采用根目录 `EasyBOM_<工程>_<变体>/`，下设 `00_交付说明 / 01_BOM / 02_贴片装配 / 03_采购 / 04_审计报告 / 05_工程变更 / 06_证据` 及 `manifest.json`、`SHA256SUMS.txt`，`manifest` 升级到 schema 1.1；`05_工程变更` 支持显式变更记录、审计修复预览、变更摘要与基于 `--previous-bom` 的版本对比报告。
+- 已完成（企业批量模板）：`batch` 模板补齐 `approved`（批准物料核对）、`change_record`（变更记录核对）、`waivers`（豁免记录核对，有效豁免按 findingId 剔除对应审计问题）与 `delivery`（交付完整性检查），必需检查由 6 项增至 10 项；`preflight` / `package` CLI 与服务端 API、Web 页面均支持传入批准清单、变更记录与上一版 BOM。
+- 兼容性：`package-check` 同时校验新根目录布局（schema 1.1）并兼容旧 v0.6.5 扁平包（schema 1.0）。
+- 测试：`tests/test_v065_delivery.py` 适配新布局，新增 `tests/test_v066_leftovers.py`；全量 pytest 与页面脚本检查见提交记录。
+- 后续版本（规划文档）：v0.7.0 采购成本与 BOM 计价、v0.7.5 本地标准物料库、v0.8.0 ECO 变更单、v0.8.5 AI 证据链、v0.9.0 团队质量看板、v0.9.5 稳定性、v1.0.0 正式版。
+
+- 遗留问题：真实嘉立创 EDA 工程快照与真实工厂回传交付格式仍建议在实机项目验收；规划文档 v0.7.0 起的采购成本/标准物料库/ECO 等属于后续版本，不在本版范围。

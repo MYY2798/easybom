@@ -670,6 +670,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         session_snapshot = (entry or {}).get("projectSnapshot")
         session_supply = dict((entry or {}).get("supply") or {})
         rule_pack = (entry or {}).get("rule_pack") or ""
+        session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
+        session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
 
     bom_text = str(req.get("bomText") or "").strip()
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
@@ -749,6 +751,16 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         supply = session_supply
 
     profile = str(req.get("profile") or "personal")
+    # v0.6.6 企业批量生产资料：显式请求优先，其次复用会话最近修复记录与豁免记录
+    approved = req.get("approved") if "approved" in req else req.get("approvedParts")
+    if "changeRecord" in req:
+        change_record = req.get("changeRecord") if isinstance(req.get("changeRecord"), dict) else None
+    else:
+        change_record = session_fix_record if isinstance(session_fix_record, dict) else None
+    if "waivers" in req:
+        waivers = req.get("waivers")
+    else:
+        waivers = session_waivers
     result = preflight_bom(
         items,
         snapshot=snapshot,
@@ -763,6 +775,9 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         supply=supply,
         boards=int(req.get("boards") or 1),
         rule_pack=rule_pack,
+        approved=approved,
+        change_record=change_record,
+        waivers=waivers,
     )
     result["auditId"] = (entry or {}).get("auditId", "")
     result["verificationId"] = (verify_result or {}).get("verificationId", "")
@@ -794,6 +809,7 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         session_snapshot = (entry or {}).get("projectSnapshot")
         session_supply = dict((entry or {}).get("supply") or {})
         rule_pack = (entry or {}).get("rule_pack") or ""
+        session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
 
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
     bom_text = str(req.get("bomText") or "").strip()
@@ -850,6 +866,21 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
     mode = str(req.get("mode") or req.get("packageMode") or "production").strip().lower()
     if mode not in ("production", "internal"):
         raise ValueError("mode 只能是 production（对外生产交付包）或 internal（内部工程完整包）")
+    # 上一版本 BOM（可选）：用于 05_工程变更/版本对比报告.html
+    previous_items = None
+    previous_bom_name = ""
+    prev_text = str(req.get("previousBomText") or "")
+    if prev_text.strip():
+        prev_name = str(req.get("previousBomName") or "上一版本BOM.csv")
+        previous_items = _parse_items_from_text(prev_text, prev_name)
+        previous_bom_name = prev_name
+    # 变更记录：显式 changeRecord 优先，其次会话最近一次修复记录；否则交付包生成预览记录
+    if isinstance(req.get("changeRecord"), dict):
+        fix_record = req.get("changeRecord")
+    elif isinstance(session_fix_record, dict):
+        fix_record = session_fix_record
+    else:
+        fix_record = None
     data, manifest = build_delivery_zip(
         result,
         items,
@@ -864,6 +895,9 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         mode=mode,
         boards=int(req.get("boards") or 1),
         rule_pack=rule_pack,
+        fix_record=fix_record,
+        previous_items=previous_items,
+        previous_bom_name=previous_bom_name,
     )
     project = (manifest.get("project") or {}).get("name") or ""
     # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线

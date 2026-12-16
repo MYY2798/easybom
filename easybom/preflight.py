@@ -26,7 +26,7 @@ from .consistency import (
 from .model import BomItem
 from .rules import AuditIssue, audit_items, summarize_issues
 
-PREFLIGHT_VERSION = "1.0"
+PREFLIGHT_VERSION = "1.1"
 
 # 交付场景模板：requiredChecks 决定哪些检查缺席时会把结论降为 INCOMPLETE。
 # consistencyProfile 表示该场景调用多源一致性时采用的分级模板。
@@ -52,7 +52,10 @@ PREFLIGHT_PROFILES: Dict[str, Dict[str, Any]] = {
     "batch": {
         "label": "企业批量生产",
         "description": "批准物料、变更记录、库存、豁免、交付完整性",
-        "requiredChecks": ["bom_audit", "quantity", "procurement", "consistency", "supply", "estimate"],
+        "requiredChecks": [
+            "bom_audit", "quantity", "procurement", "consistency", "supply", "estimate",
+            "approved", "change_record", "waivers", "delivery",
+        ],
         "consistencyProfile": "production",
     },
     "offline": {
@@ -70,6 +73,10 @@ CHECK_LABELS: Dict[str, str] = {
     "consistency": "多源一致性（BOM / PCB / CPL）",
     "supply": "供应链与库存核对",
     "estimate": "采购数量与成本估算",
+    "approved": "批准物料核对",
+    "change_record": "变更记录核对",
+    "waivers": "豁免记录核对",
+    "delivery": "交付完整性检查",
 }
 
 _PREFLIGHT_DISCLAIMER = (
@@ -236,6 +243,388 @@ def _estimate_check(
     }
 
 
+# ---------------------------------------------------------------------------
+# v0.6.6 企业批量生产资料：批准物料 / 变更记录 / 豁免 / 交付完整性
+# ---------------------------------------------------------------------------
+_APPROVED_REJECT_STATUS = {
+    "rejected", "reject", "disabled", "forbidden", "draft", "pending", "not_approved",
+    "禁用", "驳回", "不批准", "停用", "草稿", "待批", "待批准",
+}
+_APPROVED_FALSE_VALUES = {False, "0", "false", "no", "rejected", "禁用", "不批准"}
+
+
+def finding_id_for_issue(issue: Any) -> str:
+    """与 server.finding_id 使用同一稳定算法，保证豁免记录能跨入口匹配审计问题。"""
+    import hashlib
+
+    raw = "|".join([
+        str(getattr(issue, "rule", "") or ""),
+        ",".join(sorted(str(x).strip().upper() for x in (getattr(issue, "designators", None) or []))),
+        str(getattr(issue, "row_number", 0) or 0),
+        str(getattr(issue, "message", "") or ""),
+    ])
+    return "F-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8].upper()
+
+
+def normalize_approved(raw: Any) -> Optional[Dict[str, Any]]:
+    """把多种批准物料清单格式归一为可匹配的料号集合。
+
+    支持：
+    - 字符串列表：["C25804", "RC0603-10K"]
+    - 对象列表：[{"mpn": "...", "supplier_pn": "...", "status": "approved"}]
+    - 字典：{"source": "...", "approved": [...]} 或 {"C25804": true}
+    """
+    if raw is None:
+        return None
+    source = ""
+    entries: Any = raw
+    # 顶层显式禁用料号（{"approved": [...], "rejected": [...]} / disabled / blocked）
+    explicit_rejected: List[str] = []
+    if isinstance(raw, dict):
+        source = _clean(raw.get("source") or raw.get("name") or raw.get("catalog") or "")
+        for rkey in ("rejected", "disabled", "blocked", "forbidden"):
+            rval = raw.get(rkey)
+            if isinstance(rval, str) and rval.strip():
+                explicit_rejected.append(rval.strip())
+            elif isinstance(rval, (list, tuple, set)):
+                explicit_rejected.extend(str(x).strip() for x in rval if isinstance(x, str) and x.strip())
+        for key in ("approved", "items", "parts", "materials", "list"):
+            if key in raw and isinstance(raw.get(key), (list, dict)):
+                entries = raw.get(key)
+                break
+        else:
+            meta_keys = {"source", "name", "catalog", "note", "version", "updatedAt"}
+            entries = [
+                {"part": k, "status": v}
+                for k, v in raw.items() if k not in meta_keys
+            ]
+    approved: set[str] = set()
+    rejected: set[str] = {v.strip().upper() for v in explicit_rejected if v.strip()}
+    raw_count = 0
+    iterable: Iterable[Any]
+    if isinstance(entries, dict):
+        iterable = [{"part": k, "status": v} for k, v in entries.items()]
+    elif isinstance(entries, (list, tuple, set)):
+        iterable = list(entries)
+    else:
+        iterable = []
+    for entry in iterable:
+        raw_count += 1
+        status = ""
+        values: List[str] = []
+        if isinstance(entry, str):
+            values = [entry]
+        elif isinstance(entry, dict):
+            status = _clean(entry.get("status") or entry.get("state") or entry.get("approval") or "").lower()
+            if not status and "approved" in entry:
+                status = "" if entry.get("approved") else "rejected"
+            for key in (
+                "part", "supplier_pn", "supplierPart", "lcsc", "mpn",
+                "manufacturer_part", "supplier_pn", "料号", "供应商料号", "制造商料号",
+            ):
+                val = entry.get(key)
+                if isinstance(val, str) and val.strip():
+                    values.append(val.strip())
+        if not values:
+            continue
+        target = rejected if (status in _APPROVED_REJECT_STATUS or status in _APPROVED_FALSE_VALUES) else approved
+        for v in values:
+            target.add(v.strip().upper())
+    # 同一料号既在批准又在禁用清单时以禁用为准，避免冲突放行
+    approved -= rejected
+    return {
+        "enabled": True,
+        "source": source,
+        "parts": sorted(approved),
+        "rejected": sorted(rejected),
+        "rawCount": raw_count,
+    }
+
+
+def normalize_waivers(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """把豁免记录归一为 {findingId: {note, approvedBy, ...}}；None 表示未提供。"""
+    if raw is None:
+        return None
+    records: Dict[str, Dict[str, Any]] = {}
+    items: Any = raw
+    if isinstance(raw, dict):
+        if isinstance(raw.get("waivers"), (dict, list)):
+            items = raw["waivers"]
+        else:
+            items = raw
+    if isinstance(items, list):
+        for rec in items:
+            if not isinstance(rec, dict):
+                continue
+            fid = _clean(rec.get("findingId") or rec.get("finding_id") or rec.get("id") or rec.get("issueId"))
+            if fid:
+                records[fid] = dict(rec)
+    elif isinstance(items, dict):
+        for fid, rec in items.items():
+            key = _clean(fid)
+            if not key:
+                continue
+            if isinstance(rec, dict):
+                normalized = dict(rec)
+            elif isinstance(rec, str):
+                normalized = {"note": rec}
+            else:
+                normalized = {}
+            normalized.setdefault("findingId", key)
+            records[key] = normalized
+    normalized_out: Dict[str, Dict[str, Any]] = {}
+    for fid, rec in records.items():
+        note = _clean(rec.get("note") or rec.get("reason") or rec.get("说明") or "")
+        approver = _clean(
+            rec.get("approvedBy") or rec.get("approver") or rec.get("approved_by")
+            or rec.get("批准人") or ""
+        )
+        normalized_out[fid] = {
+            "findingId": fid,
+            "note": note,
+            "approvedBy": approver,
+            "at": _clean(rec.get("at") or rec.get("date") or ""),
+            "scope": _clean(rec.get("scope") or ""),
+            "valid": bool(note and approver),
+            "raw": rec,
+        }
+    return normalized_out
+
+
+def _approved_check(items: Sequence[BomItem], raw: Any, required: bool) -> Dict[str, Any]:
+    """批准物料核对：企业批量生产时 BOM 有效行必须命中批准清单且不得使用禁用料号。"""
+    norm = normalize_approved(raw)
+    if norm is None:
+        return {
+            "key": "approved",
+            "label": CHECK_LABELS["approved"],
+            "status": "missing" if required else "skipped",
+            "required": required,
+            "message": "未提供批准物料清单（approved）",
+            "errorCount": 0,
+            "warningCount": 0,
+            "issueCount": 0,
+            "details": {},
+        }
+    approved_set = set(norm.get("parts") or [])
+    rejected_set = set(norm.get("rejected") or [])
+    active = [it for it in items if (it.assembly_status or "").lower() not in {"dnp", "optional"}]
+    matched = 0
+    unmatched: List[Dict[str, Any]] = []
+    rejected_rows: List[Dict[str, Any]] = []
+    for it in active:
+        keys = {
+            pn.strip().upper() for pn in (it.supplier_pn, it.mpn) if pn and pn.strip()
+        }
+        row_info = {
+            "designators": list(it.designators or []),
+            "mpn": it.mpn or "",
+            "supplier_pn": it.supplier_pn or "",
+            "row": it.row_number,
+        }
+        if keys & rejected_set:
+            rejected_rows.append(row_info)
+        elif keys & approved_set:
+            matched += 1
+        else:
+            unmatched.append(row_info)
+    total = len(active)
+    errors = len(unmatched) + len(rejected_rows)
+    if errors:
+        parts = []
+        if unmatched:
+            parts.append(f"{len(unmatched)} 行未在批准清单中")
+        if rejected_rows:
+            parts.append(f"{len(rejected_rows)} 行使用了禁用/未批准料号")
+        status = "failed"
+        message = "批准物料核对未通过：" + "，".join(parts)
+    else:
+        status = "passed"
+        message = f"批准物料核对通过：{matched}/{total} 行均命中批准清单"
+    return {
+        "key": "approved",
+        "label": CHECK_LABELS["approved"],
+        "status": status,
+        "required": required,
+        "message": message,
+        "errorCount": errors,
+        "warningCount": 0,
+        "issueCount": errors,
+        "details": {
+            "source": norm.get("source") or "",
+            "approvedCount": len(approved_set),
+            "rejectedCount": len(rejected_set),
+            "matchedRows": matched,
+            "totalRows": total,
+            "unmatched": unmatched,
+            "rejected": rejected_rows,
+        },
+    }
+
+
+def _change_record_check(raw: Any, required: bool, revision: str = "") -> Dict[str, Any]:
+    """变更记录核对：企业批量生产要求有已记录/已应用（或显式无变更）的变更记录。"""
+    if not isinstance(raw, dict):
+        return {
+            "key": "change_record",
+            "label": CHECK_LABELS["change_record"],
+            "status": "missing" if required else "skipped",
+            "required": required,
+            "message": "未提供变更记录（changeRecord）",
+            "errorCount": 0,
+            "warningCount": 0,
+            "issueCount": 0,
+            "details": {},
+        }
+    changes = raw.get("changes")
+    if not isinstance(changes, list):
+        changes = raw.get("autoFixes") if isinstance(raw.get("autoFixes"), list) else []
+    no_change = bool(raw.get("noChange") or raw.get("no_change"))
+    status_raw = _clean(raw.get("status")).lower()
+    record_rev = _clean(raw.get("revision") or raw.get("revisionAfter") or raw.get("revision_after"))
+    reasons: List[str] = []
+    if status_raw in {"preview", "draft", "pending", "待确认", "草稿"}:
+        reasons.append(f"变更记录状态为 {status_raw}，尚未最终应用/批准")
+    if record_rev and _clean(revision) and record_rev != _clean(revision):
+        reasons.append(f"变更记录修订号 {record_rev} 与当前修订号 {revision} 不一致")
+    if not no_change and not changes and not _clean(raw.get("summary")):
+        reasons.append("变更记录为空，且未声明本版无变更")
+    if reasons:
+        status = "review"
+        message = "；".join(reasons)
+    else:
+        status = "passed"
+        if no_change:
+            message = "变更记录：显式声明本版无变更"
+        else:
+            tx = _clean(raw.get("transactionId") or raw.get("transaction_id") or "")
+            message = f"变更记录已提供：{len(changes)} 项变更" + (f"（{tx}）" if tx else "")
+    return {
+        "key": "change_record",
+        "label": CHECK_LABELS["change_record"],
+        "status": status,
+        "required": required,
+        "message": message,
+        "errorCount": 0,
+        "warningCount": len(reasons),
+        "issueCount": len(reasons),
+        "details": {
+            "status": status_raw or ("no_change" if no_change else "recorded"),
+            "transactionId": _clean(raw.get("transactionId") or raw.get("transaction_id") or ""),
+            "changeCount": len(changes),
+            "noChange": no_change,
+            "revision": record_rev,
+            "source": _clean(raw.get("source") or ""),
+            "reasons": reasons,
+        },
+    }
+
+
+def _waivers_check(norm: Optional[Dict[str, Dict[str, Any]]], required: bool) -> Dict[str, Any]:
+    """豁免记录核对：必须有说明和批准人；无豁免时传入空对象/空列表视为已确认。"""
+    if norm is None:
+        return {
+            "key": "waivers",
+            "label": CHECK_LABELS["waivers"],
+            "status": "missing" if required else "skipped",
+            "required": required,
+            "message": "未提供豁免记录（如无豁免请传入空对象 {} 或空列表 []）",
+            "errorCount": 0,
+            "warningCount": 0,
+            "issueCount": 0,
+            "details": {},
+        }
+    invalid = [
+        {"findingId": fid, "missing": [
+            x for x, ok in (("说明", bool(r.get("note"))), ("批准人", bool(r.get("approvedBy")))) if not ok
+        ]}
+        for fid, r in norm.items() if not r.get("valid")
+    ]
+    if invalid:
+        status = "review"
+        message = f"{len(invalid)} 项豁免缺少说明或批准人"
+    else:
+        status = "passed"
+        message = "无豁免项" if not norm else f"豁免记录完整：{len(norm)} 项"
+    return {
+        "key": "waivers",
+        "label": CHECK_LABELS["waivers"],
+        "status": status,
+        "required": required,
+        "message": message,
+        "errorCount": 0,
+        "warningCount": len(invalid),
+        "issueCount": len(invalid),
+        "details": {
+            "count": len(norm),
+            "invalid": invalid,
+            "items": [
+                {k: v for k, v in r.items() if k != "raw"} for r in norm.values()
+            ],
+        },
+    }
+
+
+def _delivery_check(
+    *,
+    required: bool,
+    items_count: int,
+    snapshot: Optional[Dict[str, Any]],
+    cpl: Any,
+    verify_result: Optional[Dict[str, Any]],
+    supply: Optional[Dict[str, Any]],
+    approved_norm: Optional[Dict[str, Any]],
+    change_norm: Any,
+    waivers_norm: Optional[Dict[str, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """交付完整性：企业批量生产交付资料是否齐套（不判断电气正确性）。"""
+    if not required:
+        return {
+            "key": "delivery",
+            "label": CHECK_LABELS["delivery"],
+            "status": "skipped",
+            "required": False,
+            "message": "当前场景不要求企业批量交付完整性检查",
+            "errorCount": 0,
+            "warningCount": 0,
+            "issueCount": 0,
+            "details": {},
+        }
+    presence = {
+        "bom": items_count > 0,
+        "snapshot": bool(isinstance(snapshot, dict) and (snapshot.get("boards") or snapshot.get("components"))),
+        "cpl": cpl is not None,
+        "catalog": verify_result is not None,
+        "supply": bool(supply and supply.get("enabled")),
+        "approved": approved_norm is not None,
+        "changeRecord": isinstance(change_norm, dict),
+        "waivers": waivers_norm is not None,
+    }
+    label_map = {
+        "bom": "BOM", "snapshot": "工程快照", "cpl": "CPL", "catalog": "参数目录/核对结果",
+        "supply": "供应链结果", "approved": "批准物料清单", "changeRecord": "变更记录",
+        "waivers": "豁免记录",
+    }
+    missing = [label_map[k] for k, ok in presence.items() if not ok]
+    if missing:
+        status = "missing"
+        message = "交付资料不完整：缺少 " + "、".join(missing)
+    else:
+        status = "passed"
+        message = "交付资料齐全：BOM、工程快照、CPL、参数目录、供应链、批准物料、变更记录、豁免记录"
+    return {
+        "key": "delivery",
+        "label": CHECK_LABELS["delivery"],
+        "status": status,
+        "required": required,
+        "message": message,
+        "errorCount": 0,
+        "warningCount": 0,
+        "issueCount": len(missing),
+        "details": {"presence": presence, "missing": missing},
+    }
+
+
 def preflight_bom(
     items: Sequence[BomItem],
     *,
@@ -251,6 +640,9 @@ def preflight_bom(
     supply: Optional[Dict[str, Any]] = None,
     boards: int = 1,
     rule_pack: str = "",
+    approved: Any = None,
+    change_record: Optional[Dict[str, Any]] = None,
+    waivers: Any = None,
 ) -> Dict[str, Any]:
     """执行打样前一键检查，返回带交付状态与检查清单的结构化结果。"""
     profile_key = _clean(profile).lower() or "personal"
@@ -263,9 +655,33 @@ def preflight_bom(
 
     items_list = list(items)
     checks: List[Dict[str, Any]] = []
+    approved_norm = normalize_approved(approved)
+    waivers_norm = normalize_waivers(waivers)
+    change_norm = change_record if isinstance(change_record, dict) else None
 
-    # 1) BOM 结构审计（离线规则）
-    audit_issues = audit_items(items_list, rule_pack=rule_pack)
+    # 1) BOM 结构审计（离线规则；有效豁免项从阻塞/待确认中剔除并留痕）
+    raw_audit_issues = audit_items(items_list, rule_pack=rule_pack)
+    waived_issue_ids = set(waivers_norm.keys()) if waivers_norm else set()
+    audit_issues = []
+    waived_audit_issues: List[Dict[str, Any]] = []
+    for issue in raw_audit_issues:
+        fid = finding_id_for_issue(issue)
+        if fid in waived_issue_ids:
+            rec = waivers_norm.get(fid) or {}
+            waived_audit_issues.append({
+                "findingId": fid,
+                "rule": issue.rule,
+                "level": issue.level,
+                "designators": list(issue.designators or []),
+                "message": issue.message,
+                "waiverNote": rec.get("note", ""),
+                "approvedBy": rec.get("approvedBy", ""),
+                "waiverValid": bool(rec.get("valid")),
+            })
+            # 缺少说明/批准人的豁免仍然保留原问题，避免“一标就过”
+            if rec.get("valid"):
+                continue
+        audit_issues.append(issue)
     audit_counts = summarize_issues(audit_issues)
     audit_errors = int(audit_counts.get("Error", 0))
     audit_warnings = int(audit_counts.get("Warning", 0))
@@ -277,7 +693,8 @@ def preflight_bom(
         "message": (
             f"{audit_errors} 个阻塞问题，{audit_warnings} 个待确认事项"
             if (audit_errors or audit_warnings) else "BOM 离线规则未发现问题"
-        ),
+        )
+        + (f"（已豁免 {len(waived_audit_issues)} 项）" if waived_audit_issues else ""),
         "errorCount": audit_errors,
         "warningCount": audit_warnings,
         "issueCount": len(audit_issues),
@@ -285,6 +702,7 @@ def preflight_bom(
             "counts": audit_counts,
             "items": len(items_list),
             "issues": [_issue_to_dict(x) for x in audit_issues],
+            "waivedIssues": waived_audit_issues,
         },
     })
 
@@ -410,6 +828,23 @@ def preflight_bom(
     # 6) 采购数量与成本估算（只读传入报价）
     checks.append(_estimate_check(items_list, supply, "estimate" in required_checks, boards=boards))
 
+    # 7) 企业批量生产：批准物料 / 变更记录 / 豁免记录 / 交付完整性
+    checks.append(_approved_check(items_list, approved, "approved" in required_checks))
+    checks.append(_change_record_check(change_norm, "change_record" in required_checks,
+                                       revision=revision or ((snapshot or {}).get("revision") if isinstance(snapshot, dict) else "") or ""))
+    checks.append(_waivers_check(waivers_norm, "waivers" in required_checks))
+    checks.append(_delivery_check(
+        required="delivery" in required_checks,
+        items_count=len(items_list),
+        snapshot=snapshot,
+        cpl=cpl,
+        verify_result=verify_result,
+        supply=supply,
+        approved_norm=approved_norm,
+        change_norm=change_norm,
+        waivers_norm=waivers_norm,
+    ))
+
     # ---- 汇总交付状态 ----
     check_counts = {k: sum(1 for c in checks if c["status"] == k)
                     for k in ("passed", "failed", "review", "missing", "skipped")}
@@ -468,6 +903,33 @@ def preflight_bom(
         target.append({
             "source": "consistency", "level": f.get("level") or "", "rule": f.get("rule") or "",
             "designators": list(f.get("designators") or []), "message": f.get("message") or "",
+        })
+    approved_check = next((c for c in checks if c["key"] == "approved"), {})
+    approved_details = approved_check.get("details") or {}
+    for row in approved_details.get("unmatched") or []:
+        blocking_items.append({
+            "source": "approved", "level": "Error", "rule": "material_not_approved",
+            "designators": list(row.get("designators") or []),
+            "message": "物料未在企业批准物料清单中：" + (row.get("mpn") or row.get("supplier_pn") or "（无料号）"),
+        })
+    for row in approved_details.get("rejected") or []:
+        blocking_items.append({
+            "source": "approved", "level": "Error", "rule": "material_rejected",
+            "designators": list(row.get("designators") or []),
+            "message": "物料使用了禁用/未批准料号：" + (row.get("mpn") or row.get("supplier_pn") or "（无料号）"),
+        })
+    change_check = next((c for c in checks if c["key"] == "change_record"), {})
+    for reason in (change_check.get("details") or {}).get("reasons") or []:
+        review_items.append({
+            "source": "change_record", "level": "Warning", "rule": "change_record_review",
+            "designators": [], "message": reason,
+        })
+    waivers_check = next((c for c in checks if c["key"] == "waivers"), {})
+    for bad in (waivers_check.get("details") or {}).get("invalid") or []:
+        review_items.append({
+            "source": "waivers", "level": "Warning", "rule": "waiver_incomplete",
+            "designators": [bad.get("findingId") or ""],
+            "message": "豁免记录缺少：" + "、".join(bad.get("missing") or []),
         })
 
     actions: List[str] = []
@@ -537,6 +999,11 @@ def preflight_bom(
             "coverage": (supply or {}).get("coverage") or {},
         },
         "estimate": next((c.get("details") for c in checks if c["key"] == "estimate"), {}),
+        "approved": next((c.get("details") for c in checks if c["key"] == "approved"), {}),
+        "changeRecord": next((c.get("details") for c in checks if c["key"] == "change_record"), {}),
+        "waivers": next((c.get("details") for c in checks if c["key"] == "waivers"), {}),
+        "delivery": next((c.get("details") for c in checks if c["key"] == "delivery"), {}),
+        "waivedAuditIssues": waived_audit_issues,
         "disclaimer": _PREFLIGHT_DISCLAIMER,
     }
 
@@ -657,6 +1124,9 @@ def preflight_files(
     catalog_path: Optional[str] = None,
     meta_path: Optional[str] = None,
     supply_path: Optional[str] = None,
+    approved_path: Optional[str] = None,
+    change_record_path: Optional[str] = None,
+    waivers_path: Optional[str] = None,
     profile: str = "personal",
     variant: str = "",
     revision: str = "",
@@ -688,6 +1158,15 @@ def preflight_files(
     source_meta = None
     if meta_path:
         source_meta = json.loads(Path(meta_path).read_text(encoding="utf-8-sig"))
+    approved_raw = None
+    if approved_path:
+        approved_raw = json.loads(Path(approved_path).read_text(encoding="utf-8-sig"))
+    change_record = None
+    if change_record_path:
+        change_record = json.loads(Path(change_record_path).read_text(encoding="utf-8-sig"))
+    waivers_raw = None
+    if waivers_path:
+        waivers_raw = json.loads(Path(waivers_path).read_text(encoding="utf-8-sig"))
     # 复用 check_consistency_files 的 sidecar 元数据读取能力：把显式 meta 合并到结果中
     return preflight_bom(
         items,
@@ -703,4 +1182,7 @@ def preflight_files(
         supply=supply,
         boards=boards,
         rule_pack=rule_pack,
+        approved=approved_raw,
+        change_record=change_record,
+        waivers=waivers_raw,
     )

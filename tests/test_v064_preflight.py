@@ -93,6 +93,13 @@ def _supply_good() -> dict:
     }
 
 
+BATCH_EXTRA = {
+    "approved": {"source": "测试批准清单", "approved": ["RC0603-10K", "CC0603-100N"]},
+    "change_record": {"status": "applied", "transactionId": "TX-PRE", "changes": [{"change_id": "CH-1"}]},
+    "waivers": {},
+}
+
+
 def _checks(result: dict) -> dict:
     return {c["key"]: c for c in result["checklist"]}
 
@@ -152,7 +159,7 @@ def test_smt_strict_batch_templates_require_sources(tmp_path):
     # 企业批量生产：额外要求成本估算；完整数据 PASS 且估算只用已有参考单价
     batch = preflight_bom(
         items, snapshot=_snapshot(), cpl=_cpl(), verify_result=_verify_result(),
-        supply=_supply_good(), profile="batch",
+        supply=_supply_good(), profile="batch", **BATCH_EXTRA,
     )
     assert batch["status"] == "PASS", batch["summary"]
     est = _checks(batch)["estimate"]
@@ -164,7 +171,7 @@ def test_smt_strict_batch_templates_require_sources(tmp_path):
     partial_supply["quotes"] = {"C25804": {"price": 0.02}}
     batch_partial = preflight_bom(
         items, snapshot=_snapshot(), cpl=_cpl(), verify_result=_verify_result(),
-        supply=partial_supply, profile="batch",
+        supply=partial_supply, profile="batch", **BATCH_EXTRA,
     )
     assert batch_partial["status"] == "REVIEW"
     est_partial = _checks(batch_partial)["estimate"]
@@ -232,7 +239,7 @@ def test_quantity_supply_review_and_procurement_conflict(tmp_path):
 def test_reports_markdown_html_json(tmp_path):
     items = _items(tmp_path)
     r = preflight_bom(items, snapshot=_snapshot(), cpl=_cpl(), verify_result=_verify_result(),
-                      supply=_supply_good(), profile="batch")
+                      supply=_supply_good(), profile="batch", **BATCH_EXTRA)
     md = preflight_markdown(r)
     assert "# EasyBOM 打样前检查报告" in md
     assert "检查清单" in md and "已完成必需检查" in md

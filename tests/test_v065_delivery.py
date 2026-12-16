@@ -1,4 +1,4 @@
-"""v0.6.5 生产交付中心：交付 ZIP、脱敏边界、package-check、CLI、API 与页面。"""
+"""v0.6.5 生产交付中心（v0.6.6 新目录布局）：交付 ZIP、脱敏边界、package-check、CLI、API 与页面。"""
 from __future__ import annotations
 
 import hashlib
@@ -32,6 +32,12 @@ BOM_TEXT = (
     "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻\n"
     "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容\n"
 )
+
+BATCH_EXTRA = {
+    "approved": {"source": "测试批准清单", "approved": ["RC0603-10K", "CC0603-100N"]},
+    "change_record": {"status": "applied", "transactionId": "TX-PKG", "changes": [{"change_id": "CH-1"}]},
+    "waivers": {},
+}
 
 
 def _write_bom(tmp_path: Path) -> Path:
@@ -102,8 +108,32 @@ def _supply_good() -> dict:
 def _preflight(tmp_path: Path, **kwargs) -> dict:
     return preflight_bom(
         _items(tmp_path), snapshot=_snapshot(), cpl=_cpl(), verify_result=_verify_result(),
-        supply=_supply_good(), profile=kwargs.pop("profile", "batch"), **kwargs,
+        supply=_supply_good(), profile=kwargs.pop("profile", "batch"), **BATCH_EXTRA, **kwargs,
     )
+
+
+def _zip_entries(data: bytes) -> tuple[str, dict[str, bytes]]:
+    """拆出根目录前缀与相对路径 -> 字节，便于测试读取新目录布局。"""
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = zf.namelist()
+        prefix = ""
+        if MANIFEST_NAME not in names:
+            roots = {n.split("/", 1)[0] for n in names if "/" in n}
+            assert len(roots) == 1, roots
+            prefix = next(iter(roots)) + "/"
+        out = {}
+        for n in names:
+            rel = n[len(prefix):] if prefix else n
+            out[rel] = zf.read(n)
+    return prefix.rstrip("/"), out
+
+
+def _repack(prefix: str, entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(entries):
+            zf.writestr((prefix + "/" + p) if prefix else p, entries[p])
+    return buf.getvalue()
 
 
 def test_production_package_structure_manifest_and_check(tmp_path):
@@ -115,27 +145,46 @@ def test_production_package_structure_manifest_and_check(tmp_path):
         cpl=_cpl(), verify_result=_verify_result(), supply=_supply_good(), mode="production",
     )
     out = write_delivery_package(data, tmp_path / "prod.zip")
-    with zipfile.ZipFile(out) as zf:
-        names = set(zf.namelist())
+    prefix, entries = _zip_entries(data)
+    names = set(entries)
+    assert prefix.startswith("EasyBOM_")
     assert "00_交付说明/README.html" in names
     assert "00_交付说明/检查状态.json" in names
     assert "01_BOM/BOM_原始.csv" in names
     assert "01_BOM/BOM_修订.csv" in names
-    assert "02_CPL/CPL.csv" in names
-    assert "04_采购核对/采购清单.csv" in names
-    assert "04_采购核对/供应链风险.csv" in names
-    assert "05_报告/综合审计报告.html" in names
+    assert "01_BOM/DNP及选装清单.csv" in names
+    assert "02_贴片装配/CPL.csv" in names
+    assert "02_贴片装配/贴片一致性报告.html" in names
+    assert "02_贴片装配/装配差异.csv" in names
+    assert "03_采购/采购清单.csv" in names
+    assert "03_采购/供应链风险.csv" in names
+    assert "03_采购/参数核对结果.csv" in names
+    assert "04_审计报告/BOM审计报告.html" in names
+    assert "04_审计报告/参数核对报告.html" in names
+    assert "04_审计报告/多源一致性报告.html" in names
+    assert "04_审计报告/综合审计报告.pdf" in names
+    assert "05_工程变更/修复记录.json" in names
+    assert "05_工程变更/变更摘要.csv" in names
+    assert "05_工程变更/版本对比报告.html" in names
     assert "06_证据/evidence.json" in names
+    assert "06_证据/verification.json" in names
     assert MANIFEST_NAME in names and SUMS_NAME in names
+    # 真正 PDF 文件头，不是改后缀的 HTML
+    assert entries["04_审计报告/综合审计报告.pdf"].startswith(b"%PDF-")
+    assert len(entries["04_审计报告/综合审计报告.pdf"]) > 5000
     # 对外生产包不得包含内部价格/内部审核记录/完整证据链
-    assert "04_采购核对/参考价格明细.csv" not in names
+    assert "03_采购/参考价格明细.csv" not in names
     assert "00_交付说明/内部审核记录.json" not in names
     assert "06_证据/内部证据完整.json" not in names
     assert manifest["packageMode"] == "production"
+    assert manifest["schemaVersion"] == "1.1"
+    assert manifest["rootFolder"] == prefix
     assert manifest["excludedForProduction"]
     check = check_delivery_package(out)
     assert check["ok"] is True, check["errors"]
     assert check["packageMode"] == "production"
+    assert check["schemaVersion"] == "1.1"
+    assert check["rootFolder"] == prefix
     assert check["checkedFiles"] == len(manifest["files"])
 
 
@@ -147,18 +196,20 @@ def test_internal_package_keeps_price_and_internal_records(tmp_path):
         cpl=_cpl(), verify_result=_verify_result(), supply=_supply_good(), mode="internal",
     )
     out = write_delivery_package(data, tmp_path / "internal.zip")
-    with zipfile.ZipFile(out) as zf:
-        names = set(zf.namelist())
-        price_csv = zf.read("04_采购核对/参考价格明细.csv").decode("utf-8-sig")
-        state = json.loads(zf.read("00_交付说明/检查状态.json").decode("utf-8"))
-    assert "04_采购核对/参考价格明细.csv" in names
+    prefix, entries = _zip_entries(data)
+    names = set(entries)
+    assert "03_采购/参考价格明细.csv" in names
     assert "00_交付说明/内部审核记录.json" in names
     assert "06_证据/内部证据完整.json" in names
+    price_csv = entries["03_采购/参考价格明细.csv"].decode("utf-8-sig")
+    state = json.loads(entries["00_交付说明/检查状态.json"].decode("utf-8"))
     assert "参考单价" in price_csv and "0.02" in price_csv
     assert state["estimate"]["referenceTotal"] == pytest.approx(0.09)
     assert manifest["packageMode"] == "internal"
     assert manifest["excludedForProduction"] == []
-    assert check_delivery_package(out)["ok"] is True
+    check = check_delivery_package(out)
+    assert check["ok"] is True, check["errors"]
+    assert check["rootFolder"] == prefix
 
 
 def test_package_check_detects_tamper_and_restricted_file(tmp_path):
@@ -169,14 +220,12 @@ def test_package_check_detects_tamper_and_restricted_file(tmp_path):
         cpl=_cpl(), verify_result=_verify_result(), supply=_supply_good(), mode="production",
     )
     good = write_delivery_package(data, tmp_path / "good.zip")
+    prefix, entries = _zip_entries(data)
+
     # 篡改 BOM_修订.csv 内容 -> 哈希不符
-    tampered = tmp_path / "tampered.zip"
-    with zipfile.ZipFile(good) as src, zipfile.ZipFile(tampered, "w") as dst:
-        for name in src.namelist():
-            blob = src.read(name)
-            if name == "01_BOM/BOM_修订.csv":
-                blob = blob + b"\nHACKED\n"
-            dst.writestr(name, blob)
+    bad_entries = dict(entries)
+    bad_entries["01_BOM/BOM_修订.csv"] = bad_entries["01_BOM/BOM_修订.csv"] + b"\nHACKED\n"
+    tampered = write_delivery_package(_repack(prefix, bad_entries), tmp_path / "tampered.zip")
     res = check_delivery_package(tampered)
     assert res["ok"] is False
     assert any("SHA256" in e or "大小不符" in e for e in res["errors"])
@@ -187,30 +236,23 @@ def test_package_check_detects_tamper_and_restricted_file(tmp_path):
         pre, items, bom_text=BOM_TEXT, bom_name="board.csv", snapshot=_snapshot(),
         cpl=_cpl(), verify_result=_verify_result(), supply=_supply_good(), mode="internal",
     )
-    entries = {}
-    with zipfile.ZipFile(io.BytesIO(internal_data)) as zf:
-        for name in zf.namelist():
-            entries[name] = zf.read(name)
-    entries.pop("00_交付说明/内部审核记录.json")
-    entries.pop("06_证据/内部证据完整.json")
-    manifest = json.loads(entries.pop(MANIFEST_NAME).decode("utf-8"))
-    entries.pop(SUMS_NAME)
+    in_prefix, in_entries = _zip_entries(internal_data)
+    entries2 = dict(in_entries)
+    entries2.pop("00_交付说明/内部审核记录.json")
+    entries2.pop("06_证据/内部证据完整.json")
+    manifest = json.loads(entries2.pop(MANIFEST_NAME).decode("utf-8"))
+    entries2.pop(SUMS_NAME)
     manifest["packageMode"] = "production"
     manifest["excludedForProduction"] = ["内部价格"]
     manifest["files"] = [
         {"path": p, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
-        for p, b in sorted(entries.items())
+        for p, b in sorted(entries2.items())
     ]
-    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-    entries[MANIFEST_NAME] = manifest_bytes
-    sums = "\n".join(
-        f"{hashlib.sha256(entries[p]).hexdigest()}  {p}" for p in sorted(entries)
-    ) + "\n"
-    entries[SUMS_NAME] = sums.encode("utf-8")
-    disguised = tmp_path / "disguised.zip"
-    with zipfile.ZipFile(disguised, "w") as dst:
-        for p in sorted(entries):
-            dst.writestr(p, entries[p])
+    entries2[MANIFEST_NAME] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    entries2[SUMS_NAME] = ("\n".join(
+        f"{hashlib.sha256(entries2[p]).hexdigest()}  {p}" for p in sorted(entries2)
+    ) + "\n").encode("utf-8")
+    disguised = write_delivery_package(_repack(in_prefix, entries2), tmp_path / "disguised.zip")
     res2 = check_delivery_package(disguised)
     assert res2["ok"] is False
     assert any("参考价格" in e and "受限内部文件" in e for e in res2["errors"])
@@ -234,13 +276,14 @@ def test_cli_package_and_package_check(tmp_path):
     proc = subprocess.run(
         [sys.executable, "-m", "easybom", "package", str(bom), "--cpl", str(cpl),
          "--profile", "smt", "--mode", "production", "--json", "-o", str(out_zip)],
-        cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
     )
     assert proc.returncode == 0, proc.stderr
     printed = json.loads(proc.stdout)
     assert printed["packageMode"] == "production"
     assert printed["status"] == "PASS"
-    assert out_zip.exists() and out_zip.stat().st_size > 1000
+    assert printed["schemaVersion"] == "1.1"
+    assert out_zip.exists() and out_zip.stat().st_size > 5000
 
     chk = subprocess.run(
         [sys.executable, "-m", "easybom", "package-check", str(out_zip), "--json"],
@@ -248,16 +291,12 @@ def test_cli_package_and_package_check(tmp_path):
     )
     assert chk.returncode == 0, chk.stderr
     chk_json = json.loads(chk.stdout)
-    assert chk_json["ok"] is True and chk_json["checkedFiles"] >= 9
+    assert chk_json["ok"] is True and chk_json["checkedFiles"] >= 20
 
     # 篡改后 package-check 退出码应为 1
-    tampered = tmp_path / "tampered.zip"
-    with zipfile.ZipFile(out_zip) as src, zipfile.ZipFile(tampered, "w") as dst:
-        for name in src.namelist():
-            blob = src.read(name)
-            if name == "00_交付说明/README.html":
-                blob = blob + b"tampered"
-            dst.writestr(name, blob)
+    prefix, entries = _zip_entries(out_zip.read_bytes())
+    entries["00_交付说明/README.html"] = entries["00_交付说明/README.html"] + b"tampered"
+    tampered = write_delivery_package(_repack(prefix, entries), tmp_path / "tampered.zip")
     chk2 = subprocess.run(
         [sys.executable, "-m", "easybom", "package-check", str(tampered)],
         cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
@@ -269,7 +308,7 @@ def test_cli_package_and_package_check(tmp_path):
     proc2 = subprocess.run(
         [sys.executable, "-m", "easybom", "package", str(bom), "--profile", "strict",
          "--mode", "internal", "--json", "--strict", "-o", str(out_strict)],
-        cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
     )
     assert proc2.returncode == 1, proc2.stderr
     data2 = json.loads(proc2.stdout)
@@ -334,12 +373,13 @@ def test_server_package_endpoint(tmp_path, base_url):
     prod = write_delivery_package(blob, tmp_path / "api_prod.zip")
     check = check_delivery_package(prod)
     assert check["ok"] is True, check["errors"]
-    with zipfile.ZipFile(prod) as zf:
-        names = set(zf.namelist())
-        manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
+    prefix, entries = _zip_entries(blob)
+    manifest = json.loads(entries[MANIFEST_NAME].decode("utf-8"))
     assert manifest["status"] == "PASS"
-    assert "00_交付说明/README.html" in names
-    assert "04_采购核对/参考价格明细.csv" not in names
+    assert manifest["rootFolder"] == prefix
+    assert "00_交付说明/README.html" in entries
+    assert "04_审计报告/综合审计报告.pdf" in entries
+    assert "03_采购/参考价格明细.csv" not in entries
 
     # 服务端打包同样更新了 latest preflight
     latest = _get_json(base_url + "/api/preflight/latest")
@@ -354,9 +394,9 @@ def test_server_package_endpoint(tmp_path, base_url):
     with urllib.request.urlopen(req2, timeout=30) as resp2:
         blob2 = resp2.read()
     internal = write_delivery_package(blob2, tmp_path / "api_internal.zip")
-    with zipfile.ZipFile(internal) as zf2:
-        assert "04_采购核对/参考价格明细.csv" in zf2.namelist()
-        assert "00_交付说明/内部审核记录.json" in zf2.namelist()
+    _, entries2 = _zip_entries(blob2)
+    assert "03_采购/参考价格明细.csv" in entries2
+    assert "00_交付说明/内部审核记录.json" in entries2
     assert check_delivery_package(internal)["ok"] is True
 
     # 非法 mode 返回 400
@@ -374,5 +414,5 @@ def test_page_contains_v065_package_controls(base_url):
     with urllib.request.urlopen(base_url + "/", timeout=10) as resp:
         html = resp.read().decode("utf-8")
     for marker in ("导出生产交付包", "导出内部完整包", "downloadDeliveryPackage", "/api/package",
-                   "preDlPkgProd", "preDlPkgInt", "v0.6.5"):
+                   "preDlPkgProd", "preDlPkgInt", "v0.6.6", "preApproved", "preChangeRecord", "prePrevBom"):
         assert marker in html

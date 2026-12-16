@@ -1,4 +1,4 @@
-0a9c7b623185f080591df8d865efca47f54fe73fca2323e7a72aaff3211c668e  EasyBOM-Setup-v0.6.5-x64.exe
-2215ba9b76b26d4e1909f556d098e45ae26f3cc865097cddbcd6df53e4ccef34  EasyBOM-Portable-v0.6.5-x64.zip
-8b265bcdd9b7b7396bce82b8a6cf961c8b35a044ab4a09662243f1e51db9f8e3  easybom_v0.6.5.eext
-30551d7f996f15eeeb495e0f1b04e42ea5767ccaff6a0f7a0663f59bd1d7268d  QUICKSTART.md
+b549367c61d44c7990e70ec5bb4d449b8fa2265c9c9b4b7c411f1498e45bb21b  EasyBOM-Setup-v0.6.6-x64.exe
+8def64a59c4c0aec6d998b0ee557746fe4a535598f4c4c9fb0c741d56452d452  EasyBOM-Portable-v0.6.6-x64.zip
+ef86163bebd828a49b6eb1b88daaf6dbf04f2ff4d24fab91caade1a68b2f2530  easybom_v0.6.6.eext
+5c51b4ac885ccbab76498bee5004b7e3934450369faa29f410f1abf6aefe2dd8  QUICKSTART.md

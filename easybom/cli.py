@@ -308,6 +308,9 @@ def build_parser() -> argparse.ArgumentParser:
     pre.add_argument("--catalog", help="采购参数目录 JSON/CSV/XLSX（用于参数真实性核对）")
     pre.add_argument("--meta", help="来源元数据 JSON（variant/revision/generatedAt/snapshotDigest）")
     pre.add_argument("--supply", help="可选：供应链结果 JSON（含 enabled/status/coverage/quotes）")
+    pre.add_argument("--approved", help="可选：批准物料清单 JSON（企业批量生产模板用）")
+    pre.add_argument("--change-record", help="可选：变更记录 JSON（修复记录/工程变更记录）")
+    pre.add_argument("--waivers", help="可选：豁免记录 JSON（如无豁免传 {}；企业批量模板用）")
     pre.add_argument("--profile", default="personal", choices=list(PREFLIGHT_PROFILE_CHOICES),
                      help="交付场景模板：personal(个人打样)/smt(SMT 贴片)/strict(工程严格)/batch(企业批量)/offline(仅离线)")
     pre.add_argument("--variant", default="", help="覆盖/补充装配变体")
@@ -330,6 +333,10 @@ def build_parser() -> argparse.ArgumentParser:
     pkg.add_argument("--catalog", help="采购参数目录 JSON/CSV/XLSX")
     pkg.add_argument("--meta", help="来源元数据 JSON")
     pkg.add_argument("--supply", help="可选：供应链结果 JSON（含 enabled/status/coverage/quotes）")
+    pkg.add_argument("--approved", help="可选：批准物料清单 JSON（企业批量生产模板用）")
+    pkg.add_argument("--change-record", help="可选：变更记录 JSON（同时写入 05_工程变更/修复记录.json）")
+    pkg.add_argument("--waivers", help="可选：豁免记录 JSON（如无豁免传 {}；企业批量模板用）")
+    pkg.add_argument("--previous-bom", help="可选：上一版本 BOM（用于生成 05_工程变更/版本对比报告.html）")
     pkg.add_argument("--profile", default="personal", choices=list(PREFLIGHT_PROFILE_CHOICES),
                      help="交付场景模板：personal/smt/strict/batch/offline")
     pkg.add_argument("--mode", default="production", choices=["production", "internal"],
@@ -545,6 +552,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 catalog_path=args.catalog,
                 meta_path=args.meta,
                 supply_path=args.supply,
+                approved_path=args.approved,
+                change_record_path=args.change_record,
+                waivers_path=args.waivers,
                 profile=args.profile,
                 variant=args.variant,
                 revision=args.revision,
@@ -588,6 +598,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 catalog_path=args.catalog,
                 meta_path=args.meta,
                 supply_path=args.supply,
+                approved_path=args.approved,
+                change_record_path=args.change_record,
+                waivers_path=args.waivers,
+                previous_bom_path=args.previous_bom,
                 profile=args.profile,
                 variant=args.variant,
                 revision=args.revision,

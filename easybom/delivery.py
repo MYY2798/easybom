@@ -1,19 +1,19 @@
-"""v0.6.5 生产交付中心：生成与校验生产交付 ZIP。
+"""v0.6.6 生产交付中心：生成与校验生产交付 ZIP（对齐规划文档目录）。
 
-交付 ZIP 采用 00~06 分目录结构：
-- 00_交付说明/README.html、检查状态.json、未完成检查清单.csv
+交付 ZIP 根目录为 `EasyBOM_<工程>_<变体>/`，内部结构：
+- 00_交付说明/README.html、检查状态.json、未完成检查清单.csv（内部包另有内部审核记录.json）
 - 01_BOM/BOM_原始.csv、BOM_修订.csv、DNP及选装清单.csv
-- 02_CPL/CPL.csv、贴片一致性报告.html、装配差异.csv
-- 03_参数目录/目录摘要.json
-- 04_采购核对/采购清单.csv、供应链风险.csv、参数核对结果.csv
-- 05_报告/BOM审计报告.html、参数核对报告.html、多源一致性报告.html、综合审计报告.html
-- 06_证据/evidence.json
+- 02_贴片装配/CPL.csv、贴片一致性报告.html、装配差异.csv
+- 03_采购/采购清单.csv、供应链风险.csv、参数核对结果.csv
+  （内部包：参考价格明细.csv；对外包：价格说明.txt）
+- 04_审计报告/BOM审计报告.html、参数核对报告.html、多源一致性报告.html、综合审计报告.pdf
+- 05_工程变更/修复记录.json、变更摘要.csv、版本对比报告.html
+- 06_证据/evidence.json、verification.json（内部包另有内部证据完整.json）
 - manifest.json / SHA256SUMS.txt
 
 交付包分两种模式：
-- production 对外生产交付包：只保留生产 BOM/CPL、必要检查结果与脱敏证据，
-  不包含内部参考价格、内部审核记录、变更历史、用户配置；
-- internal 内部工程完整包：额外包含参考价格明细、内部审核记录、完整证据链。
+- production 对外生产交付包：不包含内部参考价格、成本明细、内部审核记录、完整证据链；
+- internal 内部工程完整包：额外保留参考价格明细、内部审核记录与完整证据链。
 """
 from __future__ import annotations
 
@@ -25,18 +25,23 @@ import hashlib
 import html as _html
 import io
 import json
+import re
 import zipfile
 
 from .consistency import check_consistency, consistency_html, parse_cpl, parse_pcb_export
 from .model import BomItem
-from .preflight import preflight_bom, preflight_html
-from .report_html import build_audit_html
+from .preflight import preflight_bom
+from .pdf_report import build_preflight_pdf
+from .report_html import build_audit_html, build_diff_html
+from .diff import diff_items
+from .fixplan import build_fix_plan, fix_change_record
 from .rules import audit_items, summarize_issues
 
-PACKAGE_SCHEMA_VERSION = "1.0"
+PACKAGE_SCHEMA_VERSION = "1.1"
 PACKAGE_MODES = ("production", "internal")
 MANIFEST_NAME = "manifest.json"
 SUMS_NAME = "SHA256SUMS.txt"
+ROOT_PREFIX = "EasyBOM_"
 
 # 对外生产交付包中禁止出现的内部文件/关键词（package-check 会强制校验）
 RESTRICTED_PRODUCTION_MARKERS = (
@@ -59,6 +64,20 @@ def _clean(value: Any) -> str:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _safe_name(value: str, fallback: str = "Project") -> str:
+    text = _clean(value) or fallback
+    text = re.sub(r'[\\/:*?"<>|\s]+', "_", text)
+    text = re.sub(r"_+", "_", text).strip("._")
+    return text[:48] or fallback
+
+
+def _root_folder(project_name: str, variant: str) -> str:
+    project = _clean(project_name) or "Project"
+    base = project if project.lower().startswith("easybom") else "EasyBOM_" + project
+    variant_part = _clean(variant) or "Standard"
+    return _safe_name(f"{base}_{variant_part}", "EasyBOM_Project")
 
 
 def _csv_bytes(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> bytes:
@@ -90,13 +109,12 @@ def _items_csv(items: Sequence[BomItem], *, include_price: bool = False) -> byte
 
 def _raw_bom_bytes(bom_text: str, items: Sequence[BomItem]) -> bytes:
     if _clean(bom_text):
-        text = bom_text.lstrip("\ufeff")
-        return text.encode("utf-8-sig")
+        return bom_text.lstrip("\ufeff").encode("utf-8-sig")
     return _items_csv(items)
 
 
 def _production_bom_bytes(items: Sequence[BomItem]) -> bytes:
-    """对外/生产用 BOM_修订：剔除 DNP 与选装行（它们在 DNP及选装清单.csv 单独列出）。"""
+    """生产用 BOM_修订：剔除 DNP 与选装行（它们在 DNP及选装清单.csv 单独列出）。"""
     active = [it for it in items if (it.assembly_status or "").lower() not in {"dnp", "optional"}]
     return _items_csv(active)
 
@@ -245,39 +263,51 @@ def _consistency_issue_rows(consistency_result: Dict[str, Any], *, cpl_only: boo
     return rows
 
 
-def _readme_html(
-    preflight: Dict[str, Any],
-    *,
-    mode: str,
-    files: Sequence[str],
-    manifest_meta: Dict[str, Any],
+def _build_fix_record_preview(items: Sequence[BomItem], audit_issues: Sequence[Any], bom_name: str) -> Dict[str, Any]:
+    plan = build_fix_plan(list(items), list(audit_issues))
+    rec = fix_change_record(list(items), plan, source=bom_name)
+    rec["generatedFromAudit"] = True
+    rec["status"] = "preview"
+    rec["note"] = (
+        "本记录由交付包根据当前 BOM 与审计规则自动生成，属于修复建议预览，尚未应用到工程；"
+        "如需作为企业批量生产的已批准变更记录，请先应用修复或显式提供 changeRecord。"
+        + " " + str(rec.get("note") or "")
+    )
+    return rec
+
+
+def _change_summary_csv(fix_record: Dict[str, Any]) -> bytes:
+    headers = [
+        "change_id", "designator", "row", "field", "before", "after",
+        "rule", "rule_title", "risk_level", "apply_status", "message",
+    ]
+    rows = []
+    for ch in fix_record.get("changes") or []:
+        if not isinstance(ch, dict):
+            continue
+        rows.append([
+            ch.get("change_id") or ch.get("changeId") or "", ch.get("designator") or "",
+            ch.get("row") or "", ch.get("field") or "", ch.get("before") or "",
+            ch.get("after") or "", ch.get("rule_id") or ch.get("rule") or "",
+            ch.get("rule_title") or ch.get("ruleTitle") or "", ch.get("risk_level") or "",
+            ch.get("apply_status") or "", ch.get("message") or "",
+        ])
+    return _csv_bytes(headers, rows)
+
+
+def _diff_report_html(
+    previous_items: Optional[Sequence[BomItem]],
+    items: Sequence[BomItem],
+    previous_name: str,
+    current_name: str,
 ) -> str:
-    c = preflight.get("conclusion") or {}
-    status = preflight.get("status") or c.get("status") or ""
-    color = {"PASS": "#047857", "REVIEW": "#b45309", "BLOCKED": "#b91c1c", "INCOMPLETE": "#475569"}.get(status, "#475569")
-    file_rows = "".join("<li><code>" + _html.escape(p) + "</code></li>" for p in files)
-    mode_label = "对外生产交付包" if mode == "production" else "内部工程完整包"
-    excluded = ""
-    if mode == "production":
-        excluded = ("<p><b>对外生产交付包已排除：</b>内部参考价格明细、内部审核记录、"
-                    "供应链完整报价与内部证据链、变更历史；如需内部归档请生成内部工程完整包。</p>")
-    return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>EasyBOM 交付说明</title>
-<style>body{{font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.6}}
-table{{border-collapse:collapse;width:100%;margin:10px 0}}th,td{{border:1px solid #d0d7de;padding:6px 9px;text-align:left;font-size:13px}}
-th{{background:#f6f8fa}}.badge{{display:inline-block;padding:3px 10px;border-radius:12px;color:#fff;background:{color};font-weight:600}}
-code{{background:#f6f8fa;padding:1px 5px;border-radius:4px}}@media print{{body{{margin:10mm}}}}</style></head><body>
-<h1>EasyBOM 交付说明</h1>
-<p><b>交付包类型：</b>{_html.escape(mode_label)}（<code>{_html.escape(mode)}</code>）</p>
-<p><b>工程：</b>{_html.escape(str(preflight.get('projectName') or '—'))} · <b>交付场景：</b>{_html.escape(str(preflight.get('profileLabel') or preflight.get('profile') or ''))} · <b>变体/修订：</b>{_html.escape(str(preflight.get('variant') or '—'))} / {_html.escape(str(preflight.get('revision') or '—'))}</p>
-<p><b>打样前检查状态：</b><span class="badge">{_html.escape(status)}</span> {_html.escape(str(preflight.get('summary') or ''))}</p>
-<p><b>检查进度：</b>已完成必需检查 {c.get('completedRequired', 0)} / {c.get('totalRequired', 0)}；同时存在状态：{_html.escape(', '.join(c.get('states') or []))}</p>
-<p><b>生成时间：</b>{_html.escape(str(manifest_meta.get('generatedAt') or ''))} · <b>EasyBOM：</b>v{_html.escape(str(manifest_meta.get('toolVersion') or ''))}</p>
-{excluded}
-<h2>包内文件</h2><ul>{file_rows}</ul>
-<h2>结论范围</h2>
-<p style="color:#57606a;font-size:12px">{_html.escape(str(preflight.get('disclaimer') or ''))}</p>
-</body></html>"""
+    if not previous_items:
+        return _simple_note_html(
+            "版本对比报告",
+            "本次未提供上一版本 BOM，未执行版本对比；当前 BOM 作为独立版本交付。",
+        )
+    result = diff_items(list(previous_items), list(items))
+    return build_diff_html(result, previous_name or "上一版本 BOM", current_name or "当前版本 BOM")
 
 
 def _sanitized_preflight(preflight: Dict[str, Any], mode: str) -> Dict[str, Any]:
@@ -292,8 +322,71 @@ def _sanitized_preflight(preflight: Dict[str, Any], mode: str) -> Dict[str, Any]
             "pricedRows": est.get("pricedRows"),
             "totalRows": est.get("totalRows"),
         }
-    # 采购问题本身可以保留，但去掉可能携带目录价格/内部值的扩展字段
     return data
+
+
+def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) -> Dict[str, Any]:
+    if verify_result is None:
+        return {"available": False, "note": "未提供参数目录或采购参数核对结果"}
+    if mode == "internal":
+        return {"available": True, **verify_result}
+    # 对外包只保留核对结论与问题，不下发完整来源证据链
+    catalog = verify_result.get("catalog") or {}
+    return {
+        "available": True,
+        "verificationId": verify_result.get("verificationId") or "",
+        "auditId": verify_result.get("auditId") or "",
+        "sourceBomHash": verify_result.get("sourceBomHash") or "",
+        "sourceCatalogHash": verify_result.get("sourceCatalogHash") or "",
+        "rulesetVersion": verify_result.get("rulesetVersion") or "",
+        "catalog": {
+            "name": catalog.get("name") or "",
+            "entries": catalog.get("entries"),
+            "importReport": catalog.get("importReport") or {},
+        },
+        "summary": verify_result.get("summary") or {},
+        "coverage": verify_result.get("coverage") or [],
+        "parameterChecks": verify_result.get("parameterChecks") or [],
+        "rules": verify_result.get("rules") or [],
+        "findings": verify_result.get("findings") or [],
+        "items": verify_result.get("items") or [],
+        "note": "对外生产交付包不包含完整采购来源证据链；完整内容仅在内部工程完整包提供。",
+    }
+
+
+def _readme_html(
+    preflight: Dict[str, Any],
+    *,
+    mode: str,
+    files: Sequence[str],
+    manifest_meta: Dict[str, Any],
+) -> str:
+    c = preflight.get("conclusion") or {}
+    status = preflight.get("status") or c.get("status") or ""
+    color = {"PASS": "#047857", "REVIEW": "#b45309", "BLOCKED": "#b91c1c", "INCOMPLETE": "#475569"}.get(status, "#475569")
+    file_rows = "".join("<li><code>" + _html.escape(p) + "</code></li>" for p in files)
+    mode_label = "对外生产交付包" if mode == "production" else "内部工程完整包"
+    excluded = ""
+    if mode == "production":
+        excluded = ("<p><b>对外生产交付包已排除：</b>内部参考价格明细、成本估算明细、内部审核记录、"
+                    "供应链完整报价与内部证据链、采购历史；如需内部归档请生成内部工程完整包。</p>")
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>EasyBOM 交付说明</title>
+<style>body{{font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.6}}
+table{{border-collapse:collapse;width:100%;margin:10px 0}}th,td{{border:1px solid #d0d7de;padding:6px 9px;text-align:left;font-size:13px}}
+th{{background:#f6f8fa}}.badge{{display:inline-block;padding:3px 10px;border-radius:12px;color:#fff;background:{color};font-weight:600}}
+code{{background:#f6f8fa;padding:1px 5px;border-radius:4px}}@media print{{body{{margin:10mm}}}}</style></head><body>
+<h1>EasyBOM 交付说明</h1>
+<p><b>交付包类型：</b>{_html.escape(mode_label)}（<code>{_html.escape(mode)}</code>）</p>
+<p><b>工程：</b>{_html.escape(str(preflight.get('projectName') or '—'))} · <b>交付场景：</b>{_html.escape(str(preflight.get('profileLabel') or preflight.get('profile') or ''))} · <b>变体/修订：</b>{_html.escape(str(preflight.get('variant') or '—'))} / {_html.escape(str(preflight.get('revision') or '—'))}</p>
+<p><b>打样前检查状态：</b><span class="badge">{_html.escape(status)}</span> {_html.escape(str(preflight.get('summary') or ''))}</p>
+<p><b>检查进度：</b>已完成必需检查 {c.get('completedRequired', 0)} / {c.get('totalRequired', 0)}；同时存在状态：{_html.escape(', '.join(c.get('states') or []))}</p>
+<p><b>生成时间：</b>{_html.escape(str(manifest_meta.get('generatedAt') or ''))} · <b>EasyBOM：</b>v{_html.escape(str(manifest_meta.get('toolVersion') or ''))}</p>
+{excluded}
+<h2>目录结构</h2><ul>{file_rows}</ul>
+<h2>结论范围</h2>
+<p style="color:#57606a;font-size:12px">{_html.escape(str(preflight.get('disclaimer') or ''))}</p>
+</body></html>"""
 
 
 def build_delivery_zip(
@@ -311,6 +404,9 @@ def build_delivery_zip(
     mode: str = "production",
     boards: int = 1,
     rule_pack: str = "",
+    fix_record: Optional[Dict[str, Any]] = None,
+    previous_items: Optional[Sequence[BomItem]] = None,
+    previous_bom_name: str = "",
 ) -> Tuple[bytes, Dict[str, Any]]:
     """生成交付 ZIP 字节与 manifest 摘要。"""
     if mode not in PACKAGE_MODES:
@@ -319,10 +415,16 @@ def build_delivery_zip(
 
     items_list = list(items)
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    audit_issues = audit_items(items_list, rule_pack=rule_pack)
+    # 重新计算审计问题并过滤有效豁免（与 preflight 口径一致）
+    raw_audit_issues = audit_items(items_list, rule_pack=rule_pack)
+    waived_ids = {
+        x.get("findingId") for x in (preflight.get("waivedAuditIssues") or []) if x.get("findingId")
+    }
+    from .preflight import finding_id_for_issue
+    audit_issues = [x for x in raw_audit_issues if finding_id_for_issue(x) not in waived_ids]
     audit_counts = summarize_issues(audit_issues)
 
-    # 重新计算完整多源一致性结果，使报告/证据不依赖页面回传的精简摘要
+    # 重新计算完整多源一致性结果，使报告/PDF/证据不依赖页面回传的精简摘要
     consistency_profile = (preflight.get("profileConfig") or {}).get("consistencyProfile") or "personal"
     consistency_result = check_consistency(
         items_list, snapshot, cpl, verify_result,
@@ -347,40 +449,30 @@ def build_delivery_zip(
     files["01_BOM/BOM_修订.csv"] = _production_bom_bytes(items_list)
     files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(items_list)
 
-    # 02_CPL
+    # 02_贴片装配
     cpl_bytes = _cpl_bytes(cpl)
-    cpl_rows = _consistency_issue_rows(consistency_result, cpl_only=True)
-    files["02_CPL/装配差异.csv"] = _csv_bytes(["级别", "规则", "位号", "说明", "建议"], cpl_rows)
+    files["02_贴片装配/装配差异.csv"] = _csv_bytes(
+        ["级别", "规则", "位号", "说明", "建议"],
+        _consistency_issue_rows(consistency_result, cpl_only=True),
+    )
     if cpl_bytes is not None:
-        files["02_CPL/CPL.csv"] = cpl_bytes
-        files["02_CPL/贴片一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
+        files["02_贴片装配/CPL.csv"] = cpl_bytes
+        files["02_贴片装配/贴片一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
     else:
-        files["02_CPL/贴片一致性报告.html"] = _MISSING_CPL_HTML.encode("utf-8")
+        files["02_贴片装配/贴片一致性报告.html"] = _MISSING_CPL_HTML.encode("utf-8")
 
-    # 03_参数目录（只放摘要，避免把整个内部目录原样交给外部工厂）
-    catalog_meta = (verify_result or {}).get("catalog") if isinstance(verify_result, dict) else None
-    catalog_summary = {
-        "available": verify_result is not None,
-        "verificationId": (verify_result or {}).get("verificationId", "") if verify_result else "",
-        "catalog": catalog_meta or {},
-        "summary": (verify_result or {}).get("summary") or {} if verify_result else {},
-        "note": "仅保留目录摘要与核对汇总；完整目录/证据链仅在内部工程完整包提供。"
-        if mode == "production" else "目录摘要与核对汇总。",
-    }
-    files["03_参数目录/目录摘要.json"] = json.dumps(catalog_summary, ensure_ascii=False, indent=2).encode("utf-8")
-
-    # 04_采购核对
-    files["04_采购核对/采购清单.csv"] = _procurement_list_csv(items_list)
-    files["04_采购核对/供应链风险.csv"] = _supply_risk_csv(supply)
-    files["04_采购核对/参数核对结果.csv"] = _procurement_findings_csv(verify_result)
+    # 03_采购
+    files["03_采购/采购清单.csv"] = _procurement_list_csv(items_list)
+    files["03_采购/供应链风险.csv"] = _supply_risk_csv(supply)
+    files["03_采购/参数核对结果.csv"] = _procurement_findings_csv(verify_result)
     if mode == "internal":
-        files["04_采购核对/参考价格明细.csv"] = _price_detail_csv(items_list, supply, boards=boards)
+        files["03_采购/参考价格明细.csv"] = _price_detail_csv(items_list, supply, boards=boards)
     else:
-        files["04_采购核对/价格说明.txt"] = (
-            "对外生产交付包不包含内部参考价格明细与采购历史；如需成本核算请生成内部工程完整包。"
+        files["03_采购/价格说明.txt"] = (
+            "对外生产交付包不包含内部参考价格明细、成本估算与采购历史；如需成本核算请生成内部工程完整包。"
         ).encode("utf-8")
 
-    # 05_报告
+    # 04_审计报告（含真正 PDF）
     try:
         audit_html = build_audit_html(
             items_list, audit_issues, source_name=bom_name or preflight.get("projectName") or "",
@@ -388,10 +480,32 @@ def build_delivery_zip(
         )
     except Exception:
         audit_html = _simple_note_html("BOM 审计报告", "BOM 审计报告生成失败，请查看 00_交付说明/检查状态.json。")
-    files["05_报告/BOM审计报告.html"] = audit_html.encode("utf-8")
-    files["05_报告/参数核对报告.html"] = _parameter_report_html(verify_result).encode("utf-8")
-    files["05_报告/多源一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
-    files["05_报告/综合审计报告.html"] = preflight_html(preflight).encode("utf-8")
+    files["04_审计报告/BOM审计报告.html"] = audit_html.encode("utf-8")
+    files["04_审计报告/参数核对报告.html"] = _parameter_report_html(verify_result).encode("utf-8")
+    files["04_审计报告/多源一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
+    pdf_bytes = build_preflight_pdf(
+        preflight,
+        mode=mode,
+        consistency_result=consistency_result,
+        verify_result=verify_result,
+        project_name=preflight.get("projectName") or bom_name or "",
+        bom_name=bom_name,
+        variant=preflight.get("variant") or "",
+        revision=preflight.get("revision") or "",
+        generated_at=preflight.get("generatedAt") or generated_at,
+    )
+    files["04_审计报告/综合审计报告.pdf"] = pdf_bytes
+
+    # 05_工程变更
+    if isinstance(fix_record, dict):
+        change_record = dict(fix_record)
+    else:
+        change_record = _build_fix_record_preview(items_list, raw_audit_issues, bom_name)
+    files["05_工程变更/修复记录.json"] = json.dumps(change_record, ensure_ascii=False, indent=2).encode("utf-8")
+    files["05_工程变更/变更摘要.csv"] = _change_summary_csv(change_record)
+    files["05_工程变更/版本对比报告.html"] = _diff_report_html(
+        previous_items, items_list, previous_bom_name, bom_name or "当前版本 BOM"
+    ).encode("utf-8")
 
     # 06_证据
     evidence: Dict[str, Any] = {
@@ -401,6 +515,7 @@ def build_delivery_zip(
         "status": preflight.get("status"),
         "states": preflight.get("states") or [],
         "auditCounts": audit_counts,
+        "waivedAuditIssues": preflight.get("waivedAuditIssues") or [],
         "consistencyCounts": consistency_result.get("counts") or {},
         "consistencyStatus": (consistency_result.get("conclusion") or {}).get("status") or "",
         "consistencyFailedRules": [r.get("rule") for r in consistency_result.get("failedRules") or []],
@@ -415,6 +530,14 @@ def build_delivery_zip(
              "message": c.get("message")}
             for c in preflight.get("checklist") or []
         ],
+        "changeRecord": {
+            "status": change_record.get("status") or "",
+            "transactionId": change_record.get("transaction_id") or change_record.get("transactionId") or "",
+            "changeCount": len(change_record.get("changes") or []),
+            "generatedFromAudit": bool(change_record.get("generatedFromAudit")),
+        },
+        "approved": preflight.get("approved") or {},
+        "waivers": preflight.get("waivers") or {},
     }
     if mode == "internal":
         evidence["consistency"] = consistency_result
@@ -422,6 +545,9 @@ def build_delivery_zip(
         evidence["preflightFull"] = preflight
         evidence["sourceMeta"] = source_meta or {}
     files["06_证据/evidence.json"] = json.dumps(evidence, ensure_ascii=False, indent=2).encode("utf-8")
+    files["06_证据/verification.json"] = json.dumps(
+        _sanitized_verification(verify_result, mode), ensure_ascii=False, indent=2
+    ).encode("utf-8")
 
     if mode == "internal":
         internal_record = {
@@ -431,6 +557,7 @@ def build_delivery_zip(
             "supply": supply or {},
             "sourceMeta": source_meta or {},
             "auditCounts": audit_counts,
+            "changeRecord": change_record,
             "note": "内部工程完整包包含内部参考价格、供应链报价、完整审核记录与证据链，请勿直接外发工厂。",
         }
         files["00_交付说明/内部审核记录.json"] = json.dumps(
@@ -438,40 +565,37 @@ def build_delivery_zip(
         ).encode("utf-8")
         files["06_证据/内部证据完整.json"] = json.dumps(
             {"preflight": preflight, "consistency": consistency_result, "verification": verify_result,
-             "supply": supply or {}},
+             "supply": supply or {}, "changeRecord": change_record},
             ensure_ascii=False, indent=2,
         ).encode("utf-8")
 
-    # README 需要展示完整包内文件列表，先构造 payload 文件摘要
-    file_entries = []
-    for path in sorted(files):
-        data = files[path]
-        file_entries.append({"path": path, "size": len(data), "sha256": _sha256_bytes(data)})
-
-    manifest_meta = {
-        "generatedAt": generated_at,
-        "toolVersion": __version__,
-    }
+    # README 展示完整文件列表（含 manifest / SHA256SUMS），生成后再计算最终摘要
+    manifest_meta = {"generatedAt": generated_at, "toolVersion": __version__}
     files["00_交付说明/README.html"] = _readme_html(
         preflight, mode=mode,
         files=sorted(files) + [MANIFEST_NAME, SUMS_NAME],
         manifest_meta=manifest_meta,
     ).encode("utf-8")
-    # README 生产后重新计算包含 README 的 payload 摘要
+
     file_entries = []
     for path in sorted(files):
         data = files[path]
         file_entries.append({"path": path, "size": len(data), "sha256": _sha256_bytes(data)})
 
+    project_name = preflight.get("projectName") or bom_name or "Project"
+    variant = preflight.get("variant") or ""
+    root_folder = _root_folder(project_name, variant)
     manifest = {
         "schemaVersion": PACKAGE_SCHEMA_VERSION,
+        "layout": "doc-v0.6.5",
         "generator": "EasyBOM",
         "toolVersion": __version__,
         "packageMode": mode,
         "generatedAt": generated_at,
+        "rootFolder": root_folder,
         "project": {
-            "name": preflight.get("projectName") or bom_name or "",
-            "variant": preflight.get("variant") or "",
+            "name": project_name,
+            "variant": variant,
             "revision": preflight.get("revision") or "",
         },
         "profile": preflight.get("profile") or "",
@@ -485,10 +609,12 @@ def build_delivery_zip(
             "bomRows": len(items_list),
             "bomLines": len(items_list),
             "checks": len(preflight.get("checklist") or []),
+            "failedChecks": sum(1 for c in preflight.get("checklist") or [] if c.get("status") == "failed"),
+            "missingChecks": len(preflight.get("missingChecks") or []),
         },
         "files": file_entries,
         "excludedForProduction": sorted([
-            "04_采购核对/参考价格明细.csv",
+            "03_采购/参考价格明细.csv",
             "00_交付说明/内部审核记录.json",
             "06_证据/内部证据完整.json",
             "供应链报价/采购历史/用户配置",
@@ -496,7 +622,7 @@ def build_delivery_zip(
     }
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
 
-    # SHA256SUMS 覆盖除自身外的全部文件（含 manifest.json）
+    # SHA256SUMS 覆盖除自身外的全部文件（含 manifest.json），路径相对根目录
     sums_lines = []
     for path in sorted(list(files) + [MANIFEST_NAME]):
         data = manifest_bytes if path == MANIFEST_NAME else files[path]
@@ -504,33 +630,39 @@ def build_delivery_zip(
     sums_bytes = ("\n".join(sums_lines) + "\n").encode("utf-8")
 
     buf = io.BytesIO()
+    prefix = root_folder + "/"
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(files):
-            zf.writestr(path, files[path])
-        zf.writestr(MANIFEST_NAME, manifest_bytes)
-        zf.writestr(SUMS_NAME, sums_bytes)
+            zf.writestr(prefix + path, files[path])
+        zf.writestr(prefix + MANIFEST_NAME, manifest_bytes)
+        zf.writestr(prefix + SUMS_NAME, sums_bytes)
     return buf.getvalue(), manifest
-
-
-def _zip_read(zf: zipfile.ZipFile, name: str) -> bytes:
-    return zf.read(name)
 
 
 def _is_unsafe_zip_path(name: str) -> bool:
     if not name or name.startswith("/") or name.startswith("\\"):
         return True
-    if ".." in name.replace("\\", "/").split("/"):
+    normalized = name.replace("\\", "/")
+    if ".." in normalized.split("/"):
+        return True
+    if ":" in normalized.split("/")[0]:
         return True
     return False
 
 
 def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
-    """校验交付 ZIP 的目录结构、manifest、SHA256SUMS 与对外包脱敏约束。"""
+    """校验交付 ZIP 的目录结构、manifest、SHA256SUMS 与对外包脱敏约束。
+
+    同时兼容 v0.6.5 的扁平结构（schema 1.0）与 v0.6.6 的根目录结构（schema 1.1）。
+    """
     path = Path(zip_path)
     result: Dict[str, Any] = {
         "ok": False,
         "path": str(path),
         "packageMode": "",
+        "schemaVersion": "",
+        "layout": "",
+        "rootFolder": "",
         "status": "",
         "project": {},
         "fileCount": 0,
@@ -549,36 +681,75 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
     with zf:
         infos = zf.infolist()
         files = [i for i in infos if not i.is_dir()]
-        names = [i.filename for i in files]
+        raw_names = [i.filename for i in files]
         result["fileCount"] = len(files)
         errors: List[str] = result["errors"]
         warnings: List[str] = result["warnings"]
-        seen = set()
-        for name in names:
+
+        for name in raw_names:
             if _is_unsafe_zip_path(name):
                 errors.append(f"检测到非法/越界路径：{name}")
-            if name in seen:
+        seen_raw = set()
+        for name in raw_names:
+            if name in seen_raw:
                 errors.append(f"ZIP 内存在重复文件：{name}")
-            seen.add(name)
-        if MANIFEST_NAME not in seen:
+            seen_raw.add(name)
+
+        # 识别根目录：新布局所有文件在单一根目录下且 manifest 位于其中
+        prefix = ""
+        if MANIFEST_NAME not in seen_raw:
+            roots = {n.split("/", 1)[0] for n in raw_names if "/" in n}
+            if len(roots) == 1:
+                candidate = next(iter(roots))
+                if f"{candidate}/{MANIFEST_NAME}" in seen_raw:
+                    prefix = candidate + "/"
+                    result["rootFolder"] = candidate
+        rel_to_raw: Dict[str, str] = {}
+        for n in raw_names:
+            if prefix:
+                if not n.startswith(prefix):
+                    errors.append(f"文件不在声明的根目录 {prefix} 下：{n}")
+                    continue
+                rel = n[len(prefix):]
+            else:
+                rel = n
+            if _is_unsafe_zip_path(rel):
+                errors.append(f"检测到非法/相对越界路径：{rel}")
+            rel_to_raw[rel] = n
+        seen = set(rel_to_raw.keys())
+
+        def read_rel(rel: str) -> bytes:
+            return zf.read(rel_to_raw[rel])
+
+        manifest_rel = MANIFEST_NAME
+        sums_rel = SUMS_NAME
+        if manifest_rel not in seen:
             errors.append("缺少 manifest.json")
             return result
-        if SUMS_NAME not in seen:
+        if sums_rel not in seen:
             errors.append("缺少 SHA256SUMS.txt")
             return result
         try:
-            manifest = json.loads(_zip_read(zf, MANIFEST_NAME).decode("utf-8"))
+            manifest = json.loads(read_rel(manifest_rel).decode("utf-8"))
         except Exception as exc:
             errors.append(f"manifest.json 解析失败：{exc}")
             return result
+        schema = str(manifest.get("schemaVersion") or "")
+        result["schemaVersion"] = schema
+        result["layout"] = str(manifest.get("layout") or "")
         mode = manifest.get("packageMode") or ""
         result["packageMode"] = mode
         result["status"] = manifest.get("status") or ""
         result["project"] = manifest.get("project") or {}
         if manifest.get("schemaVersion") != PACKAGE_SCHEMA_VERSION:
             warnings.append(f"manifest schemaVersion 与当前校验器不一致：{manifest.get('schemaVersion')}")
+        if manifest.get("rootFolder") and prefix and manifest.get("rootFolder") != result["rootFolder"]:
+            errors.append(
+                f"manifest.rootFolder 与 ZIP 根目录不一致：{manifest.get('rootFolder')} vs {result['rootFolder']}"
+            )
         if mode not in PACKAGE_MODES:
             errors.append(f"manifest.packageMode 非法：{mode}")
+
         listed: Dict[str, Dict[str, Any]] = {}
         for item in manifest.get("files") or []:
             p = item.get("path") if isinstance(item, dict) else ""
@@ -592,20 +763,20 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             if p not in seen:
                 errors.append(f"manifest 列出的文件在 ZIP 中缺失：{p}")
                 continue
-            data = _zip_read(zf, p)
+            data = read_rel(p)
             if len(data) != meta.get("size"):
                 errors.append(f"文件大小不符：{p}（manifest {meta.get('size')}，实际 {len(data)}）")
             actual_hash = _sha256_bytes(data)
             if actual_hash != meta.get("sha256"):
                 errors.append(f"文件 SHA256 不符：{p}")
             result["checkedFiles"] += 1
-        extra = seen - set(listed) - {MANIFEST_NAME, SUMS_NAME}
+        extra = seen - set(listed) - {manifest_rel, sums_rel}
         if extra:
             errors.append("ZIP 中存在 manifest 未列出的多余文件：" + "、".join(sorted(extra)))
 
         # SHA256SUMS 必须覆盖 manifest + 所有 payload 文件
         try:
-            sums_text = _zip_read(zf, SUMS_NAME).decode("utf-8")
+            sums_text = read_rel(sums_rel).decode("utf-8")
         except Exception as exc:
             errors.append(f"SHA256SUMS.txt 读取失败：{exc}")
             sums_text = ""
@@ -621,7 +792,7 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             if rel in sums:
                 errors.append(f"SHA256SUMS.txt 重复条目：{rel}")
             sums[rel] = digest
-        expected_sum_names = set(listed) | {MANIFEST_NAME}
+        expected_sum_names = set(listed) | {manifest_rel}
         missing_sums = expected_sum_names - set(sums)
         if missing_sums:
             errors.append("SHA256SUMS.txt 缺少条目：" + "、".join(sorted(missing_sums)))
@@ -629,33 +800,67 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             if rel not in seen:
                 errors.append(f"SHA256SUMS.txt 指向 ZIP 中不存在的文件：{rel}")
                 continue
-            actual = _sha256_bytes(_zip_read(zf, rel))
+            actual = _sha256_bytes(read_rel(rel))
             if actual != digest:
                 errors.append(f"SHA256SUMS.txt 校验不符：{rel}")
 
-        # 必需核心文件
-        for required in (
-            "00_交付说明/README.html",
-            "00_交付说明/检查状态.json",
-            "00_交付说明/未完成检查清单.csv",
-            "01_BOM/BOM_原始.csv",
-            "05_报告/综合审计报告.html",
-            MANIFEST_NAME,
-            SUMS_NAME,
-        ):
+        # 必需核心文件（按布局版本）
+        is_new_layout = schema >= "1.1" or "04_审计报告/综合审计报告.pdf" in seen or bool(prefix)
+        if is_new_layout:
+            required_files = (
+                "00_交付说明/README.html",
+                "00_交付说明/检查状态.json",
+                "00_交付说明/未完成检查清单.csv",
+                "01_BOM/BOM_原始.csv",
+                "01_BOM/BOM_修订.csv",
+                "01_BOM/DNP及选装清单.csv",
+                "02_贴片装配/贴片一致性报告.html",
+                "02_贴片装配/装配差异.csv",
+                "03_采购/采购清单.csv",
+                "03_采购/供应链风险.csv",
+                "03_采购/参数核对结果.csv",
+                "04_审计报告/BOM审计报告.html",
+                "04_审计报告/参数核对报告.html",
+                "04_审计报告/多源一致性报告.html",
+                "04_审计报告/综合审计报告.pdf",
+                "05_工程变更/修复记录.json",
+                "05_工程变更/变更摘要.csv",
+                "05_工程变更/版本对比报告.html",
+                "06_证据/evidence.json",
+                "06_证据/verification.json",
+                MANIFEST_NAME,
+                SUMS_NAME,
+            )
+        else:
+            required_files = (
+                "00_交付说明/README.html",
+                "00_交付说明/检查状态.json",
+                "00_交付说明/未完成检查清单.csv",
+                "01_BOM/BOM_原始.csv",
+                "05_报告/综合审计报告.html",
+                MANIFEST_NAME,
+                SUMS_NAME,
+            )
+        for required in required_files:
             if required not in seen:
                 errors.append(f"缺少必需交付文件：{required}")
         if not any(n.startswith("01_BOM/BOM_") and n.endswith(".csv") for n in seen):
             errors.append("01_BOM 下缺少 BOM 文件")
+        if "04_审计报告/综合审计报告.pdf" in seen:
+            pdf_head = read_rel("04_审计报告/综合审计报告.pdf")[:5]
+            if pdf_head != b"%PDF-":
+                errors.append("04_审计报告/综合审计报告.pdf 不是有效的 PDF 文件头")
+            pdf_size = len(read_rel("04_审计报告/综合审计报告.pdf"))
+            if pdf_size < 1000:
+                errors.append("04_审计报告/综合审计报告.pdf 内容过小，可能未正确生成")
 
-        # 对外生产交付包脱敏校验：不允许内部价格/审核记录/完整证据
+        # 对外生产交付包脱敏校验
         if mode == "production":
             for n in sorted(seen):
                 for marker in RESTRICTED_PRODUCTION_MARKERS:
                     if marker in n:
                         errors.append(f"对外生产交付包包含受限内部文件：{n}")
                         break
-            # 检查 manifest 是否标记了排除项
             if not manifest.get("excludedForProduction"):
                 warnings.append("manifest 未声明对外生产包排除项")
         result["ok"] = not errors
@@ -671,6 +876,10 @@ def build_package_from_files(
     catalog_path: Optional[str] = None,
     meta_path: Optional[str] = None,
     supply_path: Optional[str] = None,
+    approved_path: Optional[str] = None,
+    change_record_path: Optional[str] = None,
+    waivers_path: Optional[str] = None,
+    previous_bom_path: Optional[str] = None,
     profile: str = "personal",
     variant: str = "",
     revision: str = "",
@@ -686,20 +895,15 @@ def build_package_from_files(
     items = load_bom(bom_file)
     bom_text = ""
     try:
-        from .io import read_bom_text
-        bom_text = read_bom_text(bom_file)
+        raw = bom_file.read_bytes()
+        for enc in ("utf-8-sig", "utf-8", "utf-16", "gbk"):
+            try:
+                bom_text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
     except Exception:
-        try:
-            if bom_file.suffix.lower() == ".csv":
-                raw = bom_file.read_bytes()
-                for enc in ("utf-8-sig", "utf-8", "gbk"):
-                    try:
-                        bom_text = raw.decode(enc)
-                        break
-                    except UnicodeDecodeError:
-                        continue
-        except Exception:
-            bom_text = ""
+        bom_text = ""
     snapshot = json.loads(Path(snapshot_path).read_text(encoding="utf-8-sig")) if snapshot_path else None
     pcb_export = parse_pcb_export(Path(pcb_path)) if pcb_path else None
     cpl = parse_cpl(Path(cpl_path)) if cpl_path else None
@@ -715,6 +919,21 @@ def build_package_from_files(
     source_meta = None
     if meta_path:
         source_meta = json.loads(Path(meta_path).read_text(encoding="utf-8-sig"))
+    approved_raw = None
+    if approved_path:
+        approved_raw = json.loads(Path(approved_path).read_text(encoding="utf-8-sig"))
+    change_record = None
+    if change_record_path:
+        change_record = json.loads(Path(change_record_path).read_text(encoding="utf-8-sig"))
+    waivers_raw = None
+    if waivers_path:
+        waivers_raw = json.loads(Path(waivers_path).read_text(encoding="utf-8-sig"))
+    previous_items = None
+    previous_bom_name = ""
+    if previous_bom_path:
+        prev_file = Path(previous_bom_path)
+        previous_items = load_bom(prev_file)
+        previous_bom_name = prev_file.name
     preflight = preflight_bom(
         items,
         snapshot=snapshot,
@@ -729,6 +948,9 @@ def build_package_from_files(
         supply=supply,
         boards=boards,
         rule_pack=rule_pack,
+        approved=approved_raw,
+        change_record=change_record,
+        waivers=waivers_raw,
     )
     return build_delivery_zip(
         preflight,
@@ -744,6 +966,9 @@ def build_package_from_files(
         mode=mode,
         boards=boards,
         rule_pack=rule_pack,
+        fix_record=change_record if isinstance(change_record, dict) else None,
+        previous_items=previous_items,
+        previous_bom_name=previous_bom_name,
     )
 
 

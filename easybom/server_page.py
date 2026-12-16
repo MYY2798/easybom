@@ -271,7 +271,7 @@ PAGE_HTML = """<!doctype html>
     <div class="prebox" id="preBox">
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <b>打样前一键检查</b>
-        <span class="muted">v0.6.5 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算，输出 PASS / REVIEW / BLOCKED / INCOMPLETE，并可一键生成/校验生产交付包</span>
+        <span class="muted">v0.6.6 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算 / 企业批量资料，输出 PASS / REVIEW / BLOCKED / INCOMPLETE，并可一键生成含 PDF 的生产交付包</span>
         <span class="grow"></span>
         <select id="preProfile" title="交付场景模板">
           <option value="personal">个人打样（BOM 完整性/数量）</option>
@@ -282,7 +282,13 @@ PAGE_HTML = """<!doctype html>
         </select>
         <button class="primary" id="runPreflight">开始打样前检查</button>
       </div>
-      <div id="preOut" class="pout2 muted">点击后自动复用当前 BOM、EDA 工程快照、最近一次参数核对与供应链结果；缺少的必需资料会记入 INCOMPLETE，不会当作通过。</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+        <span class="muted">企业批量/工程变更资料（JSON/CSV，可选）：</span>
+        <label class="muted">批准物料 <input type="file" id="preApproved" accept=".json" style="width:auto"></label>
+        <label class="muted">变更记录 <input type="file" id="preChangeRecord" accept=".json" style="width:auto"></label>
+        <label class="muted">上一版 BOM <input type="file" id="prePrevBom" accept=".csv" style="width:auto"></label>
+      </div>
+      <div id="preOut" class="pout2 muted">点击后自动复用当前 BOM、EDA 工程快照、最近一次参数核对、供应链结果、会话豁免与修复记录；缺少的必需资料会记入 INCOMPLETE，不会当作通过。</div>
     </div>
     <div class="projectbox" id="projectBox">
       <div class="row">
@@ -1701,6 +1707,21 @@ async function collectPreflightRequest(){
   const catInput = $('consCatalog');
   if(catInput && catInput.files && catInput.files[0]){
     req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
+  }
+  const apprInput = $('preApproved');
+  if(apprInput && apprInput.files && apprInput.files[0]){
+    try{ req.approved = JSON.parse(await fileToText(apprInput.files[0])); }
+    catch(e){ throw new Error('批准物料 JSON 解析失败：' + (e && e.message ? e.message : e)); }
+  }
+  const chgInput = $('preChangeRecord');
+  if(chgInput && chgInput.files && chgInput.files[0]){
+    try{ req.changeRecord = JSON.parse(await fileToText(chgInput.files[0])); }
+    catch(e){ throw new Error('变更记录 JSON 解析失败：' + (e && e.message ? e.message : e)); }
+  }
+  const prevInput = $('prePrevBom');
+  if(prevInput && prevInput.files && prevInput.files[0]){
+    req.previousBomText = await fileToText(prevInput.files[0]);
+    req.previousBomName = prevInput.files[0].name;
   }
   return req;
 }
