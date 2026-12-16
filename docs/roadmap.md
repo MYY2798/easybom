@@ -143,3 +143,9 @@
 - 已完成：真实工程 Benchmark 评测体系（统一引擎、五类数据集、注入/CPL 回归集、基线防回退、JSON/Markdown/HTML 报告、问题反馈 API/页面导出）；安全修复预览与勾选应用（部分选择、计划绑定源文件哈希、修改记录 schema 2.0）、安全撤销与人工修改冲突保护（CLI undo、页面上传修订 BOM 撤销、服务端 history 接口）。
 - 测试：全量 281 passed；benchmark validate/run/compare 通过。
 - 继续待办：真实工程人工标注 Benchmark 数据、EDA 点击定位、Windows 安装包、采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、本地标准物料库、ECO/产品版本、AI 工程证据、团队工程化与 v1.0 稳定性。
+
+## 9. v0.5.3 落地（2026-12-16）
+
+- 已完成：问题清单 EDA 点击定位（原理图/PCB，多候选选择、选中+缩放）、复制位号兜底；工程上下文 context 上报与展示；auditId 绑定修复计划/修改记录与请求头会话隔离；docs/eda-capabilities.md 能力核实记录。
+- 测试：全量 285 passed；Playwright mock EDA 定位实测通过。
+- 继续待办：Windows 安装包、v0.6 采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队策略、真实工程人工标注 Benchmark 与 v1.0 发布。

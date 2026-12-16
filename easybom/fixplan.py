@@ -241,7 +241,8 @@ def _action_row(items: List[BomItem], action: Dict[str, Any]) -> int:
 def fix_change_record(items: List[BomItem], plan: Dict[str, Any], source: str = "",
                       selected_ids: Optional[Iterable[str]] = None,
                       result_csv: Optional[str] = None,
-                      transaction_id: Optional[str] = None) -> Dict[str, Any]:
+                      transaction_id: Optional[str] = None,
+                      audit_id: str = "") -> Dict[str, Any]:
     """生成修复修改记录（schema 2.0，可追溯、可部分应用、可冲突检测撤销）。
 
     只记录动作与前后值，不改原 BOM；保留旧字段 ``autoFixes`` 兼容 v0.5.0 调用方。
@@ -300,6 +301,8 @@ def fix_change_record(items: List[BomItem], plan: Dict[str, Any], source: str = 
         "schema": 2,
         "schema_version": "2.0",
         "transaction_id": tx,
+        "audit_id": str(audit_id or ""),
+        "auditId": str(audit_id or ""),
         "source": source,
         "source_type": source_type,
         "source_hash": _sha256_text(original_csv),

@@ -303,3 +303,12 @@
 - 测试结果：新增 `tests/test_benchmark.py` 9 条、`tests/test_fix_safety.py` 7 条；全量 `281 passed`（本地 Windows，pytest 52.85s）；`benchmark validate/run/compare --fail-on-regression` 通过。
 - 版本/文档：版本升到 v0.5.2（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.5.2.eext`；README 补 v0.5.1/v0.5.2 章节与命令。
 - 遗留问题：真实工程人工标注 Benchmark 尚无数据；EDA 点击定位、Windows 安装包、R/C/L 采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据等路线图项尚未实现。
+
+## v0.5.3：EDA 点击定位与审计任务上下文（2026-12-16）
+
+- 技术进度：核实本机 EDA 专业版 SDK（`pro-api/0.3.101.420b48f4/api-types.d.ts`）的工程树、图页打开/等待就绪、原理图/PCB 器件读取、选中与缩放到选中接口，记录到 `docs/eda-capabilities.md`。
+- 技术进度：问题清单每条带位号的问题新增「定位原理图 / 定位 PCB / 复制位号」；定位按工程树遍历所有图页/PCB，逐页打开后按位号查找，多候选（多板/多页同名位号）展示候选列表供选择，定位后调用 `doSelectPrimitives` + `zoomToSelectedPrimitives`，支持收起；非 EDA 环境用复制位号兜底。
+- 技术进度：审计结果新增 `auditId` 与 `context`（工程名、板数、各板图页/PCB 名称），修复计划与修改记录绑定 `auditId`；页面 `/api` 请求自动携带 `X-EasyBOM-Audit-Id`，服务端按审计 ID 查找会话，解决多标签页/旧页面操作串到另一块板的问题；不带请求头时保持最近一次审计兼容行为。
+- 测试结果：新增 `tests/test_v053_eda_locate.py` 4 条（上下文绑定、auditId 请求头隔离、页面定位控件、能力文档）；全量 `285 passed in 53.33s`；Playwright + mock EDA 实测页面点击「定位原理图」选中 `P-R1` 并缩放，点击「定位 PCB」选中 `PCB-R1`，无 pageerror。
+- 版本/文档：版本升到 v0.5.3，重建 `release/easybom_v0.5.3.eext`；README 补 v0.5.3 章节。
+- 遗留问题：Windows 安装包、采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。

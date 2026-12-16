@@ -38,16 +38,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.5.2.eext
+#    release/easybom_v0.5.3.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.5.2.eext
+#    产物：build/easybom_v0.5.3.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.2.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.3.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -77,6 +77,14 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.5.3 EDA 点击定位、审计任务上下文与多标签隔离
+
+- **问题清单定位按钮**：在嘉立创 EDA 扩展内，每条带位号的问题显示「定位原理图」「定位 PCB」「复制位号」按钮；非 EDA 浏览器保留「复制位号」作为兜底。
+- **跨图页/多板查找**：按工程树遍历所有原理图页与 PCB，逐页打开并等待就绪后按位号匹配；找到后选中图元并缩放到选中区域。多板/多页同名位号会列出「板子 / 图页 / 位号」候选让用户选择，不默认只取第一个。
+- **工程上下文展示**：从 EDA 读取 BOM 时一并上报工程名、板数、各板图页与 PCB 名称作为 `context`；页面来源行显示工程名，审计结果与修复计划/记录绑定 `auditId`。
+- **多标签页隔离**：页面所有 `/api` 请求自动携带 `X-EasyBOM-Audit-Id` 请求头；服务端按审计 ID 查找会话，同一浏览器同时审两块板、或页面停留在旧结果时，修复/导出/反馈不会误用另一块板的结果（不带请求头时保持原「最近一次审计」行为兼容）。
+- **能力核实文档**：新增 `docs/eda-capabilities.md`，记录本机 SDK 类型定义里已核实的定位/选择/缩放接口与限制（`allSchematicPages=true` 不加载未打开图页等）。
 
 ### v0.5.2 安全修复：勾选应用、计划校验与一键撤销
 
@@ -148,7 +156,7 @@ python -m easybom benchmark run --dataset benchmark/datasets -o benchmark/report
 python -m easybom benchmark compare --baseline benchmark/baselines/v0.5.0.json --current benchmark/reports/summary.json --fail-on-regression
 python -m easybom benchmark report --input benchmark/reports/summary.json -o benchmark/reports/summary.html
 
-# 跑离线回归测试，预期 281 passed
+# 跑离线回归测试，预期 285 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -375,7 +383,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`281 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
+预期结果：`285 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
 
 ## 复现说明
 
@@ -387,7 +395,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 281 passed
+pytest -q                      # 预期 285 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

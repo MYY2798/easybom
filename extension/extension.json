@@ -2,8 +2,8 @@
 	"name": "easybom",
 	"uuid": "8f3c1d6a72b94e0fa5d2c84b91e07a35",
 	"displayName": "EasyBOM · BOM 审计与下单前体检",
-	"description": "在当前工程里一键审计 BOM：离线 25 条规则 + 可选立创商城实时核对 + 可选 AI 一键分析（有 Key 直连 / 无 Key 自动用 DeepSeek 网页版），支持规则包、一键修复预览/勾选应用/安全撤销、整机 BOM 汇总、CI 门禁、BOM↔贴片坐标一致性检查、Benchmark 评测与追问，出结果后可直接去立创商城下单。",
-	"version": "0.5.2",
+	"description": "在当前工程里一键审计 BOM：离线 25 条规则 + 可选立创商城实时核对 + 可选 AI 一键分析（有 Key 直连 / 无 Key 自动用 DeepSeek 网页版），支持规则包、一键修复预览/勾选应用/安全撤销、问题点击定位原理图/PCB、审计任务上下文隔离、整机 BOM 汇总、CI 门禁、BOM↔贴片坐标一致性检查、Benchmark 评测与追问，出结果后可直接去立创商城下单。",
+	"version": "0.5.3",
 	"publisher": "EasyBOM",
 	"engines": {
 		"eda": "^3.2.0"

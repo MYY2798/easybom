@@ -89,6 +89,10 @@ MAX_BODY = 32 * 1024 * 1024  # 32MB，够放一块大板的 BOM，也挡住异�
 # RLock：_current() 自己也会加锁，调用方常在外层 already 持锁（rerun/导出/diff），用普通 Lock 会自锁
 _LOCK = threading.RLock()
 _SESSIONS: Dict[str, Dict[str, Any]] = {}
+# v0.5.3：审计结果带 auditId；请求头 X-EasyBOM-Audit-Id 可绑定到具体审计会话，
+# 避免同一浏览器多标签页同时审两块板时互相覆盖「当前结果」。
+_AUDIT_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_REQ = threading.local()
 _HISTORY: Dict[str, List[Dict[str, Any]]] = {}
 _HISTORY_LIMIT = 3
 _CURRENT: Dict[str, str] = {"key": ""}
@@ -99,15 +103,24 @@ def _session_key(name: str) -> str:
     return (name or "当前工程").strip() or "当前工程"
 
 
+def _active_entry() -> Optional[Dict[str, Any]]:
+    req_audit = str(getattr(_REQ, "audit_id", "") or "").strip()
+    if req_audit:
+        entry = _AUDIT_SESSIONS.get(req_audit)
+        if entry is not None:
+            return entry
+    return _SESSIONS.get(_CURRENT.get("key", ""))
+
+
 def _current() -> Dict[str, Any]:
     with _LOCK:
-        return dict(_SESSIONS.get(_CURRENT.get("key", "")) or {})
+        return dict(_active_entry() or {})
 
 
 def _current_ref() -> Dict[str, Any]:
     """返回当前会话存储对象本身（用于写操作）；_current() 只返回浅拷贝供读取。"""
     with _LOCK:
-        return _SESSIONS.get(_CURRENT.get("key", ""), {}) or {}
+        return _active_entry() or {}
 
 
 def _filter_issues(issues: List[AuditIssue]) -> List[AuditIssue]:
@@ -143,12 +156,17 @@ def _truthy(value: Any) -> bool:
 def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
                    payload: Dict[str, Any], text: str = "",
                    supply: Optional[Dict[str, Any]] = None, lcsc: bool = False,
-                   rule_pack: str = "") -> None:
+                   rule_pack: str = "", context: Optional[Dict[str, Any]] = None) -> str:
     key = _session_key(name)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    audit_id = "A-" + hashlib.sha1(
+        f"{key}|{stamp}|{time.time_ns()}".encode("utf-8")
+    ).hexdigest()[:10].upper()
     with _LOCK:
         entry = {
             "name": key,
+            "auditId": audit_id,
+            "context": dict(context or {}),
             "items": items,
             "issues": issues,
             "payload": payload,
@@ -163,11 +181,20 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "at": stamp,
         }
         _SESSIONS[key] = entry
+        _AUDIT_SESSIONS[audit_id] = entry
+        payload["auditId"] = audit_id
+        payload["context"] = dict(context or {})
+        try:
+            if isinstance(payload.get("fix"), dict):
+                payload["fix"]["auditId"] = audit_id
+        except Exception:
+            pass
         history = _HISTORY.setdefault(key, [])
         history.append({"name": key, "items": items, "issues": list(issues),
                         "text": text, "at": stamp})
         del history[:-_HISTORY_LIMIT]  # 只留最近几次，够做改版对比就行
         _CURRENT["key"] = key
+    return audit_id
 
 
 def _item_payload(item: BomItem) -> Dict[str, Any]:
@@ -271,6 +298,7 @@ def build_payload(
     max_batches: int = 30,
     supply: Optional[Dict[str, Any]] = None,
     rule_pack: str = "",
+    context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """把审计结果整理成前端直接可用的结构。
 
@@ -338,6 +366,8 @@ def build_payload(
     return {
         "source": source,
         "version": __version__,
+        "auditId": "",
+        "context": dict(context or {}),
         "ruleset": ruleset_info(),
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "counts": counts,
@@ -358,7 +388,8 @@ def build_payload(
 
 def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
                 batch_size: int = 12, max_batches: int = 30,
-                lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
+                lcsc: bool = False, rule_pack: str = "",
+                context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。
 
     ``lcsc=True`` 时额外连立创商城实时核对供应链（免 Key，匿名额度有限），
@@ -376,17 +407,20 @@ def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
             item.source_file = name
         raw_issues, supply = _audit_with_supply(items, lcsc, rule_pack)
         issues = _filter_issues(raw_issues)
-    payload = build_payload(items, issues, name, mode, batch_size, max_batches, supply=supply, rule_pack=rule_pack)
+    payload = build_payload(items, issues, name, mode, batch_size, max_batches,
+                            supply=supply, rule_pack=rule_pack, context=context)
     text = data.decode("utf-8", "ignore") if suffix in {".csv", ".txt", ".tsv"} else ""
-    _store_session(name, items, issues, payload, text, supply=supply, lcsc=bool(lcsc), rule_pack=rule_pack)
+    _store_session(name, items, issues, payload, text, supply=supply, lcsc=bool(lcsc),
+                   rule_pack=rule_pack, context=context)
     return payload
 
 
 def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MODE_OFFLINE,
                batch_size: int = 12, max_batches: int = 30,
-               lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
+               lcsc: bool = False, rule_pack: str = "",
+               context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size,
-                       max_batches, lcsc=lcsc, rule_pack=rule_pack)
+                       max_batches, lcsc=lcsc, rule_pack=rule_pack, context=context)
 
 
 def latest_payload() -> Optional[Dict[str, Any]]:
@@ -878,12 +912,15 @@ def fix_preview() -> Dict[str, Any]:
         items = list(entry.get("items") or [])
         issues = list(entry.get("issues") or [])
         source = entry.get("name") or ""
+        audit_id = str(entry.get("auditId") or "")
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
     plan = build_fix_plan(items, issues)
+    plan["auditId"] = audit_id
     return {
         "source": source,
         "plan": plan,
+        "auditId": audit_id,
         "schemaVersion": 2,
     }
 
@@ -896,12 +933,15 @@ def apply_fix(changes: Any = None) -> Dict[str, Any]:
         items = list(entry.get("items") or [])
         issues = list(entry.get("issues") or [])
         source = entry.get("name") or ""
+        audit_id = str(entry.get("auditId") or "")
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
     plan = build_fix_plan(items, issues)
+    plan["auditId"] = audit_id
     csv_text = fixed_bom_csv(items, plan, selected_ids=selected)
     fixed_items = apply_fix_plan(items, plan, selected_ids=selected)
-    record = fix_change_record(items, plan, source=source, selected_ids=selected, result_csv=csv_text)
+    record = fix_change_record(items, plan, source=source, selected_ids=selected,
+                               result_csv=csv_text, audit_id=audit_id)
     with _LOCK:
         entry = _current_ref()
         entry["lastFix"] = {
@@ -1323,6 +1363,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        _REQ.audit_id = self.headers.get("X-EasyBOM-Audit-Id", "")
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
@@ -1401,6 +1442,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
         self._error(404, "未知路径：" + path)
 
     def do_POST(self) -> None:  # noqa: N802
+        _REQ.audit_id = self.headers.get("X-EasyBOM-Audit-Id", "")
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         try:
@@ -1421,12 +1463,14 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 if not text:
                     self._error(400, "bomText 为空")
                     return
+                ctx = req.get("context") if isinstance(req.get("context"), dict) else None
                 payload = audit_text(
                     text,
                     req.get("name") or "粘贴的BOM",
                     req.get("mode") if req.get("mode") is not None else bool(req.get("useAi")),
                     lcsc=_truthy(req.get("lcsc")),
                     rule_pack=str(req.get("rulePack") or ""),
+                    context=ctx,
                 )
                 self._json(200, payload)
                 return

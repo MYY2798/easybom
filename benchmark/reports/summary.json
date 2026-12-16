@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-16 19:32:23",
-  "toolVersion": "0.5.2",
+  "generatedAt": "2026-12-16 19:53:58",
+  "toolVersion": "0.5.3",
   "ruleSetVersion": "1.3.0",
   "dataset": "benchmark/datasets",
   "summary": {
@@ -74,8 +74,8 @@
         }
       }
     },
-    "runtimeMs": 1418.8,
-    "avgCaseRuntimeMs": 197.0
+    "runtimeMs": 1351.0,
+    "avgCaseRuntimeMs": 187.7
   },
   "rules": [
     {
@@ -706,8 +706,8 @@
         }
       ],
       "expected": 13,
-      "runtimeMs": 736.7,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 707.3,
+      "evaluatedAt": "2026-12-16 19:53:57"
     },
     {
       "caseId": "INJ-board2",
@@ -993,8 +993,8 @@
         }
       ],
       "expected": 7,
-      "runtimeMs": 89.0,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 114.3,
+      "evaluatedAt": "2026-12-16 19:53:57"
     },
     {
       "caseId": "INJ-board3",
@@ -1178,8 +1178,8 @@
         }
       ],
       "expected": 5,
-      "runtimeMs": 122.0,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 107.1,
+      "evaluatedAt": "2026-12-16 19:53:57"
     },
     {
       "caseId": "INJ-board4",
@@ -1529,8 +1529,8 @@
         }
       ],
       "expected": 5,
-      "runtimeMs": 166.8,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 146.2,
+      "evaluatedAt": "2026-12-16 19:53:57"
     },
     {
       "caseId": "INJ-board5",
@@ -3093,8 +3093,8 @@
         }
       ],
       "expected": 4,
-      "runtimeMs": 237.4,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 212.3,
+      "evaluatedAt": "2026-12-16 19:53:58"
     },
     {
       "caseId": "REG-cpl-clean",
@@ -3164,8 +3164,8 @@
       },
       "details": [],
       "expected": 0,
-      "runtimeMs": 14.0,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 13.9,
+      "evaluatedAt": "2026-12-16 19:53:58"
     },
     {
       "caseId": "REG-cpl-mismatch",
@@ -3300,8 +3300,8 @@
         }
       ],
       "expected": 6,
-      "runtimeMs": 13.1,
-      "evaluatedAt": "2026-12-16 19:32:23"
+      "runtimeMs": 12.7,
+      "evaluatedAt": "2026-12-16 19:53:58"
     }
   ]
 }

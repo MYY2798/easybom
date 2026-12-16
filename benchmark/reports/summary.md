@@ -1,9 +1,9 @@
 # EasyBOM Benchmark 评测报告
 
 - 数据集：`benchmark/datasets`
-- 工具版本：0.5.2（规则集 v1.3.0）
-- 生成时间：2026-12-16 19:32:23
-- 案例：7/7 成功，错误 0；总耗时 1418.8 ms，平均 197.0 ms/案例
+- 工具版本：0.5.3（规则集 v1.3.0）
+- 生成时间：2026-12-16 19:53:58
+- 案例：7/7 成功，错误 0；总耗时 1351.0 ms，平均 187.7 ms/案例
 
 ## 总览
 
@@ -54,12 +54,12 @@
 
 | 案例 | 类型 | 状态 | 行数 | TP | FP | FN | 未审核 | 耗时 ms |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| INJ-board1 | injected | scored | 16 | 13 | 0 | 0 | 2 | 736.7 |
-| INJ-board2 | injected | scored | 78 | 7 | 0 | 0 | 13 | 89.0 |
-| INJ-board3 | injected | scored | 133 | 5 | 0 | 0 | 4 | 122.0 |
-| INJ-board4 | injected | scored | 194 | 5 | 0 | 0 | 9 | 166.8 |
-| INJ-board5 | injected | scored | 318 | 4 | 0 | 0 | 58 | 237.4 |
-| REG-cpl-clean | regression | scored | 5 | 0 | 0 | 0 | 0 | 14.0 |
-| REG-cpl-mismatch | regression | scored | 5 | 6 | 0 | 0 | 0 | 13.1 |
+| INJ-board1 | injected | scored | 16 | 13 | 0 | 0 | 2 | 707.3 |
+| INJ-board2 | injected | scored | 78 | 7 | 0 | 0 | 13 | 114.3 |
+| INJ-board3 | injected | scored | 133 | 5 | 0 | 0 | 4 | 107.1 |
+| INJ-board4 | injected | scored | 194 | 5 | 0 | 0 | 9 | 146.2 |
+| INJ-board5 | injected | scored | 318 | 4 | 0 | 0 | 58 | 212.3 |
+| REG-cpl-clean | regression | scored | 5 | 0 | 0 | 0 | 0 | 13.9 |
+| REG-cpl-mismatch | regression | scored | 5 | 6 | 0 | 0 | 0 | 12.7 |
 
 > 说明：未完成人工全量标注的案例，未知命中记为“未审核”而不计作误报；真实工程准确率/误报率需在人工标注后才能发布。

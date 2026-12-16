@@ -275,6 +275,7 @@ PAGE_HTML = """<!doctype html>
         <button id="expFeedback">导出问题反馈</button>
       </div>
       <div id="view"></div>
+      <div id="locateBox" class="cplbox" style="display:none;margin-top:8px"></div>
     </div>
     <div class="assistbar" id="assistbar">
       <div class="assistcard">
@@ -331,9 +332,25 @@ PAGE_HTML = """<!doctype html>
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
-            feedback:{}, fixSelected:new Set() };
+            feedback:{}, fixSelected:new Set(), locate:null };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
+/* v0.5.3：所有 /api 请求自动带上当前 auditId，服务端据此隔离多标签页的审计会话。 */
+const _easybomRawFetch = window.fetch ? window.fetch.bind(window) : null;
+if(_easybomRawFetch){
+  window.fetch = function(url, opts){
+    try{
+      const u = typeof url === 'string' ? url : ((url && url.url) || '');
+      if(u.indexOf('/api/') === 0 && S.data && S.data.auditId){
+        opts = Object.assign({}, opts || {});
+        const headers = new Headers(opts.headers || {});
+        headers.set('X-EasyBOM-Audit-Id', S.data.auditId);
+        opts.headers = headers;
+      }
+    }catch(e){ /* 非浏览器环境或 Headers 不可用时退回普通请求 */ }
+    return _easybomRawFetch(url, opts);
+  };
+}
 
 function toast(msg, ms){
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
@@ -454,7 +471,10 @@ function apply(data){
       ? ' · ' + (ai.cost.yuan > 0 ? '估算 ¥' + ai.cost.yuan : 'API 费用 ¥0')
       : '';
   const spent = ai.elapsed ? ' · 用时 ' + ai.elapsed + 's' : '';
-  $('srcLine').textContent = '来源：' + data.source + ' · 规则集 ' + data.ruleset
+  const ctx = data.context || {};
+  const ctxLabel = ctx.projectName ? ' · 工程：' + ctx.projectName
+    : (ctx.source === 'eda' && ctx.boardCount ? ' · 工程板数：' + ctx.boardCount : '');
+  $('srcLine').textContent = '来源：' + data.source + ctxLabel + ' · 规则集 ' + data.ruleset
       + ' · ' + data.generatedAt + ' · ' + engine + cost + spent;
 
   // 网页版模式：显示一键分析卡片；不再展示需要用户手动复制的提示词和回填框
@@ -594,9 +614,23 @@ function renderIssues(){
         }
         fbHtml += '</div>';
       }
+      const desJoined = (r.designators || []).join(',');
+      const hasEda = !!(edaRoot() || IN_FRAME);
+      let opsHtml = '<div class="issueops" style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;align-items:center">';
+      if(hasEda && desJoined){
+        opsHtml += '<button type="button" class="edaLocBtn" data-kind="sch" data-des="' + esc(desJoined) + '" ' +
+          'style="padding:1px 7px;font-size:11px;border:1px solid #c7d2fe;border-radius:4px;background:#eef2ff;color:#3730a3">定位原理图</button>';
+        opsHtml += '<button type="button" class="edaLocBtn" data-kind="pcb" data-des="' + esc(desJoined) + '" ' +
+          'style="padding:1px 7px;font-size:11px;border:1px solid #bbf7d0;border-radius:4px;background:#f0fdf4;color:#166534">定位 PCB</button>';
+      }
+      if(desJoined){
+        opsHtml += '<button type="button" class="copyDesBtn" data-des="' + esc(desJoined) + '" ' +
+          'style="padding:1px 7px;font-size:11px;border:1px solid #d0d7de;border-radius:4px;background:#fff;color:#57606a">复制位号</button>';
+      }
+      opsHtml += '</div>';
       html += '<tr class="child"><td></td>' +
         '<td class="mono">' + esc(r.designators.join(', ')) + '</td>' +
-        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + fbHtml + '</td>' +
+        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + opsHtml + fbHtml + '</td>' +
         '<td class="muted">' + esc(r.suggestion || r.action || '') + '</td></tr>';
     }
   }
@@ -610,6 +644,15 @@ function renderIssues(){
   $('view').querySelectorAll('.fbBtn').forEach(btn => btn.onclick = (ev) => {
     ev.stopPropagation();
     if(btn.dataset.fid) sendFeedback(btn.dataset.fid, btn.dataset.decision);
+  });
+  $('view').querySelectorAll('.edaLocBtn').forEach(btn => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    const des = (btn.dataset.des || '').split(',').map(x => x.trim()).filter(Boolean);
+    locateInEda(des, btn.dataset.kind || 'sch');
+  });
+  $('view').querySelectorAll('.copyDesBtn').forEach(btn => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    copyText(btn.dataset.des || '');
   });
 }
 function renderItems(){
@@ -782,9 +825,202 @@ function edaRoot(){
   }
   return null;
 }
+
+/* ---------- v0.5.3 EDA 点击定位：原理图/PCB 图元选择 + 缩放 ---------- */
+async function copyText(text){
+  try{
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+      toast('已复制位号：' + text);
+      return;
+    }
+  }catch(e){}
+  try{
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy');
+    document.body.removeChild(ta);
+    toast('已复制位号：' + text);
+  }catch(e){ toast('复制失败，请手动选中位号'); }
+}
+function compDesignator(comp){
+  try{
+    if(comp.getState_Designator) return String(comp.getState_Designator() || '').trim();
+    return String(comp.designator || '').trim();
+  }catch(e){ return ''; }
+}
+function compPrimitiveId(comp){
+  try{
+    if(comp.getState_PrimitiveId) return String(comp.getState_PrimitiveId() || '');
+    return String(comp.primitiveId || '');
+  }catch(e){ return ''; }
+}
+async function edaOpenAndWait(root, uuid){
+  const ed = root && root.dmt_EditorControl;
+  if(!ed || !ed.openDocument) return null;
+  const tab = await ed.openDocument(uuid);
+  if(tab && ed.activateDocument) { try{ await ed.activateDocument(tab); }catch(e){} }
+  if(tab && ed.waitForDocumentReady) { try{ await ed.waitForDocumentReady(tab, 10000); }catch(e){} }
+  return tab;
+}
+async function edaLocateDocs(root, kind){
+  const info = await root.dmt_Project.getCurrentProjectInfo();
+  const boards = (info && info.data) || [];
+  const docs = [];
+  for(const b of boards){
+    if(kind === 'pcb'){
+      if(b.pcb && b.pcb.uuid){
+        docs.push({uuid:b.pcb.uuid, board:b.name || '', page:b.pcb.name || 'PCB', name:b.pcb.name || 'PCB'});
+      }
+    }else{
+      const pages = (b.schematic && b.schematic.page) || [];
+      for(const p of pages){
+        if(p && p.uuid) docs.push({uuid:p.uuid, board:b.name || '', page:p.name || '', name:p.name || ''});
+      }
+    }
+  }
+  return docs;
+}
+function renderLocate(){
+  const box = $('locateBox');
+  if(!box) return;
+  const loc = S.locate;
+  if(!loc){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'block';
+  const cands = loc.candidates || [];
+  let html = '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+    '<b>EDA 定位</b><span class="muted">' + esc(loc.status || '') + '</span>' +
+    '<span class="grow"></span><button id="locClose" style="padding:1px 8px">收起</button></div>';
+  if(cands.length > 1){
+    html += '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">';
+    cands.slice(0, 24).forEach((c, i) => {
+      const kindLabel = c.kind === 'pcb' ? 'PCB' : '原理图';
+      html += '<button class="locCand" data-idx="' + i + '" style="padding:2px 8px;font-size:12px">' +
+        esc(kindLabel + ' · ' + (c.board || '—') + ' / ' + (c.page || '—') + ' · ' + c.designator) + '</button>';
+    });
+    if(cands.length > 24) html += '<span class="muted">……共 ' + cands.length + ' 个候选</span>';
+    html += '</div>';
+  }
+  box.innerHTML = html;
+  const close = $('locClose');
+  if(close) close.onclick = () => { S.locate = null; renderLocate(); };
+  box.querySelectorAll('.locCand').forEach(btn => btn.onclick = () => jumpToLocateCandidate(parseInt(btn.dataset.idx, 10) || 0));
+}
+async function locateInEda(designators, kind){
+  const root = edaRoot();
+  if(!root){ toast('请从嘉立创 EDA 扩展里打开这个页面再定位'); return; }
+  const targets = (designators || []).map(x => String(x).trim().toUpperCase()).filter(Boolean);
+  if(!targets.length){ toast('这条问题没有位号'); return; }
+  const compApi = kind === 'pcb' ? root.pcb_PrimitiveComponent : root.sch_PrimitiveComponent;
+  const selectApi = kind === 'pcb' ? root.pcb_SelectControl : root.sch_SelectControl;
+  if(!compApi || !selectApi || typeof compApi.getAll !== 'function'){
+    toast('当前 EDA 版本不支持定位接口，请使用「复制位号」手动查找');
+    return;
+  }
+  S.locate = {status:'正在查找 ' + targets.join(', ') + ' …', candidates:[], targets:targets, kind:kind};
+  renderLocate();
+  try{
+    const docs = await edaLocateDocs(root, kind);
+    if(!docs.length){
+      S.locate.status = '当前工程没有可查找的' + (kind === 'pcb' ? ' PCB' : '原理图图页');
+      renderLocate();
+      return;
+    }
+    let cands = [];
+    for(const doc of docs){
+      try{
+        const tab = await edaOpenAndWait(root, doc.uuid);
+        const comps = await compApi.getAll();
+        for(const c of (comps || [])){
+          const d = compDesignator(c);
+          if(d && targets.indexOf(d.toUpperCase()) >= 0){
+            cands.push({
+              designator: d, kind: kind, board: doc.board, page: doc.page,
+              uuid: doc.uuid, tabId: tab, primitiveId: compPrimitiveId(c)
+            });
+          }
+        }
+      }catch(e){ /* 单页读取失败不阻断，其余页仍可查找 */ }
+    }
+    const seen = new Set();
+    cands = cands.filter(c => {
+      const k = [c.kind, c.uuid, c.primitiveId].join('|');
+      if(seen.has(k)) return false;
+      seen.add(k); return true;
+    });
+    S.locate = {status:'', targets:targets, kind:kind, candidates:cands};
+    if(!cands.length){
+      S.locate.status = '没在工程里找到 ' + targets.join(', ') + '：可能只存在于 BOM，或位号写法不同';
+      renderLocate();
+      toast(S.locate.status, 4200);
+      return;
+    }
+    if(cands.length === 1){
+      await jumpToLocateCandidate(0);
+    }else{
+      S.locate.status = '找到 ' + cands.length + ' 个同名位号，请在下方选择要定位的板子/图页';
+      renderLocate();
+    }
+  }catch(e){
+    S.locate = {status:'定位失败：' + (e && e.message ? e.message : e), targets:targets, kind:kind, candidates:[]};
+    renderLocate();
+    toast(S.locate.status, 4200);
+  }
+}
+async function jumpToLocateCandidate(index){
+  const loc = S.locate;
+  const c = loc && (loc.candidates || [])[index];
+  if(!c) return;
+  const root = edaRoot();
+  if(!root){ toast('EDA 接口不可用，请使用「复制位号」手动查找'); return; }
+  const kind = c.kind || 'sch';
+  const compApi = kind === 'pcb' ? root.pcb_PrimitiveComponent : root.sch_PrimitiveComponent;
+  const selectApi = kind === 'pcb' ? root.pcb_SelectControl : root.sch_SelectControl;
+  const ed = root.dmt_EditorControl;
+  try{
+    const tab = await edaOpenAndWait(root, c.uuid);
+    const comps = await compApi.getAll();
+    let target = null;
+    for(const comp of (comps || [])){
+      if(compDesignator(comp).toUpperCase() !== c.designator.toUpperCase()) continue;
+      target = comp;
+      if(!c.primitiveId || compPrimitiveId(comp) === c.primitiveId) break;
+    }
+    if(!target){ toast('已打开图页但没找到位号 ' + c.designator); return; }
+    const pid = compPrimitiveId(target);
+    try{ if(selectApi.clearSelected) selectApi.clearSelected(); }catch(e){}
+    let ok = false;
+    try{ ok = await selectApi.doSelectPrimitives([pid]); }catch(e){}
+    if(ed && ed.zoomToSelectedPrimitives){ try{ await ed.zoomToSelectedPrimitives(tab); }catch(e){} }
+    const where = (c.board || '—') + ' / ' + (c.page || '—');
+    S.locate.status = (ok ? '已定位 ' : '已打开图页 ') + (kind === 'pcb' ? 'PCB' : '原理图') +
+      '：' + where + ' · ' + c.designator;
+    renderLocate();
+    toast(S.locate.status, 3800);
+  }catch(e){
+    toast('定位失败：' + (e && e.message ? e.message : e));
+  }
+}
 async function readFromEda(silent){
   const root = edaRoot();
   if(!root){ if(!silent) toast('拿不到 EDA 接口，请手动导出 BOM 拖进来'); return false; }
+  let projectContext = null;
+  try{
+    const info = await root.dmt_Project.getCurrentProjectInfo();
+    if(info){
+      const boards = (info.data || []).map(b => ({
+        name: b.name || '',
+        pages: ((b.schematic && b.schematic.page) || []).map(p => p.name || ''),
+        pcb: (b.pcb && b.pcb.name) || ''
+      }));
+      projectContext = {
+        source: 'eda',
+        projectName: info.name || info.projectName || '',
+        boardCount: boards.length,
+        boards: boards
+      };
+    }
+  }catch(e){ /* 上下文读取失败不影响导出 BOM */ }
   const cands = [];
   try { if(root.sch_ManufactureData) cands.push(root.sch_ManufactureData); } catch(e){}
   try { if(root.pcb_ManufactureData) cands.push(root.pcb_ManufactureData); } catch(e){}
@@ -801,7 +1037,7 @@ async function readFromEda(silent){
       }catch(e){}
       const resp = await fetch('/api/audit', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({bomText:text, name:name, mode:S.mode, lcsc:S.lcsc})
+        body: JSON.stringify({bomText:text, name:name, mode:S.mode, lcsc:S.lcsc, context:projectContext})
       });
       try {
         const url = api.getComponentsOrderUrl ? await api.getComponentsOrderUrl() : '';
