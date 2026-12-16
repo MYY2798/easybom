@@ -1,0 +1,3307 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-16 19:20:58",
+  "toolVersion": "0.5.0",
+  "ruleSetVersion": "1.3.0",
+  "dataset": "benchmark\\datasets",
+  "summary": {
+    "cases": 7,
+    "scoredCases": 7,
+    "errorCases": 0,
+    "metrics": {
+      "tp": 40,
+      "fp": 0,
+      "fn": 0,
+      "tn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "fpr": null,
+      "fnr": 0.0,
+      "coverage": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 86,
+      "ignoredPredictions": 233,
+      "expectedDefects": 40,
+      "predicted": 126,
+      "falseAlarmsPer100Rows": 0.0
+    },
+    "byDatasetType": {
+      "injected": {
+        "cases": 5,
+        "scoredCases": 5,
+        "errorCases": 0,
+        "metrics": {
+          "tp": 34,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 100.0,
+          "f1": null,
+          "fpr": null,
+          "fnr": 0.0,
+          "coverage": null,
+          "acceptedExceptions": 0,
+          "unreviewedPredictions": 86,
+          "ignoredPredictions": 221,
+          "expectedDefects": 34,
+          "predicted": 120,
+          "falseAlarmsPer100Rows": null
+        }
+      },
+      "regression": {
+        "cases": 2,
+        "scoredCases": 2,
+        "errorCases": 0,
+        "metrics": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 100.0,
+          "recall": 100.0,
+          "f1": 100.0,
+          "fpr": null,
+          "fnr": 0.0,
+          "coverage": null,
+          "acceptedExceptions": 0,
+          "unreviewedPredictions": 0,
+          "ignoredPredictions": 12,
+          "expectedDefects": 6,
+          "predicted": 6,
+          "falseAlarmsPer100Rows": 0.0
+        }
+      }
+    },
+    "runtimeMs": 1845.6,
+    "avgCaseRuntimeMs": 256.7
+  },
+  "rules": [
+    {
+      "rule": "alternative_missing_condition",
+      "title": "替代料缺批准条件",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "assembly_qty_mismatch",
+      "title": "assembly_qty_mismatch",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "bom_missing_in_cpl",
+      "title": "bom_missing_in_cpl",
+      "level": "Error",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "comment_value_mismatch",
+      "title": "备注与参数值不一致",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "cpl_missing_in_bom",
+      "title": "cpl_missing_in_bom",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "designator_gap",
+      "title": "位号跳号",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "designator_prefix_mismatch",
+      "title": "位号前缀与类别不符",
+      "level": "Info",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 16
+    },
+    {
+      "rule": "dnp_marked",
+      "title": "禁贴或选装器件",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 2
+    },
+    {
+      "rule": "duplicate_designator",
+      "title": "位号重复",
+      "level": "Error",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "duplicate_part_row",
+      "title": "重复物料行",
+      "level": "Info",
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 61
+    },
+    {
+      "rule": "footprint_category_mismatch",
+      "title": "封装与器件类别矛盾",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "invalid_designator",
+      "title": "位号格式非法",
+      "level": "Warning",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "invalid_layer",
+      "title": "invalid_layer",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "invalid_rotation",
+      "title": "invalid_rotation",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "missing_category",
+      "title": "缺少分类",
+      "level": "Info",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "missing_footprint",
+      "title": "缺少封装",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "missing_manufacturer_pn",
+      "title": "缺少制造商料号",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 1
+    },
+    {
+      "rule": "missing_purchase_info",
+      "title": "缺少采购信息",
+      "level": "Error",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "missing_supplier_pn",
+      "title": "缺少供应商料号",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "missing_value",
+      "title": "缺少参数值",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 1
+    },
+    {
+      "rule": "mpn_conflict",
+      "title": "同料号封装冲突",
+      "level": "Warning",
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "mpn_series_only",
+      "title": "料号疑似系列名",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "param_spec_missing",
+      "title": "关键参数不完整",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "polarity_note_missing",
+      "title": "极性方向未注明",
+      "level": "Info",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "purchase_key_missing",
+      "title": "没有任何可采购料号",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 4
+    },
+    {
+      "rule": "quantity_invalid",
+      "title": "数量非法",
+      "level": "Error",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "quantity_ref_mismatch",
+      "title": "数量与位号数不一致",
+      "level": "Warning",
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": null,
+      "recall": 100.0,
+      "f1": null,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 1
+    },
+    {
+      "rule": "quantity_unparseable",
+      "title": "数量无法识别",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "unresolved_placeholder",
+      "title": "料号未回填",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    },
+    {
+      "rule": "zero_qty_unmarked",
+      "title": "零数量未标注状态",
+      "level": "Warning",
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 100.0,
+      "recall": 100.0,
+      "f1": 100.0,
+      "acceptedExceptions": 0,
+      "unreviewedPredictions": 0
+    }
+  ],
+  "rankings": {
+    "falsePositive": [],
+    "missed": []
+  },
+  "cases": [
+    {
+      "caseId": "INJ-board1",
+      "datasetType": "injected",
+      "status": "scored",
+      "board": "board1",
+      "variant": "injected",
+      "rows": 16,
+      "predicted": 15,
+      "reviewedRules": [
+        "comment_value_mismatch",
+        "designator_gap",
+        "duplicate_designator",
+        "missing_category",
+        "missing_footprint",
+        "missing_manufacturer_pn",
+        "missing_purchase_info",
+        "missing_supplier_pn",
+        "missing_value",
+        "mpn_series_only",
+        "quantity_invalid",
+        "unresolved_placeholder",
+        "zero_qty_unmarked"
+      ],
+      "annotationComplete": false,
+      "injection": true,
+      "cpl": null,
+      "metrics": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": 100.0,
+        "f1": null,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 2,
+        "ignoredPredictions": 9,
+        "expectedDefects": 13,
+        "predicted": 15,
+        "falseAlarmsPer100Rows": null
+      },
+      "counts": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 13,
+        "predicted": 15,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 2,
+        "ignoredPredictions": 9,
+        "cleanAlarms": 0,
+        "cleanRows": 0
+      },
+      "details": [
+        {
+          "rule": "duplicate_designator",
+          "designators": [
+            "U1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "位号 U1 重复出现（两行都用它）。",
+          "reason": "U5 行并入已存在的 U1，演示重复位号，模拟贴片重复投料。"
+        },
+        {
+          "rule": "quantity_invalid",
+          "designators": [
+            "C4"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量为负数：-1，数量列填写非法。",
+          "reason": "把用量改为负数，演示非法数量被 Error 命中；零数量另由未标注状态规则单独识别。"
+        },
+        {
+          "rule": "unresolved_placeholder",
+          "designators": [
+            "U6"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "字段中仍带有未回填的模板占位标记，不能作为有效料号或参数。",
+          "reason": "制造商料号保留 EDA 未回填的占位标记，演示占位料号识别。"
+        },
+        {
+          "rule": "missing_manufacturer_pn",
+          "designators": [
+            "BAT1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "缺少制造商料号；已有供应商编号可下单，但跨商城比价和替代料核对要人工补。",
+          "reason": "清空制造商料号（保留型号与供应商料号），演示缺制造商料号告警。"
+        },
+        {
+          "rule": "missing_footprint",
+          "designators": [
+            "H1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "缺少封装信息。",
+          "reason": "清空封装，演示缺封装告警，避免装配核对出错。"
+        },
+        {
+          "rule": "comment_value_mismatch",
+          "designators": [
+            "R1",
+            "R2",
+            "R7",
+            "R8",
+            "R5",
+            "R4",
+            "R9",
+            "R6"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "备注/型号为 `10kΩ`，参数值为 `4.7kΩ`，两者不一致。",
+          "reason": "新增 Value 列并填 4.7kΩ，与 Name(10kΩ) 不一致，演示参数填写错位。"
+        },
+        {
+          "rule": "missing_supplier_pn",
+          "designators": [
+            "SW1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "缺少供应商料号；采购下单前仍需核对商城编号。",
+          "reason": "该行保留制造商料号，仅清空供应商料号，演示下单前仍需人工核对商城编号的 Info 提示。"
+        },
+        {
+          "rule": "designator_gap",
+          "designators": [
+            "R3"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "R 系列位号存在跳号：R3。",
+          "reason": "从电阻行移除中间编号 R3（而非最大编号），制造 R 系列跳号，演示删除器件后未改位号/漏料告警。"
+        },
+        {
+          "rule": "missing_value",
+          "designators": [
+            "U4"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "参数值为空。",
+          "reason": "该行保留制造商料号，仅清空名称/型号，演示参数值为空告警且不触发无法采购的 Error。"
+        },
+        {
+          "rule": "missing_purchase_info",
+          "designators": [
+            "U3"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "缺少料号、供应商料号和参数值，可能无法采购核对。",
+          "reason": "配合下一条清空名称，使该行料号/供应商料号/参数/名称四者全空，演示无法采购核对的 Error。"
+        },
+        {
+          "rule": "missing_category",
+          "designators": [
+            "Z9"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "未识别到器件分类。",
+          "reason": "改用未登记前缀 Z，名称/封装改为中性杂项描述，使分类推断失败，演示未识别分类的 Info 提示。"
+        },
+        {
+          "rule": "mpn_series_only",
+          "designators": [
+            "H2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "制造商料号 `HDR` 像器件系列名，没有完整订货号后缀。",
+          "reason": "料号只填纯字母系列名 HDR，没有完整订货号后缀，演示按系列名采购的 Warning。"
+        },
+        {
+          "rule": "zero_qty_unmarked",
+          "designators": [
+            "MIC1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量为 0，但未标注 DNP 或选装状态，无法判断是漏贴、禁贴还是数量填错。",
+          "reason": "数量改为 0 且未标注 DNP/选装，演示无法判断漏贴/禁贴/填错的 Warning。"
+        },
+        {
+          "rule": "missing_value",
+          "designators": [
+            "U3"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "参数值为空。",
+          "reason": ""
+        },
+        {
+          "rule": "missing_manufacturer_pn",
+          "designators": [
+            "U3"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "缺少制造商料号；已有供应商编号可下单，但跨商城比价和替代料核对要人工补。",
+          "reason": ""
+        }
+      ],
+      "expected": 13,
+      "runtimeMs": 938.3,
+      "evaluatedAt": "2026-12-16 19:20:57"
+    },
+    {
+      "caseId": "INJ-board2",
+      "datasetType": "injected",
+      "status": "scored",
+      "board": "board2",
+      "variant": "injected",
+      "rows": 78,
+      "predicted": 20,
+      "reviewedRules": [
+        "designator_prefix_mismatch",
+        "duplicate_part_row",
+        "invalid_designator",
+        "mpn_conflict",
+        "param_spec_missing",
+        "purchase_key_missing",
+        "quantity_ref_mismatch"
+      ],
+      "annotationComplete": false,
+      "injection": true,
+      "cpl": null,
+      "metrics": {
+        "tp": 7,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": 100.0,
+        "f1": null,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 13,
+        "ignoredPredictions": 35,
+        "expectedDefects": 7,
+        "predicted": 20,
+        "falseAlarmsPer100Rows": null
+      },
+      "counts": {
+        "tp": 7,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 7,
+        "predicted": 20,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 13,
+        "ignoredPredictions": 35,
+        "cleanAlarms": 0,
+        "cleanRows": 0
+      },
+      "details": [
+        {
+          "rule": "quantity_ref_mismatch",
+          "designators": [
+            "R7",
+            "R11",
+            "R13",
+            "R12"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量 3 与位号个数 4 不一致。",
+          "reason": "该行有 4 个位号，把数量改为 3，演示采购数量与位号个数不一致。"
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C3",
+            "C7",
+            "C70"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "料号 CC0603KRX7R9BB104 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": "复制一行同料号、同封装，位号改为 C70，演示相同物料可合并为一行。"
+        },
+        {
+          "rule": "mpn_conflict",
+          "designators": [
+            "R1",
+            "R14",
+            "R80"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "料号 0402WGF4702TCE 出现在参数或封装不同的多行中，存在料号/参数冲突。",
+          "reason": "复制电阻行却把封装改成电容封装族，演示同一料号挂到不同封装的冲突。"
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U9"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「电容」。",
+          "reason": "电容参数却改用 U（集成电路）前缀，演示位号前缀与器件类别不符。"
+        },
+        {
+          "rule": "invalid_designator",
+          "designators": [
+            "U-5"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "位号 `U-5` 格式不规范（应为字母前缀加数字，如 R1；允许下划线接口标识）。",
+          "reason": "位号含连字符，不符合字母前缀加数字的规范，演示非法位号告警。"
+        },
+        {
+          "rule": "purchase_key_missing",
+          "designators": [
+            "U1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+          "reason": "清空制造商料号（下一步同步清空供应商料号），只留型号名称，演示没有任何可采购料号的 Warning。"
+        },
+        {
+          "rule": "param_spec_missing",
+          "designators": [
+            "R2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "电阻描述未见精度或功率参数，仅凭阻值难以唯一采购。",
+          "reason": "清空制造商料号、保留供应商料号与普通阻值名称 232kΩ，缺少精度/功率等关键参数，演示参数规格不完整的 Info。"
+        },
+        {
+          "rule": "purchase_key_missing",
+          "designators": [
+            "U-5"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+          "reason": ""
+        },
+        {
+          "rule": "purchase_key_missing",
+          "designators": [
+            "U6"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+          "reason": ""
+        },
+        {
+          "rule": "purchase_key_missing",
+          "designators": [
+            "U8"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+          "reason": ""
+        },
+        {
+          "rule": "purchase_key_missing",
+          "designators": [
+            "U2"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "既没有制造商料号也没有立创/供应商编号，采购只能按参数人工选型。",
+          "reason": ""
+        },
+        {
+          "rule": "quantity_ref_mismatch",
+          "designators": [
+            "U7"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "数量 2 与位号个数 1 不一致。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U7"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U8"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "C14",
+            "C69"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「电容」，但参数/名称指向「电阻」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "C70",
+            "C72"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「电容」，但参数/名称指向「电阻」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "C71"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「电容」，但参数/名称指向「电阻」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "C182"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「电容」，但参数/名称指向「电阻」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "K1"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「继电器」，但参数/名称指向「结构件」。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R5",
+            "R6"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF5102TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        }
+      ],
+      "expected": 7,
+      "runtimeMs": 116.5,
+      "evaluatedAt": "2026-12-16 19:20:57"
+    },
+    {
+      "caseId": "INJ-board3",
+      "datasetType": "injected",
+      "status": "scored",
+      "board": "board3",
+      "variant": "injected",
+      "rows": 133,
+      "predicted": 9,
+      "reviewedRules": [
+        "dnp_marked",
+        "duplicate_part_row",
+        "missing_purchase_info",
+        "quantity_ref_mismatch",
+        "quantity_unparseable"
+      ],
+      "annotationComplete": false,
+      "injection": true,
+      "cpl": null,
+      "metrics": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": 100.0,
+        "f1": null,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 4,
+        "ignoredPredictions": 45,
+        "expectedDefects": 5,
+        "predicted": 9,
+        "falseAlarmsPer100Rows": null
+      },
+      "counts": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 5,
+        "predicted": 9,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 4,
+        "ignoredPredictions": 45,
+        "cleanAlarms": 0,
+        "cleanRows": 0
+      },
+      "details": [
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R1",
+            "R200",
+            "R6"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "料号 0402WGF3401TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": "复制一行同料号、同封装，位号改为 R200，演示相同物料可合并。"
+        },
+        {
+          "rule": "quantity_ref_mismatch",
+          "designators": [
+            "R3",
+            "R2",
+            "R78"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量 2 与位号个数 3 不一致。",
+          "reason": "该行有 3 个位号，数量改为 2，演示数量与位号个数不一致。"
+        },
+        {
+          "rule": "missing_purchase_info",
+          "designators": [
+            "TP2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "缺少料号、供应商料号和参数值，可能无法采购核对。",
+          "reason": "该行料号与供应商料号本就为空，清空名称后四字段全空，演示无法采购核对。"
+        },
+        {
+          "rule": "quantity_unparseable",
+          "designators": [
+            "R5"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量列填写为 `3只`，无法识别为数字。",
+          "reason": "数量列填了中文单位「只」，解析不出纯数字，演示数量无法识别 Warning（区别于真正留空）。"
+        },
+        {
+          "rule": "dnp_marked",
+          "designators": [
+            "R7"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "该行标记为DNP（禁止贴装），采购与贴装时按装配变体排除或选配。",
+          "reason": "装配状态标为 DNP（补临时列），演示不贴装器件计数与 Info 提醒。"
+        },
+        {
+          "rule": "dnp_marked",
+          "designators": [
+            "R25",
+            "R37",
+            "R38",
+            "R65"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "该行标记为DNP（禁止贴装），采购与贴装时按装配变体排除或选配。",
+          "reason": ""
+        },
+        {
+          "rule": "dnp_marked",
+          "designators": [
+            "C171",
+            "C172"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "该行标记为DNP（禁止贴装），采购与贴装时按装配变体排除或选配。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C105",
+            "C106",
+            "C107",
+            "C108",
+            "C109",
+            "C146",
+            "C147",
+            "C148",
+            "C149",
+            "C150",
+            "C151",
+            "C152",
+            "C153",
+            "C177",
+            "C179",
+            "C181",
+            "C25",
+            "C32",
+            "C39",
+            "C46",
+            "C98",
+            "C99"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05B104KO5NNNC 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R60",
+            "R61",
+            "R62"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0201WMF0000TEE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        }
+      ],
+      "expected": 5,
+      "runtimeMs": 165.2,
+      "evaluatedAt": "2026-12-16 19:20:58"
+    },
+    {
+      "caseId": "INJ-board4",
+      "datasetType": "injected",
+      "status": "scored",
+      "board": "board4",
+      "variant": "injected",
+      "rows": 194,
+      "predicted": 14,
+      "reviewedRules": [
+        "designator_prefix_mismatch",
+        "footprint_category_mismatch",
+        "invalid_designator",
+        "mpn_conflict",
+        "polarity_note_missing"
+      ],
+      "annotationComplete": false,
+      "injection": true,
+      "cpl": null,
+      "metrics": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": 100.0,
+        "f1": null,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 9,
+        "ignoredPredictions": 42,
+        "expectedDefects": 5,
+        "predicted": 14,
+        "falseAlarmsPer100Rows": null
+      },
+      "counts": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 5,
+        "predicted": 14,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 9,
+        "ignoredPredictions": 42,
+        "cleanAlarms": 0,
+        "cleanRows": 0
+      },
+      "details": [
+        {
+          "rule": "invalid_designator",
+          "designators": [
+            "X-1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "位号 `X-1` 格式不规范（应为字母前缀加数字，如 R1；允许下划线接口标识）。",
+          "reason": "位号含连字符，演示非法位号告警。"
+        },
+        {
+          "rule": "mpn_conflict",
+          "designators": [
+            "C11",
+            "C12",
+            "C128",
+            "C130",
+            "C131",
+            "C132",
+            "C143",
+            "C144",
+            "C153",
+            "C16",
+            "C19",
+            "C197",
+            "C200",
+            "C201",
+            "C202",
+            "C203",
+            "C24",
+            "C26",
+            "C260",
+            "C263",
+            "C268",
+            "C27",
+            "C3",
+            "C329",
+            "C33",
+            "C331",
+            "C34",
+            "C39",
+            "C393",
+            "C394",
+            "C395",
+            "C396",
+            "C4",
+            "C400",
+            "C402",
+            "C403",
+            "C404",
+            "C405",
+            "C406",
+            "C408",
+            "C409",
+            "C411",
+            "C412",
+            "C420",
+            "C421",
+            "C422",
+            "C436",
+            "C438",
+            "C5",
+            "C506",
+            "C507",
+            "C508",
+            "C561",
+            "C594",
+            "C6",
+            "C70"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "料号 CL03A105MQ3CSNH 出现在参数或封装不同的多行中，存在料号/参数冲突。",
+          "reason": "复制电容行却把封装改成电阻封装族，演示同料号不同封装的冲突。"
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U9"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「电阻」。",
+          "reason": "电阻参数却改用 U 前缀，演示位号前缀与器件类别不符。"
+        },
+        {
+          "rule": "footprint_category_mismatch",
+          "designators": [
+            "R1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "封装 IND-4X4 属「电感」封装族，但器件分类为「电阻」，类别与封装可能挂反。",
+          "reason": "电阻行挂到电感封装族 IND-4X4（强信号封装），演示封装与器件类别矛盾，提示核对封装是否选错。"
+        },
+        {
+          "rule": "polarity_note_missing",
+          "designators": [
+            "C82",
+            "D1",
+            "LED9",
+            "D64",
+            "U9",
+            "D14",
+            "U15",
+            "U16",
+            "U17",
+            "U18",
+            "U19",
+            "U28",
+            "U33",
+            "U34",
+            "U35",
+            "U36",
+            "U38",
+            "U37",
+            "U84",
+            "U86",
+            "U87",
+            "U88",
+            "U89",
+            "U90",
+            "U91",
+            "U92",
+            "U93",
+            "U94",
+            "U95",
+            "U52",
+            "U53",
+            "U54",
+            "U55",
+            "U56",
+            "U57",
+            "U61",
+            "U62",
+            "U79",
+            "U80",
+            "U21",
+            "U22",
+            "U23",
+            "U24",
+            "D7",
+            "D60",
+            "D9",
+            "D61",
+            "D63"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "本板 48 个有极性器件未在 BOM 注明方向（二极管/LED/电解钽电容）。",
+          "reason": "名称加入「电解」使其被识别为有极性器件，但备注/名称/封装都没有极性标注，演示极性标注缺失的 Info。"
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U10"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U3",
+            "U4",
+            "U5",
+            "U6",
+            "U7",
+            "U8"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「电感」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U9"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「发光二极管」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U15",
+            "U16",
+            "U17",
+            "U18",
+            "U19",
+            "U28",
+            "U33",
+            "U34",
+            "U35",
+            "U36",
+            "U38",
+            "U37",
+            "U84",
+            "U86",
+            "U87",
+            "U88",
+            "U89",
+            "U90",
+            "U91",
+            "U92",
+            "U93",
+            "U94",
+            "U95",
+            "U52",
+            "U53",
+            "U54",
+            "U55",
+            "U56",
+            "U57",
+            "U61",
+            "U62",
+            "U79",
+            "U80"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「TVS/ESD 保护管」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U21",
+            "U22",
+            "U23",
+            "U24"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「TVS/ESD 保护管」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U40"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U65"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U117"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「电感」。",
+          "reason": ""
+        },
+        {
+          "rule": "designator_prefix_mismatch",
+          "designators": [
+            "U100"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "位号前缀归入「集成电路/模块」，但参数/名称指向「连接器/排针」。",
+          "reason": ""
+        }
+      ],
+      "expected": 5,
+      "runtimeMs": 237.7,
+      "evaluatedAt": "2026-12-16 19:20:58"
+    },
+    {
+      "caseId": "INJ-board5",
+      "datasetType": "injected",
+      "status": "scored",
+      "board": "board5",
+      "variant": "injected",
+      "rows": 318,
+      "predicted": 62,
+      "reviewedRules": [
+        "alternative_missing_condition",
+        "duplicate_part_row",
+        "missing_category",
+        "quantity_ref_mismatch"
+      ],
+      "annotationComplete": false,
+      "injection": true,
+      "cpl": null,
+      "metrics": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": 100.0,
+        "f1": null,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 58,
+        "ignoredPredictions": 90,
+        "expectedDefects": 4,
+        "predicted": 62,
+        "falseAlarmsPer100Rows": null
+      },
+      "counts": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 4,
+        "predicted": 62,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 58,
+        "ignoredPredictions": 90,
+        "cleanAlarms": 0,
+        "cleanRows": 0
+      },
+      "details": [
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR229",
+            "PR343",
+            "PR399",
+            "R12",
+            "R15",
+            "R18",
+            "R19",
+            "R20",
+            "R370",
+            "R7",
+            "R80"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "料号 0402WGF499JTCE 拆成 5 行，参数与封装尺寸相同，可合并。",
+          "reason": "复制一行同料号、同封装，位号改为 R80，演示相同物料可合并。"
+        },
+        {
+          "rule": "quantity_ref_mismatch",
+          "designators": [
+            "R14",
+            "R23",
+            "R29",
+            "SR44",
+            "R794",
+            "MR112",
+            "PR16",
+            "R548"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "数量 7 与位号个数 8 不一致。",
+          "reason": "该行有 8 个位号，数量改为 7，演示数量与位号个数不一致。"
+        },
+        {
+          "rule": "missing_category",
+          "designators": [
+            "Z1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "未识别到器件分类。",
+          "reason": "改用未登记前缀 Z，演示分类推断失败的 Info 提示。"
+        },
+        {
+          "rule": "alternative_missing_condition",
+          "designators": [
+            "R790"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "列出了替代料 `RC0402FR-0727KL`，但缺少批准状态或适用条件说明。",
+          "reason": "补临时「替代料」列填入替代型号，但备注/名称/替代料都没写批准/适用条件，演示替代料缺条件的 Warning。"
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "MR111",
+            "PR364",
+            "PR365",
+            "PR369",
+            "PR376",
+            "R17",
+            "R575",
+            "R612",
+            "R791",
+            "R8",
+            "SR258"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1000TCE 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "LR4",
+            "MR112",
+            "MR3",
+            "PR16",
+            "PR19",
+            "PR193",
+            "PR195",
+            "PR199",
+            "PR20",
+            "PR22",
+            "PR227",
+            "PR23",
+            "PR24",
+            "R101",
+            "R11",
+            "R139",
+            "R14",
+            "R140",
+            "R172",
+            "R189",
+            "R194",
+            "R195",
+            "R23",
+            "R25",
+            "R29",
+            "R297",
+            "R299",
+            "R305",
+            "R306",
+            "R337",
+            "R338",
+            "R372",
+            "R373",
+            "R50",
+            "R548",
+            "R591",
+            "R65",
+            "R794",
+            "R9",
+            "SR246",
+            "SR248",
+            "SR28",
+            "SR44",
+            "SR45",
+            "YR176",
+            "YR4",
+            "YR5",
+            "YR6"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1001TCE 拆成 8 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "GR1",
+            "GR2",
+            "GR3",
+            "GR4",
+            "GR5",
+            "GR6",
+            "GR7",
+            "GR8",
+            "R27",
+            "R6"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF4700TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C1",
+            "C10",
+            "C101",
+            "C102",
+            "C104",
+            "C105",
+            "C106",
+            "C108",
+            "C109",
+            "C11",
+            "C110",
+            "C111",
+            "C12",
+            "C13",
+            "C14",
+            "C15",
+            "C16",
+            "C17",
+            "C18",
+            "C19",
+            "C2",
+            "C20",
+            "C21",
+            "C22",
+            "C23",
+            "C24",
+            "C245",
+            "C25",
+            "C26",
+            "C27",
+            "C28",
+            "C29",
+            "C3",
+            "C30",
+            "C31",
+            "C32",
+            "C33",
+            "C330",
+            "C34",
+            "C35",
+            "C358",
+            "C359",
+            "C36",
+            "C37",
+            "C38",
+            "C4",
+            "C40",
+            "C41",
+            "C42",
+            "C43",
+            "C44",
+            "C45",
+            "C46",
+            "C48",
+            "C49",
+            "C491",
+            "C496",
+            "C5",
+            "C50",
+            "C51",
+            "C52",
+            "C53",
+            "C54",
+            "C55",
+            "C56",
+            "C57",
+            "C58",
+            "C59",
+            "C6",
+            "C60",
+            "C61",
+            "C62",
+            "C63",
+            "C64",
+            "C65",
+            "C7",
+            "C8",
+            "C80",
+            "C9",
+            "C94",
+            "CC1",
+            "PC12",
+            "PC13",
+            "PC14",
+            "PC16",
+            "PC17",
+            "PC18",
+            "PC25",
+            "PC35",
+            "PC37",
+            "PC38",
+            "YC12",
+            "YC21",
+            "YC23",
+            "YC24",
+            "YC35",
+            "YC38",
+            "YC43",
+            "YC50",
+            "YC51",
+            "YC8",
+            "YC9"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL10A226MQ8NRNC 拆成 6 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR3",
+            "AR7",
+            "PR137",
+            "PR138",
+            "PR140",
+            "PR141",
+            "PR142",
+            "PR143",
+            "PR144",
+            "PR151",
+            "PR152",
+            "PR390",
+            "R100",
+            "R102",
+            "R105",
+            "R107",
+            "R109",
+            "R110",
+            "R116",
+            "R117",
+            "R118",
+            "R119",
+            "R128",
+            "R129",
+            "R130",
+            "R131",
+            "R132",
+            "R133",
+            "R134",
+            "R135",
+            "R21",
+            "R24",
+            "R573",
+            "R95",
+            "R96",
+            "R97",
+            "SR38",
+            "SR61"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF0000TCE 拆成 6 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AC15",
+            "AC18",
+            "AC21",
+            "AC27",
+            "AC29",
+            "AC30",
+            "AC4",
+            "C274",
+            "C68",
+            "C69",
+            "C75",
+            "C76",
+            "C82",
+            "C83",
+            "C89",
+            "C90"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05A106MQ5NUNC 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R108",
+            "R22",
+            "R28",
+            "R39",
+            "R40",
+            "R41",
+            "R44",
+            "R45",
+            "R48",
+            "R584"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF2000TCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AC19",
+            "AC20",
+            "AC28",
+            "C100",
+            "C194",
+            "C195",
+            "C196",
+            "C197",
+            "C198",
+            "C199",
+            "C200",
+            "C201",
+            "C202",
+            "C237",
+            "C238",
+            "C239",
+            "C240",
+            "C313",
+            "C314",
+            "C325",
+            "C326",
+            "C329",
+            "C333",
+            "C334",
+            "C350",
+            "C360",
+            "C361",
+            "C362",
+            "C363",
+            "C380",
+            "C67",
+            "C70",
+            "C71",
+            "C72",
+            "C73",
+            "C74",
+            "C78",
+            "C79",
+            "C81",
+            "C84",
+            "C85",
+            "C86",
+            "C87",
+            "C88",
+            "C92",
+            "C93",
+            "C95",
+            "EC17",
+            "EC20",
+            "EC22",
+            "EC23",
+            "EC45",
+            "EC49",
+            "MC101",
+            "MC104",
+            "MC6",
+            "MC99",
+            "PC105",
+            "PC167",
+            "PC168",
+            "PC173",
+            "PC176",
+            "PC179",
+            "PC182",
+            "PC22",
+            "PC23",
+            "PC233",
+            "PC235",
+            "PC237",
+            "PC239",
+            "PC240",
+            "PC241",
+            "PC243",
+            "PC244",
+            "PC245",
+            "PC28",
+            "PC30",
+            "PC31",
+            "PC33",
+            "PC62",
+            "PC63",
+            "PC64",
+            "PC65",
+            "PC66",
+            "PC67",
+            "SC121",
+            "SC14",
+            "SC20",
+            "SC21",
+            "YC36",
+            "YC59",
+            "YC60"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05B104KO5NNNC 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C187",
+            "C188",
+            "C273",
+            "C66",
+            "SC11"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05A105KQ5NNNC 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R26",
+            "R51",
+            "YR128",
+            "YR129",
+            "YR76",
+            "YR77"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF220JTCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AC104",
+            "AC105",
+            "AC13",
+            "AC14",
+            "AC22",
+            "AC23",
+            "AC5",
+            "AC6",
+            "C221",
+            "C223",
+            "C224",
+            "C226",
+            "C232",
+            "C241",
+            "C242",
+            "C77",
+            "C91"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL10A106KP8NNNC 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "MR2",
+            "PR17",
+            "R103",
+            "R115",
+            "R144",
+            "R145",
+            "R425",
+            "R593",
+            "R788",
+            "YR111",
+            "YR45",
+            "YR79",
+            "YR82"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF4701TCE 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR2",
+            "AR4",
+            "AR8",
+            "AR9",
+            "PR126",
+            "PR127",
+            "PR129",
+            "PR139",
+            "PR25",
+            "R138",
+            "R163",
+            "R203",
+            "R204",
+            "R209",
+            "R217",
+            "R218",
+            "R253",
+            "R496",
+            "R686",
+            "R74",
+            "R99",
+            "SC37",
+            "YR131",
+            "YR135",
+            "YR137",
+            "YR138",
+            "YR139",
+            "YR140",
+            "YR141",
+            "YR145",
+            "YR178",
+            "YR87"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1003TCE 拆成 5 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C225",
+            "C246",
+            "C98",
+            "C99"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402FRNPO9BN180 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR89",
+            "MR107",
+            "PR214",
+            "PR215",
+            "PR216",
+            "PR217",
+            "PR218",
+            "PR221",
+            "R276",
+            "R368",
+            "R369",
+            "R371",
+            "R374",
+            "R390",
+            "R391",
+            "R392",
+            "R393",
+            "R495",
+            "R507",
+            "R52",
+            "R521",
+            "R522",
+            "R526",
+            "R53",
+            "R54",
+            "R549",
+            "R550",
+            "R551",
+            "R557",
+            "R56",
+            "R610",
+            "R611",
+            "R613",
+            "R614",
+            "R625",
+            "R67",
+            "R681",
+            "R682",
+            "R684",
+            "R685",
+            "R73",
+            "R789",
+            "R87",
+            "SR18",
+            "SR19",
+            "SR20",
+            "SR21",
+            "SR22",
+            "SR243",
+            "SR244",
+            "SR250",
+            "SR252",
+            "SR265",
+            "SR27",
+            "SR30",
+            "SR40",
+            "SR47",
+            "SR50",
+            "SR60",
+            "SR62",
+            "YR57",
+            "YR58",
+            "YR59",
+            "YR60",
+            "YR61",
+            "YR62",
+            "YR64",
+            "YR68",
+            "YR69",
+            "YR70",
+            "YR71",
+            "YR72"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1002TCE 拆成 6 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR92",
+            "AR93",
+            "AR94",
+            "R254",
+            "R38",
+            "R683"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF2003TCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR85",
+            "AR90",
+            "GR9",
+            "PR21",
+            "R193",
+            "R196",
+            "R231",
+            "R232",
+            "R233",
+            "R234",
+            "R293",
+            "R294",
+            "R298",
+            "R376",
+            "YR54",
+            "YR55",
+            "YR63",
+            "YR65",
+            "YR66",
+            "YR67"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF2201TCE 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "MR113",
+            "PR401",
+            "YR92"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF7502TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R235",
+            "YR48"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1004TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R49",
+            "YR47"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 RC0402FR-0730KL 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "BYC3",
+            "BYC4",
+            "C103",
+            "C141",
+            "C492",
+            "PC29",
+            "YC10",
+            "YC11",
+            "YC13",
+            "YC25",
+            "YC31",
+            "YC39",
+            "YC40",
+            "YC41",
+            "YC42",
+            "YC45",
+            "YC46",
+            "YC47",
+            "YC48",
+            "YC49",
+            "YC6",
+            "YC7"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05A105KA5NQNC 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "D85",
+            "Q6"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 BAT54C 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R104",
+            "R590"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 RC0402FR-07620RL 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R106",
+            "R236"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF2002TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "LR5",
+            "MR118",
+            "SR31",
+            "SR36"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1502TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PD3",
+            "PD6",
+            "PD7",
+            "PD8"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 1N4148WS 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "Q12",
+            "Q13",
+            "Q15",
+            "Q21",
+            "Q55",
+            "Q77"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 AZ1045-04F 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "LQ1",
+            "LQ2",
+            "Q14",
+            "Q22",
+            "Q23",
+            "Q24",
+            "Q36",
+            "Q37"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 SRV05-4 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR48",
+            "AR49",
+            "AR73",
+            "AR74",
+            "AR75",
+            "AR79",
+            "AR80",
+            "AR97",
+            "LR11",
+            "LR12",
+            "LR13",
+            "LR14",
+            "R281",
+            "R290"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF750JTCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "LR6",
+            "LR7",
+            "LR8",
+            "LR9",
+            "R426",
+            "R428"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF3300TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C227",
+            "C228",
+            "C229",
+            "C233",
+            "C234",
+            "C235",
+            "C236",
+            "C383",
+            "C384",
+            "C385",
+            "C386",
+            "LC1",
+            "LC2",
+            "LC3",
+            "LC4",
+            "PC151",
+            "PC152"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402KRX7R7BB104 拆成 5 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AC11",
+            "AC12",
+            "AC16",
+            "AC17",
+            "AC24",
+            "AC25",
+            "AC26",
+            "AC7",
+            "AC8",
+            "C243",
+            "C244",
+            "C319",
+            "C320",
+            "C321",
+            "C322",
+            "C323",
+            "C324",
+            "C327",
+            "C328",
+            "PC231",
+            "PC232"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402CG101J500NT 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "AR103",
+            "AR104",
+            "AR71",
+            "AR86",
+            "AR88",
+            "AR98"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF2202TCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "D4",
+            "D67",
+            "D69"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 BAT54A 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "EC1",
+            "EC10",
+            "EC11",
+            "EC110",
+            "EC112",
+            "EC115",
+            "EC116",
+            "EC119",
+            "EC12",
+            "EC120",
+            "EC13",
+            "EC14",
+            "EC19",
+            "EC2",
+            "EC24",
+            "EC3",
+            "EC4",
+            "EC46",
+            "EC47",
+            "EC5",
+            "EC57",
+            "EC6",
+            "EC68",
+            "EC69",
+            "EC7",
+            "EC72",
+            "EC73",
+            "EC74",
+            "EC75",
+            "EC76",
+            "EC77",
+            "EC78",
+            "EC79",
+            "EC8",
+            "EC80",
+            "EC81",
+            "EC82",
+            "EC83",
+            "EC87",
+            "EC9",
+            "MC100",
+            "MC102",
+            "MC103",
+            "MC105",
+            "MC97",
+            "MC98",
+            "PC169",
+            "PC171"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05B224KO5NNNC 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PC11",
+            "PC19",
+            "PC24",
+            "PC26",
+            "PC92"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402JRNPO9BN330 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "ECT10",
+            "ECT11",
+            "ECT20",
+            "ECT6",
+            "ECT7",
+            "ECT9",
+            "MCT11",
+            "MCT12",
+            "MCT13",
+            "MCT14",
+            "MCT15",
+            "MCT16",
+            "MCT20",
+            "MCT21",
+            "PCT10",
+            "PCT11",
+            "PCT12",
+            "PCT16",
+            "PCT21",
+            "PCT23",
+            "PCT28",
+            "PCT29",
+            "PCT30",
+            "PCT31",
+            "PCT32",
+            "PCT33",
+            "PCT34",
+            "PCT35",
+            "PCT7",
+            "PCT8",
+            "PCT9"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 160AREC271M0609 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "EC25",
+            "EC26",
+            "EC27",
+            "EC28",
+            "EC37",
+            "EC38",
+            "EC39",
+            "EC40",
+            "EC41",
+            "EC42",
+            "EC43",
+            "EC44"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL05B103KB5NNNC 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "SATA3",
+            "SATA4"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 LE18077-Z54D-4H 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C635",
+            "PC170",
+            "PC172",
+            "PC175",
+            "PC178",
+            "PC181",
+            "PC184",
+            "PC185",
+            "PC32",
+            "PC36"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL21A106KOQNNNE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "JCOM1",
+            "JFP1"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 210-92-05GB02 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR145",
+            "PR146",
+            "PR147",
+            "PR148",
+            "PR149",
+            "PR150",
+            "PR240",
+            "PR242",
+            "PR244",
+            "PR246",
+            "PR248",
+            "PR250",
+            "PR344",
+            "PR348",
+            "PR403",
+            "PR408"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 RC0402FR-0710KL 拆成 6 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR398",
+            "R520",
+            "R556"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1242TCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR183",
+            "R592"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1302TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR130",
+            "PR133",
+            "PR134"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 NCP15WF104F03RC 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "R572",
+            "R577"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF1500TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "MR1",
+            "MR108",
+            "MR109",
+            "MR110",
+            "MR114",
+            "MR115",
+            "MR116",
+            "MR117",
+            "MR119",
+            "MR120",
+            "PR219",
+            "PR220",
+            "PR224",
+            "PR225",
+            "PR226",
+            "PR228",
+            "PR230",
+            "PR231",
+            "PR28",
+            "PR31",
+            "PR32",
+            "PR33",
+            "PR35",
+            "PR36",
+            "PR38",
+            "PR41",
+            "PR42",
+            "PR44",
+            "PR47",
+            "PR48",
+            "PR50",
+            "PR53",
+            "PR54",
+            "PR56",
+            "PR59",
+            "PR61"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0603WAF220KT5E 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "C107",
+            "C381",
+            "C382",
+            "C493",
+            "C494",
+            "C495",
+            "PC15",
+            "PC155",
+            "PC20",
+            "PC34"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CL10A106MQ8NNNC 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR241",
+            "PR243",
+            "PR245",
+            "PR247",
+            "PR249",
+            "PR251",
+            "R375",
+            "R525",
+            "R578"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 ERJ2RKF3651X 拆成 5 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PC57",
+            "PC58",
+            "PC59",
+            "PC60",
+            "PC61",
+            "PC68"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402KRX7R9BB222 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PU10",
+            "PU11",
+            "PU12",
+            "PU13",
+            "PU14",
+            "PU15"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 RT9624FGQW 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PQ10",
+            "PQ11",
+            "PQ12",
+            "PQ13",
+            "PQ14",
+            "PQ15",
+            "PQ16",
+            "PQ17",
+            "PQ18",
+            "PQ19",
+            "PQ28",
+            "PQ29",
+            "PQ30",
+            "PQ31",
+            "PQ33",
+            "PQ34",
+            "PQ7",
+            "PQ8",
+            "PQ9"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 PK616BA 拆成 9 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PC174",
+            "PC177",
+            "PC180",
+            "PC183"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402KRX5R7BB224 拆成 4 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "U15",
+            "U21",
+            "U22"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 RT8237EZQW 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "PR125",
+            "PR128",
+            "PR131"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF4703TCE 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "TR37",
+            "TR38",
+            "TR39"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402WGF7501TCE 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "TC16",
+            "TC17",
+            "TC18",
+            "TC4"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 0402B472K500NT 拆成 3 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        },
+        {
+          "rule": "duplicate_part_row",
+          "designators": [
+            "FC1",
+            "FC3",
+            "FC4",
+            "FC5"
+          ],
+          "label": "",
+          "outcome": "unreviewed_prediction",
+          "matched": false,
+          "message": "料号 CC0402KRX7R9BB471 拆成 2 行，参数与封装尺寸相同，可合并。",
+          "reason": ""
+        }
+      ],
+      "expected": 4,
+      "runtimeMs": 303.8,
+      "evaluatedAt": "2026-12-16 19:20:58"
+    },
+    {
+      "caseId": "REG-cpl-clean",
+      "datasetType": "regression",
+      "status": "scored",
+      "board": "main",
+      "variant": "standard",
+      "rows": 5,
+      "predicted": 0,
+      "reviewedRules": [
+        "assembly_qty_mismatch",
+        "bom_missing_in_cpl",
+        "cpl_missing_in_bom",
+        "cpl_package_mismatch",
+        "dnp_in_cpl",
+        "duplicate_cpl_ref",
+        "invalid_coordinate",
+        "invalid_layer",
+        "invalid_rotation",
+        "mechanical_in_cpl",
+        "through_hole_in_cpl",
+        "variant_mismatch"
+      ],
+      "annotationComplete": true,
+      "injection": false,
+      "cpl": {
+        "ok": true,
+        "counts": {
+          "Error": 0,
+          "Warning": 0,
+          "Info": 0
+        },
+        "smtExpected": 5,
+        "cplUnique": 5,
+        "matched": 5
+      },
+      "metrics": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "fpr": null,
+        "fnr": null,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 0,
+        "ignoredPredictions": 6,
+        "expectedDefects": 0,
+        "predicted": 0,
+        "falseAlarmsPer100Rows": 0.0
+      },
+      "counts": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 0,
+        "predicted": 0,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 0,
+        "ignoredPredictions": 6,
+        "cleanAlarms": 0,
+        "cleanRows": 5
+      },
+      "details": [],
+      "expected": 0,
+      "runtimeMs": 17.5,
+      "evaluatedAt": "2026-12-16 19:20:58"
+    },
+    {
+      "caseId": "REG-cpl-mismatch",
+      "datasetType": "regression",
+      "status": "scored",
+      "board": "main",
+      "variant": "standard",
+      "rows": 5,
+      "predicted": 6,
+      "reviewedRules": [
+        "assembly_qty_mismatch",
+        "bom_missing_in_cpl",
+        "cpl_missing_in_bom",
+        "cpl_package_mismatch",
+        "dnp_in_cpl",
+        "duplicate_cpl_ref",
+        "invalid_coordinate",
+        "invalid_layer",
+        "invalid_rotation",
+        "mechanical_in_cpl",
+        "through_hole_in_cpl",
+        "variant_mismatch"
+      ],
+      "annotationComplete": true,
+      "injection": false,
+      "cpl": {
+        "ok": false,
+        "counts": {
+          "Error": 2,
+          "Warning": 4,
+          "Info": 0
+        },
+        "smtExpected": 5,
+        "cplUnique": 4,
+        "matched": 3
+      },
+      "metrics": {
+        "tp": 6,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": 100.0,
+        "recall": 100.0,
+        "f1": 100.0,
+        "fpr": null,
+        "fnr": 0.0,
+        "coverage": null,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 0,
+        "ignoredPredictions": 6,
+        "expectedDefects": 6,
+        "predicted": 6,
+        "falseAlarmsPer100Rows": 0.0
+      },
+      "counts": {
+        "tp": 6,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "expectedDefects": 6,
+        "predicted": 6,
+        "acceptedExceptions": 0,
+        "unreviewedPredictions": 0,
+        "ignoredPredictions": 6,
+        "cleanAlarms": 0,
+        "cleanRows": 5
+      },
+      "details": [
+        {
+          "rule": "bom_missing_in_cpl",
+          "designators": [
+            "R2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "BOM 中应贴器件 R2 未出现在坐标文件里，可能贴片漏贴或坐标文件漏导出。",
+          "reason": "应贴位号未出现在贴片坐标"
+        },
+        {
+          "rule": "bom_missing_in_cpl",
+          "designators": [
+            "U1"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "BOM 中应贴器件 U1 未出现在坐标文件里，可能贴片漏贴或坐标文件漏导出。",
+          "reason": "应贴位号未出现在贴片坐标"
+        },
+        {
+          "rule": "cpl_missing_in_bom",
+          "designators": [
+            "U99"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "坐标文件位号 U99 不在 BOM 中，可能多贴、位号不一致，或 BOM 与 PCB 版本不同步。",
+          "reason": "坐标文件多出位号"
+        },
+        {
+          "rule": "invalid_rotation",
+          "designators": [
+            "C2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "坐标文件位号 C2 的角度「abc」无法解析为数字（行 4）。",
+          "reason": "角度 abc 非法"
+        },
+        {
+          "rule": "invalid_layer",
+          "designators": [
+            "C2"
+          ],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "坐标文件位号 C2 的层别「Middle」无法识别（行 4）。",
+          "reason": "层别 Middle 非法"
+        },
+        {
+          "rule": "assembly_qty_mismatch",
+          "designators": [],
+          "label": "confirmed_defect",
+          "outcome": "tp",
+          "matched": true,
+          "message": "BOM 中应贴位号 5 个，坐标文件唯一 CPL 位号 4 个，数量不一致。",
+          "reason": "应贴位号数与 CPL 唯一 位号数不一致"
+        }
+      ],
+      "expected": 6,
+      "runtimeMs": 18.0,
+      "evaluatedAt": "2026-12-16 19:20:58"
+    }
+  ]
+}

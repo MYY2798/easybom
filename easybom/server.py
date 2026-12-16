@@ -17,6 +17,8 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 - ``POST /api/parse``           兼容旧接口：解析用户贴回来的网页版模型回复 ``{text}``
 - ``POST /api/order-url``       扩展把「元件下单页 URL」交给页面 ``{url}``
 - ``GET  /api/export/bom.csv``  导出下单用 BOM（同料合并、按位号排序）
+- ``GET  /api/export/fix-record.json`` 导出修复修改记录 JSON
+- ``GET/POST /api/feedback``    问题清单人工标注（确认问题/误报/设计允许/稍后处理）与导出记录
 
 三档模式的取舍（页面可选）：
 - ``offline``：只跑离线规则（不联网、零费用、结论可复现）；
@@ -30,6 +32,7 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -48,12 +51,21 @@ from . import __version__
 from . import ai as ai_adapter
 from . import userconfig
 from .diff import diff_items
-from .fixplan import build_fix_plan, fix_change_record, fixed_bom_csv
+from .fixplan import (
+    _items_to_csv,
+    apply_fix_plan,
+    build_fix_plan,
+    fix_change_record,
+    fixed_bom_csv,
+    undo_fix_items,
+    undo_preview,
+)
 from .rulepack import RulePackError, describe_pack, load_rule_pack
 from .io import load_bom
 from .model import BomItem
 from .rules import (
     RULESET_LEVELS,
+    RULESET_VERSION,
     AuditIssue,
     audit_items,
     rule_action,
@@ -90,6 +102,12 @@ def _session_key(name: str) -> str:
 def _current() -> Dict[str, Any]:
     with _LOCK:
         return dict(_SESSIONS.get(_CURRENT.get("key", "")) or {})
+
+
+def _current_ref() -> Dict[str, Any]:
+    """返回当前会话存储对象本身（用于写操作）；_current() 只返回浅拷贝供读取。"""
+    with _LOCK:
+        return _SESSIONS.get(_CURRENT.get("key", ""), {}) or {}
 
 
 def _filter_issues(issues: List[AuditIssue]) -> List[AuditIssue]:
@@ -138,6 +156,10 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "supply": dict(supply or {}),
             "lcsc": bool(lcsc),
             "rule_pack": str(rule_pack or ""),
+            "feedback": {},
+            "fixHistory": [],
+            "lastFix": None,
+            "lastUndo": None,
             "at": stamp,
         }
         _SESSIONS[key] = entry
@@ -163,8 +185,20 @@ def _item_payload(item: BomItem) -> Dict[str, Any]:
     }
 
 
+def finding_id(issue: AuditIssue) -> str:
+    """问题稳定 ID：同一规则/位号/行/文案生成同一 ID，供人工反馈与回归沉淀引用。"""
+    raw = "|".join([
+        issue.rule,
+        ",".join(sorted(str(x).strip().upper() for x in issue.designators)),
+        str(issue.row_number or 0),
+        issue.message or "",
+    ])
+    return "F-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8].upper()
+
+
 def _issue_payload(issue: AuditIssue) -> Dict[str, Any]:
     return {
+        "findingId": finding_id(issue),
         "level": issue.level,
         "rule": issue.rule,
         "ruleTitle": rule_title(issue.rule),
@@ -793,25 +827,226 @@ def current_fix_plan() -> Dict[str, Any]:
     return build_fix_plan(items, issues)
 
 
-def current_fixed_bom_csv() -> str:
-    """导出应用自动修复后的标准列 BOM（UTF-8 BOM）。"""
+def current_fixed_bom_csv(changes: Optional[List[str]] = None) -> str:
+    """导出应用自动修复后的标准列 BOM（UTF-8 BOM）。
+
+    ``changes`` 为 changeId 列表时只应用勾选项；省略且当前会话有最近一次
+    `/api/fix/apply` 结果时优先返回该次结果，保证页面导出与修改记录一致。
+    """
     with _LOCK:
-        items = list(_current().get("items") or [])
-        issues = list(_current().get("issues") or [])
+        entry = _current()
+        if changes is None and entry.get("lastFix"):
+            return str(entry["lastFix"].get("csv") or "")
+        items = list(entry.get("items") or [])
+        issues = list(entry.get("issues") or [])
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
-    return fixed_bom_csv(items, build_fix_plan(items, issues))
+    return fixed_bom_csv(items, build_fix_plan(items, issues), selected_ids=changes)
 
 
-def current_fix_record() -> Dict[str, Any]:
-    """导出修复修改记录 JSON（含自动修复前后值、规则、行号与人工项统计）。"""
+def current_fix_record(changes: Optional[List[str]] = None) -> Dict[str, Any]:
+    """导出修复修改记录 JSON（schema 2.0；含自动修复前后值、规则、行号与人工项统计）。"""
     with _LOCK:
-        items = list(_current().get("items") or [])
-        issues = list(_current().get("issues") or [])
-        source = _current().get("name") or ""
+        entry = _current()
+        if changes is None and entry.get("lastFix"):
+            return dict(entry["lastFix"].get("record") or {})
+        items = list(entry.get("items") or [])
+        issues = list(entry.get("issues") or [])
+        source = entry.get("name") or ""
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
-    return fix_change_record(items, build_fix_plan(items, issues), source=source)
+    plan = build_fix_plan(items, issues)
+    csv_text = fixed_bom_csv(items, plan, selected_ids=changes)
+    return fix_change_record(items, plan, source=source, selected_ids=changes, result_csv=csv_text)
+
+
+def _change_id_list(raw: Any) -> Optional[List[str]]:
+    """解析 changeIds：支持 list 或逗号分隔字符串；None 表示应用全部自动修复。"""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return [x.strip() for x in raw.split(",") if x.strip()]
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    return None
+
+
+def fix_preview() -> Dict[str, Any]:
+    """生成当前审计结果的可视化修复计划（供页面勾选/预览，不改任何文件）。"""
+    with _LOCK:
+        entry = _current()
+        items = list(entry.get("items") or [])
+        issues = list(entry.get("issues") or [])
+        source = entry.get("name") or ""
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    plan = build_fix_plan(items, issues)
+    return {
+        "source": source,
+        "plan": plan,
+        "schemaVersion": 2,
+    }
+
+
+def apply_fix(changes: Any = None) -> Dict[str, Any]:
+    """按选中的 changeId 应用自动修复，返回修订 CSV 与修改记录；原件不改写。"""
+    selected = _change_id_list(changes)
+    with _LOCK:
+        entry = _current()
+        items = list(entry.get("items") or [])
+        issues = list(entry.get("issues") or [])
+        source = entry.get("name") or ""
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    plan = build_fix_plan(items, issues)
+    csv_text = fixed_bom_csv(items, plan, selected_ids=selected)
+    fixed_items = apply_fix_plan(items, plan, selected_ids=selected)
+    record = fix_change_record(items, plan, source=source, selected_ids=selected, result_csv=csv_text)
+    with _LOCK:
+        entry = _current_ref()
+        entry["lastFix"] = {
+            "record": record,
+            "csv": csv_text,
+            "items": fixed_items,
+        }
+        entry.setdefault("fixHistory", []).append({
+            "action": "apply",
+            "transactionId": record.get("transaction_id"),
+            "selected": record.get("selectedCount", 0),
+            "at": record.get("generatedAt"),
+        })
+    skipped = max(0, len([a for a in plan.get("actions") or [] if a.get("kind") == "auto"]) - int(record.get("selectedCount") or 0))
+    return {
+        "transactionId": record.get("transaction_id"),
+        "applied": record.get("selectedCount", 0),
+        "skipped": skipped,
+        "record": record,
+        "csv": csv_text,
+    }
+
+
+def _undo_context(data: Optional[Dict[str, Any]]) -> Tuple[List[BomItem], Dict[str, Any]]:
+    """从请求或当前会话解析撤销所需的（当前 BOM items，修改记录）。"""
+    data = data or {}
+    record = data.get("record")
+    if not isinstance(record, dict):
+        with _LOCK:
+            lf = (_current().get("lastFix") or {})
+            record = lf.get("record")
+        if not isinstance(record, dict):
+            raise ValueError("没有可撤销的修复记录：请先执行修复，或在请求里提供 record")
+    bom_text = str(data.get("bomText") or "")
+    if bom_text.strip():
+        # 修订 BOM 文本可能已被人工改过：重新解析再逐项检测冲突
+        # 前端 File.text() 读到的 bomText 自带 \ufeff；统一用 utf-8 落盘，避免双 BOM。
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8", newline="")
+        try:
+            tmp.write(bom_text)
+            tmp.close()
+            items = load_bom(tmp.name)
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+        return items, record
+    with _LOCK:
+        lf = (_current().get("lastFix") or {})
+        items = list(lf.get("items") or [])
+    if not items:
+        raise ValueError("请提供修订后的 BOM 文本（bomText），或先通过 /api/fix/apply 生成修订结果")
+    return items, record
+
+
+def fix_undo_preview(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """预览撤销影响：哪些可安全恢复、哪些已恢复、哪些与人工修改冲突。"""
+    items, record = _undo_context(data)
+    return undo_preview(items, record)
+
+
+def fix_undo(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """执行安全撤销并返回恢复后的 BOM CSV（冲突项保留现值，绝不覆盖人工修改）。"""
+    items, record = _undo_context(data)
+    result = undo_fix_items(items, record)
+    csv_text = _items_to_csv(result["items"])
+    summary = {k: v for k, v in result.items() if k != "items"}
+    summary["csv"] = csv_text
+    with _LOCK:
+        entry = _current_ref()
+        entry["lastUndo"] = summary
+        entry.setdefault("fixHistory", []).append({
+            "action": "undo",
+            "restored": result.get("restored", 0),
+            "conflicts": result.get("conflictCount", 0),
+            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return summary
+
+
+def fix_history() -> Dict[str, Any]:
+    """查询当前会话的修复/撤销历史与最近一次记录。"""
+    with _LOCK:
+        entry = _current()
+        return {
+            "source": entry.get("name") or "",
+            "items": list(entry.get("fixHistory") or []),
+            "lastFix": (entry.get("lastFix") or {}).get("record"),
+            "lastUndo": entry.get("lastUndo"),
+        }
+
+
+FEEDBACK_DECISIONS = ("confirmed_defect", "false_positive", "accepted_exception", "later")
+
+
+def feedback_export() -> Dict[str, Any]:
+    """导出当前会话的人工问题反馈记录（可沉淀为 Benchmark 回归案例）。"""
+    with _LOCK:
+        entry = _current()
+        source = entry.get("name") or ""
+        items = sorted((entry.get("feedback") or {}).values(), key=lambda x: x.get("updatedAt") or "")
+    return {
+        "schema": 1,
+        "source": source,
+        "ruleVersion": RULESET_VERSION,
+        "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "projectScope": "local",
+        "total": len(items),
+        "items": items,
+    }
+
+
+def record_feedback(data: Dict[str, Any]) -> Dict[str, Any]:
+    """记录或更新一条问题反馈；findingId 必须属于当前审计问题清单。"""
+    fid = str((data or {}).get("findingId") or "").strip()
+    decision = str((data or {}).get("decision") or "").strip()
+    comment = str((data or {}).get("comment") or "").strip()[:500]
+    if decision not in FEEDBACK_DECISIONS:
+        raise ValueError(f"decision 必须是 {', '.join(FEEDBACK_DECISIONS)} 之一")
+    with _LOCK:
+        entry = _current_ref()
+        payload = entry.get("payload") or {}
+        issues = list(payload.get("issues") or [])
+        if not issues:
+            raise ValueError("还没有审计结果，请先审计一次 BOM")
+        issue = next((it for it in issues if it.get("findingId") == fid), None)
+        if issue is None:
+            raise ValueError("找不到对应问题（findingId 不属于当前审计结果）")
+        record = {
+            "finding_id": fid,
+            "decision": decision,
+            "rule_id": issue.get("rule") or "",
+            "rule_title": issue.get("ruleTitle") or "",
+            "message": issue.get("message") or "",
+            "designators": list(issue.get("designators") or []),
+            "row": issue.get("row") or 0,
+            "comment": comment,
+            "rule_version": RULESET_VERSION,
+            "project_scope": "local",
+            "source": entry.get("name") or "",
+            "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        entry.setdefault("feedback", {})[fid] = record
+        return record
 
 
 def rule_packs_catalog() -> Dict[str, Any]:
@@ -1137,7 +1372,8 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/export/fixed.csv":
             try:
-                csv_text = current_fixed_bom_csv()
+                changes = _change_id_list((query.get("changes") or [None])[0])
+                csv_text = current_fixed_bom_csv(changes)
             except ValueError as exc:
                 self._error(404, str(exc))
                 return
@@ -1145,9 +1381,16 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/export/fix-record.json":
             try:
-                self._json(200, current_fix_record())
+                changes = _change_id_list((query.get("changes") or [None])[0])
+                self._json(200, current_fix_record(changes))
             except ValueError as exc:
                 self._error(404, str(exc))
+            return
+        if path == "/api/fix/history":
+            self._json(200, fix_history())
+            return
+        if path == "/api/feedback":
+            self._json(200, feedback_export())
             return
         if path == "/api/diff":
             try:
@@ -1307,6 +1550,35 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 body = self._read_body()
                 req = json.loads(body.decode("utf-8") or "{}")
                 self._json(200, answer_question(str(req.get("question") or ""), _truthy(req.get("useAi"))))
+                return
+
+            if parsed.path == "/api/fix/preview":
+                self._json(200, fix_preview())
+                return
+
+            if parsed.path == "/api/fix/apply":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                changes = req.get("changeIds") if "changeIds" in req else req.get("changes")
+                self._json(200, apply_fix(changes))
+                return
+
+            if parsed.path == "/api/fix/undo-preview":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}") if body else {}
+                self._json(200, fix_undo_preview(req))
+                return
+
+            if parsed.path == "/api/fix/undo":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}") if body else {}
+                self._json(200, fix_undo(req))
+                return
+
+            if parsed.path == "/api/feedback":
+                body = self._read_body()
+                req = json.loads(body.decode("utf-8") or "{}")
+                self._json(200, record_feedback(req))
                 return
 
             if parsed.path == "/api/report":

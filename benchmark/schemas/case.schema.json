@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EasyBOM Benchmark Case",
+  "type": "object",
+  "required": ["case_id", "dataset_type", "bom"],
+  "properties": {
+    "case_id": {"type": "string", "minLength": 1},
+    "dataset_type": {
+      "type": "string",
+      "enum": ["real_annotated", "injected", "regression", "public", "holdout"]
+    },
+    "project_type": {"type": "string"},
+    "board": {"type": "string"},
+    "variant": {"type": "string"},
+    "bom": {"type": "string"},
+    "cpl": {"type": "string"},
+    "catalog": {"type": "string"},
+    "annotations": {"type": "string", "default": "annotations.json"},
+    "reviewed_rules": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "参与评分的规则 ID；[\"*\"] 表示全部规则"
+    },
+    "annotation_complete": {"type": "boolean", "default": false},
+    "injection": {
+      "type": "object",
+      "properties": {"plan": {"type": "string"}},
+      "description": "使用 tools/inject_defects.py 运行时生成缺陷副本"
+    },
+    "notes": {"type": "string"}
+  }
+}

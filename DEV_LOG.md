@@ -294,3 +294,12 @@
 - 测试结果：新增 `tests/test_cpl.py` 7 条、AI 校验/动态分批 4 条、供应链覆盖率 2 条、服务端页面与 `/api/cpl-check` 2 条、R/C/L 归一 3 条；全量 `265 passed`（本地 Windows，pytest 51.63s）；CLI 实测 `cpl-check` 正常/异常样例与 JSON/Markdown 输出通过。
 - 版本/文档：版本升到 v0.5.0（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `build/easybom_v0.5.0.eext` 并复制到 `release/easybom_v0.5.0.eext`；README 同步 v0.5 能力（CPL 一致性、修复修改记录、R/C/L 归一）、命令与测试数字 265 passed。
 - 遗留问题（未在本轮实现）：真实工程人工标注的准确率/误报率/漏报率 Benchmark、修复事务记录/恢复、点击问题定位 EDA 器件、R/C/L 参数与采购料号交叉核对、Windows 一键安装包，以及 v0.6–v1.0 其余路线图项。
+
+## v0.5.1–v0.5.2：Benchmark 评测体系与安全修复撤销（2026-12-16）
+
+- 技术进度（v0.5.1 Benchmark）：新增 `easybom/benchmark.py` 与 CLI `benchmark run|validate|compare|report`，支持 `real_annotated` / `injected` / `regression` / `public` / `holdout` 五类数据集；输出 TP/FP/FN/TN、Precision/Recall/F1/FPR/FNR 与规则排行，无有效分母输出 `N/A`，未全量标注的案例把未知命中记为未审核而不冒充无误报。新增 `benchmark/` 目录（schemas、tools、injected 五板注入集、CPL 回归集、real_annotated 标注规范、v0.5.0 基线、JSON/Markdown/HTML 报告），CI 增加 validate/run/compare 防回退步骤。问题反馈接口 `GET/POST /api/feedback` 与页面「确认问题/误报/设计允许/稍后处理 + 导出问题反馈」落地。
+- 技术进度（v0.5.2 安全修复）：`fixplan.py` 为自动修复分配 `CH-xxx`、`risk=low`、`selected`，支持按 `selected_ids` 部分应用；修改记录升级 schema 2.0（`transaction_id`、源/结果 SHA-256、`selectedCount`、逐项 `selected/apply_status`，保留旧 `autoFixes[]` 兼容）。新增 `get_undo_status/undo_fix_items/undo_preview/undo_fix_csv`：只恢复当前值仍等于修订后值的项；人工修改过的项记冲突并保留现值；已恢复项幂等跳过；未勾选应用的记录项不参与撤销。CLI `fix` 新增 `--preview/--plan/--apply-plan/--select/--force`（计划绑定源文件哈希，源文件变化拒绝应用），新增 `undo` 子命令；服务端新增 `GET /api/fix/history`、`POST /api/fix/preview|apply|undo-preview|undo`，页面修复建议区新增勾选框、已选计数、「上传修订 BOM 撤销」按钮与撤销冲突提示。
+- 关键修复：修复 `_items_to_csv` 在数量无法解析时导出空值的问题（改为保留原始 `quantity_raw` 文本）；修复重复 UTF-8 BOM 导致表头识别失败；修复 `_current()` 浅拷贝导致 `lastFix/fixHistory` 写入不生效（新增 `_current_ref()`）；撤销仅统计已应用变更，避免部分勾选场景误报冲突。
+- 测试结果：新增 `tests/test_benchmark.py` 9 条、`tests/test_fix_safety.py` 7 条；全量 `281 passed`（本地 Windows，pytest 52.85s）；`benchmark validate/run/compare --fail-on-regression` 通过。
+- 版本/文档：版本升到 v0.5.2（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.5.2.eext`；README 补 v0.5.1/v0.5.2 章节与命令。
+- 遗留问题：真实工程人工标注 Benchmark 尚无数据；EDA 点击定位、Windows 安装包、R/C/L 采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据等路线图项尚未实现。

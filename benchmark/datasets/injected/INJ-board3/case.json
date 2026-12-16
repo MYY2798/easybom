@@ -1,0 +1,13 @@
+{
+  "case_id": "INJ-board3",
+  "dataset_type": "injected",
+  "project_type": "open_hardware",
+  "board": "board3",
+  "variant": "injected",
+  "bom": "../../../../cases/openhardware/board3_132_lushan_k230.xlsx",
+  "injection": {
+    "plan": "board3"
+  },
+  "annotation_complete": false,
+  "notes": "由 tools/inject_defects.py 在运行时生成缺陷副本，预期即注入清单；只评估注入规则的召回情况，其他自然命中记为“未审核”，不当作误报。"
+}

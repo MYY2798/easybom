@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EasyBOM Benchmark Result",
+  "type": "object",
+  "required": ["schemaVersion", "toolVersion", "summary", "rules", "cases"],
+  "properties": {
+    "schemaVersion": {"type": "integer"},
+    "generatedAt": {"type": "string"},
+    "toolVersion": {"type": "string"},
+    "ruleSetVersion": {"type": "string"},
+    "dataset": {"type": "string"},
+    "summary": {
+      "type": "object",
+      "required": ["cases", "scoredCases", "metrics"],
+      "properties": {
+        "cases": {"type": "integer"},
+        "scoredCases": {"type": "integer"},
+        "errorCases": {"type": "integer"},
+        "metrics": {"$ref": "#/$defs/metrics"},
+        "byDatasetType": {"type": "object"},
+        "runtimeMs": {"type": "number"},
+        "avgCaseRuntimeMs": {"type": ["number", "null"]}
+      }
+    },
+    "rules": {"type": "array", "items": {"type": "object"}},
+    "rankings": {"type": "object"},
+    "cases": {"type": "array", "items": {"type": "object"}}
+  },
+  "$defs": {
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "tp": {"type": "integer"},
+        "fp": {"type": "integer"},
+        "fn": {"type": "integer"},
+        "tn": {"type": "integer"},
+        "precision": {"type": ["number", "null"]},
+        "recall": {"type": ["number", "null"]},
+        "f1": {"type": ["number", "null"]},
+        "fpr": {"type": ["number", "null"]},
+        "fnr": {"type": ["number", "null"]},
+        "acceptedExceptions": {"type": "integer"},
+        "unreviewedPredictions": {"type": "integer"}
+      }
+    }
+  }
+}

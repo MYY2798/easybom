@@ -1,0 +1,25 @@
+{
+  "case_id": "REG-cpl-clean",
+  "dataset_type": "regression",
+  "project_type": "minimal_demo",
+  "board": "main",
+  "variant": "standard",
+  "bom": "../../../../cases/clean_minimal_board.csv",
+  "cpl": "../../../../cases/cpl_demo.csv",
+  "annotations": "annotations.json",
+  "reviewed_rules": [
+    "bom_missing_in_cpl",
+    "cpl_missing_in_bom",
+    "duplicate_cpl_ref",
+    "dnp_in_cpl",
+    "variant_mismatch",
+    "through_hole_in_cpl",
+    "mechanical_in_cpl",
+    "invalid_coordinate",
+    "invalid_rotation",
+    "invalid_layer",
+    "cpl_package_mismatch",
+    "assembly_qty_mismatch"
+  ],
+  "annotation_complete": true
+}

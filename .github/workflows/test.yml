@@ -25,6 +25,16 @@ jobs:
         # 测试不依赖本地 .env 与网络：模型层在无密钥时走本地回退路径。
         run: python -m pytest -q
 
+      - name: 校验并运行公开 Benchmark 回归
+        # 只跑仓库内注入/CPL 回归案例，不依赖真实工程标注；有回退会直接拦截。
+        run: |
+          python -m easybom benchmark validate --dataset benchmark/datasets
+          python -m easybom benchmark run --dataset benchmark/datasets -o benchmark/reports/ci.json
+          python -m easybom benchmark compare \
+            --baseline benchmark/baselines/v0.5.0.json \
+            --current benchmark/reports/ci.json \
+            --fail-on-regression
+
       - name: 校验扩展安装包能打出来
         # 扩展是手写 IIFE + zip 打包，不跑 npm；这一步保证「clone 下来就能装」
         # 的承诺没被改坏：打得出包，且包根目录必须有 extension.json。

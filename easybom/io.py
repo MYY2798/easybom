@@ -49,7 +49,8 @@ HEADER_ALIASES: Dict[str, List[str]] = {
 
 
 def _normalize_header(name: str) -> str:
-    return _clean_text(name).lower().replace("_", " ").replace("-", " ")
+    # 有些导出工具会重复写入 UTF-8 BOM（两个 \ufeff）；表头识别前统一剥掉，避免位号列失效。
+    return _clean_text(str(name or "").replace("\ufeff", "")).lower().replace("_", " ").replace("-", " ")
 
 
 def map_headers(headers: List[str]) -> Dict[str, str]:
@@ -131,11 +132,11 @@ def _read_csv_text(path: Path) -> str:
     if data.startswith(b"\xfe\xff"):
         return data.decode("utf-16-be").lstrip("\ufeff")
     try:
-        return data.decode("utf-8-sig")
+        return data.decode("utf-8-sig").lstrip("\ufeff")
     except UnicodeDecodeError:
         # 中文 Windows 用 Excel 另存的 CSV 经常是 GBK/GB18030；回退一次再试，
         # 仍解不开就照常抛出——宁可报错，也不要把乱码送进审计。
-        return data.decode("gb18030")
+        return data.decode("gb18030").lstrip("\ufeff")
 
 
 def load_csv(path: Path) -> List[BomItem]:

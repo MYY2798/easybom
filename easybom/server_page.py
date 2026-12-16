@@ -272,6 +272,7 @@ PAGE_HTML = """<!doctype html>
         <button id="expAi">导出 AI 审计表</button>
         <button id="expReport">导出 HTML 报告</button>
         <button id="expDocx">导出 Word 报告</button>
+        <button id="expFeedback">导出问题反馈</button>
       </div>
       <div id="view"></div>
     </div>
@@ -291,6 +292,8 @@ PAGE_HTML = """<!doctype html>
         <div class="row">
           <button id="expFixed">导出修订 BOM（应用自动修复）</button>
           <button id="expFixRecord">导出修改记录</button>
+          <button id="pickUndo" title="上传修订后的 BOM CSV，按修改记录安全撤销；人工改过的项会提示冲突且不覆盖">上传修订 BOM 撤销</button>
+          <input id="undoFile" type="file" accept=".csv" hidden>
           <button id="writeEda" style="display:none" title="仅在嘉立创 EDA 扩展内可用：把自动推断出的分类写回原理图器件属性">写回 EDA（分类）</button>
           <span class="muted">只修确定性字段；写回仅改 EDA 器件「分类」属性，数量请在工程内确认</span>
         </div>
@@ -327,7 +330,8 @@ PAGE_HTML = """<!doctype html>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null };
+            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
+            feedback:{}, fixSelected:new Set() };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
@@ -412,7 +416,9 @@ function renderCpl(){
 }
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
-  S.data = data; S.collapsed.clear();
+  S.data = data; S.collapsed.clear(); S.feedback = {};
+  S.fixSelected = new Set(((data.fix && data.fix.actions) || [])
+      .filter(a => a.kind === 'auto' && a.changeId).map(a => a.changeId));
   const ai = data.ai || {};
   // 结果里带了模式就以结果为准（切换模式后刷新、或从扩展进来时都是这种情况）
   if(ai.mode) setModeVisual(ai.mode);
@@ -466,6 +472,32 @@ function apply(data){
 
   $('result').style.display = 'block';
   render();
+  loadFeedback();
+}
+/* 问题清单人工反馈：确认问题 / 误报 / 设计允许 / 稍后处理（本地记录，可导出沉淀 Benchmark） */
+async function loadFeedback(){
+  if(window.__EASY_DATA__) return;
+  try{
+    const resp = await fetch('/api/feedback');
+    if(!resp.ok) return;
+    const d = await resp.json();
+    const map = {};
+    for(const it of (d.items || [])){ if(it.finding_id) map[it.finding_id] = it.decision; }
+    S.feedback = map;
+    if(S.tab === 'issues' && S.data) renderIssues();
+  }catch(e){ /* 静态快照或服务暂不可用时不阻塞页面 */ }
+}
+const FEEDBACK_LABEL = { confirmed_defect:'确认问题', false_positive:'误报', accepted_exception:'设计允许', later:'稍后处理' };
+async function sendFeedback(fid, decision){
+  try{
+    const resp = await fetch('/api/feedback', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({findingId:fid, decision:decision})});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('反馈保存失败：' + (d.error || resp.status)); return; }
+    S.feedback[fid] = decision;
+    renderIssues();
+    toast('已记录：' + (FEEDBACK_LABEL[decision] || decision));
+  }catch(e){ toast('反馈保存失败：' + e); }
 }
 function updateWebAiCard(ai){
   const box = $('webAiCard');
@@ -548,9 +580,23 @@ function renderIssues(){
       '<span class="badge ' + g.level + '">' + g.level + '</span> <code>' + esc(g.title) + '</code>' +
       ' <span class="muted">（' + g.rows.length + ' 条）</span> ' + (open?'▾':'▸') + '</td></tr>';
     if(open) for(const r of g.rows){
+      const fid = r.findingId || '';
+      const cur = fid ? (S.feedback[fid] || '') : '';
+      let fbHtml = '';
+      if(fid){
+        fbHtml = '<div class="fbrow" style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">';
+        for(const [dec, label] of Object.entries(FEEDBACK_LABEL)){
+          const on = cur === dec;
+          fbHtml += '<button type="button" class="fbBtn" data-fid="' + esc(fid) + '" data-decision="' + dec + '" ' +
+            'style="padding:1px 7px;font-size:11px;border-radius:999px;border:1px solid ' +
+            (on ? '#2563eb' : '#d0d7de') + ';background:' + (on ? '#2563eb' : '#fff') +
+            ';color:' + (on ? '#fff' : '#57606a') + '">' + label + '</button>';
+        }
+        fbHtml += '</div>';
+      }
       html += '<tr class="child"><td></td>' +
         '<td class="mono">' + esc(r.designators.join(', ')) + '</td>' +
-        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + '</td>' +
+        '<td>' + esc(r.message) + (r.row ? ' <span class="muted">· 行 ' + r.row + '</span>' : '') + fbHtml + '</td>' +
         '<td class="muted">' + esc(r.suggestion || r.action || '') + '</td></tr>';
     }
   }
@@ -560,6 +606,10 @@ function renderIssues(){
     const rule = tr.dataset.rule;
     S.collapsed.has(rule) ? S.collapsed.delete(rule) : S.collapsed.add(rule);
     renderIssues();
+  });
+  $('view').querySelectorAll('.fbBtn').forEach(btn => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    if(btn.dataset.fid) sendFeedback(btn.dataset.fid, btn.dataset.decision);
   });
 }
 function renderItems(){
@@ -969,6 +1019,17 @@ async function exportReport(fmt, btn){
 }
 $('expReport').onclick = (e) => exportReport('html', e.currentTarget);
 $('expDocx').onclick = (e) => exportReport('docx', e.currentTarget);
+$('expFeedback').onclick = async () => {
+  if(!S.data){ toast('先做一次审计'); return; }
+  try{
+    const resp = await fetch('/api/feedback');
+    if(!resp.ok){ toast('还没有可导出的反馈记录'); return; }
+    const obj = await resp.json();
+    const stem = (S.data.source || 'bom').replace(/\\.[^.]+$/, '');
+    download(stem + '_问题反馈.json', JSON.stringify(obj, null, 2));
+    toast('已导出问题反馈（' + (obj.total || 0) + ' 条）');
+  }catch(e){ toast('导出失败：' + e); }
+};
 
 /* ---------- ③ 模式：Key 配置 ---------- */
 /* 只回「有没有 Key」和掩码，页面永远拿不到明文——配置面板贴在共享屏幕上也不怕 */
@@ -1127,16 +1188,32 @@ function renderFix(){
     box.innerHTML = '<span class="muted">当前没有需要修复的问题，可以直接去下单清单。</span>';
     return;
   }
+  const autoActions = actions.filter(a => a.kind === 'auto' && a.changeId);
+  const selectedAuto = autoActions.filter(a => S.fixSelected.has(a.changeId)).length;
+  $('fixStats').textContent = (f.summary || '') + (autoActions.length ? ' · 已选 ' + selectedAuto + '/' + autoActions.length + ' 项自动修复' : '');
   let html = '';
   for(const a of actions.slice(0, 20)){
     const kind = a.kind === 'auto' ? '<span class="fixkind auto">自动</span>' : '<span class="fixkind manual">待人工</span>';
-    let line = '<b>' + esc(a.designator || '—') + '</b> · ' + esc(a.ruleTitle || a.rule || '');
+    let chk = '';
+    if(a.kind === 'auto' && a.changeId){
+      chk = '<input type="checkbox" class="fixChk" data-cid="' + esc(a.changeId) + '"' +
+            (S.fixSelected.has(a.changeId) ? ' checked' : '') + ' style="margin:0 4px 0 0;vertical-align:-1px">';
+    }
+    let line = (a.changeId ? '<span class="muted mono">' + esc(a.changeId) + '</span> ' : '') +
+      '<b>' + esc(a.designator || '—') + '</b> · ' + esc(a.ruleTitle || a.rule || '');
     if(a.kind === 'auto' && a.field) line += ' · ' + esc(a.from) + ' → ' + esc(a.to);
     else if(a.message) line += '：' + esc(a.message);
-    html += '<div class="fixrow">' + kind + '<span>' + line + '</span></div>';
+    html += '<div class="fixrow">' + chk + kind + '<span>' + line + '</span></div>';
   }
   if(actions.length > 20) html += '<div class="muted">……还有 ' + (actions.length - 20) + ' 项，可导出修订 BOM 或看问题清单</div>';
+  const btn = $('expFixed');
+  if(btn && autoActions.length) btn.textContent = '导出修订 BOM（已选 ' + selectedAuto + '/' + autoActions.length + ' 项）';
   box.innerHTML = html;
+  box.querySelectorAll('.fixChk').forEach(chk => chk.onchange = () => {
+    const cid = chk.dataset.cid;
+    if(chk.checked) S.fixSelected.add(cid); else S.fixSelected.delete(cid);
+    renderFix();
+  });
 }
 $('askBtn').onclick = async () => {
   const q = ($('askInput').value || '').trim();
@@ -1154,12 +1231,20 @@ $('askInput').onkeydown = (e) => { if(e.key === 'Enter') $('askBtn').click(); };
 $('expFixed').onclick = async () => {
   if(!S.data){ toast('先做一次审计'); return; }
   try{
-    const resp = await fetch('/api/export/fixed.csv');
-    if(!resp.ok){ toast('还没有可导出的修订 BOM'); return; }
-    const text = await resp.text();
+    const autoIds = ((S.data.fix && S.data.fix.actions) || [])
+        .filter(a => a.kind === 'auto' && a.changeId).map(a => a.changeId);
+    let changeIds = null;
+    if(autoIds.length){
+      changeIds = autoIds.filter(id => S.fixSelected.has(id));
+      if(!changeIds.length){ toast('请至少勾选一项要应用的自动修复'); return; }
+    }
+    const resp = await fetch('/api/fix/apply', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(changeIds ? {changeIds} : {})});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('导出失败：' + (d.error || resp.status)); return; }
     const stem = (S.data.source || 'bom').replace(/\\.[^.]+$/, '');
-    download(stem + '_修订.csv', text);
-    toast('已导出修订 BOM（自动修复 ' + ((S.data.fix || {}).autoFixable || 0) + ' 项）');
+    download(stem + '_修订.csv', d.csv || '');
+    toast('已导出修订 BOM（应用自动修复 ' + (d.applied || 0) + ' 项；上传修订文件可按记录安全撤销）');
   }catch(e){ toast('导出失败：' + e); }
 };
 $('expFixRecord').onclick = async () => {
@@ -1172,6 +1257,33 @@ $('expFixRecord').onclick = async () => {
     download(stem + '_修改记录.json', JSON.stringify(obj, null, 2));
     toast('已导出修改记录（自动修复 ' + (obj.autoFixed || 0) + ' 项）');
   }catch(e){ toast('导出失败：' + e); }
+};
+$('pickUndo').onclick = () => { if(!S.data){ toast('先做一次审计并生成修订 BOM'); return; } $('undoFile').click(); };
+$('undoFile').onchange = async (e) => {
+  const file = (e.target.files || [])[0];
+  e.target.value = '';
+  if(!file) return;
+  try{
+    const text = await file.text();
+    const pResp = await fetch('/api/fix/undo-preview', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({bomText:text})});
+    const preview = await pResp.json().catch(() => ({}));
+    if(!pResp.ok || preview.error){ toast('撤销预览失败：' + (preview.error || pResp.status)); return; }
+    if(!preview.restored && !preview.conflictCount){
+      toast('没有需要恢复的项（' + (preview.summary || '') + '）'); return;
+    }
+    if(preview.conflictCount > 0){
+      const ok = confirm(preview.summary + '。人工修改冲突项会保留当前值，是否继续导出恢复 BOM？');
+      if(!ok) return;
+    }
+    const resp = await fetch('/api/fix/undo', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({bomText:text})});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error){ toast('撤销失败：' + (d.error || resp.status)); return; }
+    const stem = (file.name || 'bom').replace(/\\.[^.]+$/, '');
+    download(stem + '_恢复.csv', d.csv || '');
+    toast(d.summary || ('已恢复 ' + (d.restored || 0) + ' 项'));
+  }catch(err){ toast('撤销失败：' + err); }
 };
 $('rulePack').onchange = async (e) => {
   const name = e.target.value || '';

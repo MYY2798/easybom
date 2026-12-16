@@ -209,6 +209,16 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("-o", "--output", help="修订 BOM 输出路径（默认 <bom>.fixed.csv）")
     fix.add_argument("--rule-pack", help="可选规则包：内置 strict 或自定义 JSON 路径")
     fix.add_argument("--record", help="可选：把修改记录（JSON，含前后值/规则/行号）写到该路径")
+    fix.add_argument("--preview", action="store_true", help="只打印修复预览（可选后写 before/after），不导出修订 BOM")
+    fix.add_argument("--plan", help="把修复计划 JSON 写到该路径（可配合 --preview 先让工程师选择）")
+    fix.add_argument("--apply-plan", help="按已有修复计划 JSON 应用修改（可配合 --select 只应用勾选项）")
+    fix.add_argument("--select", default="", help="只应用指定 changeId，逗号分隔，例如 CH-001,CH-003")
+    fix.add_argument("--force", action="store_true", help="源 BOM 与修复计划记录不一致时仍强制应用")
+    undo = subparsers.add_parser("undo", help="按修改记录安全撤销修订 BOM（冲突项不覆盖人工修改）")
+    undo.add_argument("--record", required=True, help="fix --record 生成的修改记录 JSON")
+    undo.add_argument("--input", required=True, help="修订后的 BOM CSV/XLSX（原文件不会改写）")
+    undo.add_argument("-o", "--output", help="恢复 BOM 输出路径（默认 <input>.restored.csv）")
+    undo.add_argument("--json", action="store_true", help="以 JSON 输出撤销结果摘要")
 
     # 整机 BOM：产品清单 JSON → 多板 + 结构件/线材/包装合并
     product = subparsers.add_parser("product", help="按产品清单合成整机 BOM（多板 + 外购件 + 配置变体）")
@@ -239,6 +249,27 @@ def build_parser() -> argparse.ArgumentParser:
     cpl.add_argument("cpl", help="贴片坐标文件 CSV/XLSX（需含位号、X、Y 列）")
     cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
     cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
+
+    # Benchmark：真实/注入案例统一评测，支持基线对比与 HTML/Markdown/JSON 报告
+    bench = subparsers.add_parser("benchmark", help="工程质量评测：运行案例、校验数据集、对比基线、生成报告")
+    bench_sub = bench.add_subparsers(dest="benchmark_command", required=True)
+    b_run = bench_sub.add_parser("run", help="运行数据集并输出 JSON/Markdown/HTML 评测结果")
+    b_run.add_argument("--dataset", required=True, help="数据集目录（可包含多个案例子目录）")
+    b_run.add_argument("-o", "--output", help="输出报告路径（.json / .md / .html）；省略则打印 Markdown")
+    b_run.add_argument("--type", action="append", default=[], choices=["real_annotated", "injected", "regression", "public", "holdout"],
+                       help="只评指定类型，可重复传")
+    b_run.add_argument("--json", action="store_true", help="标准输出打印 JSON 摘要（便于 CI 读取）")
+    b_validate = bench_sub.add_parser("validate", help="校验数据集结构与路径，不执行审计")
+    b_validate.add_argument("--dataset", required=True, help="数据集目录")
+    b_validate.add_argument("--json", action="store_true", help="以 JSON 输出校验结果")
+    b_compare = bench_sub.add_parser("compare", help="对比基线与当前结果，发现规则回退")
+    b_compare.add_argument("--baseline", required=True, help="基线结果 JSON")
+    b_compare.add_argument("--current", required=True, help="当前结果 JSON")
+    b_compare.add_argument("-o", "--output", help="输出对比报告（.json/.md）；省略则打印 Markdown")
+    b_compare.add_argument("--fail-on-regression", action="store_true", help="发现任何规则回退时返回退出码 1")
+    b_report = bench_sub.add_parser("report", help="把结果 JSON 渲染为 HTML 或 Markdown 报告")
+    b_report.add_argument("--input", required=True, help="benchmark run 生成的 JSON")
+    b_report.add_argument("-o", "--output", required=True, help="报告输出路径（.html/.md/.json）")
     return parser
 
 
@@ -270,28 +301,191 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
 
+    if args.command == "benchmark":
+        import json as _json
+        from .benchmark import (
+            compare_markdown,
+            compare_reports,
+            report_markdown,
+            run_benchmark,
+            validate_dataset,
+            write_report,
+        )
+
+        sub = args.benchmark_command
+        if sub == "validate":
+            result = validate_dataset(args.dataset)
+            if args.json:
+                print(_json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"[EasyBOM] Benchmark 数据集校验：{args.dataset}")
+                for item in result.get("results") or []:
+                    mark = "OK" if item["ok"] else "FAIL"
+                    print(f"  [{mark}] {item['case']}")
+                    for e in item.get("errors") or []:
+                        print(f"    错误：{e}")
+                    for w in item.get("warnings") or []:
+                        print(f"    提示：{w}")
+                for e in result.get("errors") or []:
+                    print(f"  错误：{e}")
+            return 0 if result.get("ok") else 1
+
+        if sub == "run":
+            report = run_benchmark(args.dataset, output=None, dataset_types=args.type or None)
+            if args.output:
+                write_report(report, args.output)
+            elif not args.json:
+                print(report_markdown(report))
+            if args.json:
+                summary = {k: v for k, v in report.items() if k not in ("cases",)}
+                summary["caseCount"] = len(report.get("cases") or [])
+                print(_json.dumps(summary, ensure_ascii=False, indent=2))
+            s = report["summary"]
+            m = s["metrics"]
+            print(
+                f"[EasyBOM] Benchmark：{s['scoredCases']}/{s['cases']} 案例完成，"
+                f"TP {m['tp']} / FP {m['fp']} / FN {m['fn']}"
+                + (f"，报告已写入 {args.output}" if args.output else ""),
+                file=sys.stderr,
+            )
+            return 0 if s["errorCases"] == 0 else 2
+
+        if sub == "report":
+            input_path = Path(args.input)
+            if not input_path.exists():
+                print(f"[EasyBOM] 找不到结果文件：{input_path}", file=sys.stderr)
+                return 1
+            data = _json.loads(input_path.read_text(encoding="utf-8"))
+            out = write_report(data, args.output)
+            print(f"[EasyBOM] Benchmark 报告已生成：{out}")
+            return 0
+
+        if sub == "compare":
+            b_path, c_path = Path(args.baseline), Path(args.current)
+            for p in (b_path, c_path):
+                if not p.exists():
+                    print(f"[EasyBOM] 找不到结果文件：{p}", file=sys.stderr)
+                    return 1
+            baseline = _json.loads(b_path.read_text(encoding="utf-8"))
+            current = _json.loads(c_path.read_text(encoding="utf-8"))
+            diff = compare_reports(baseline, current)
+            if args.output:
+                out = Path(args.output)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if out.suffix.lower() == ".json":
+                    out.write_text(_json.dumps(diff, ensure_ascii=False, indent=2), encoding="utf-8")
+                else:
+                    out.write_text(compare_markdown(diff), encoding="utf-8")
+                print(f"[EasyBOM] 对比报告已生成：{out}")
+            else:
+                print(compare_markdown(diff))
+            if args.fail_on_regression and diff.get("hasRegression"):
+                return 1
+            return 0
+
     if args.command == "fix":
+        import hashlib
+        import json as _json
         from .fixplan import build_fix_plan, fix_change_record, fixed_bom_csv
 
-        items = load_bom(args.bom)
-        issues = audit_items(items, rule_pack=getattr(args, "rule_pack", "") or "")
-        plan = build_fix_plan(items, issues)
-        out = Path(args.output) if args.output else Path(args.bom).with_suffix(".fixed.csv")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(fixed_bom_csv(items, plan), encoding="utf-8-sig")
-        if getattr(args, "record", None):
-            import json as _json
+        source_path = Path(args.bom)
+        items = load_bom(source_path)
+        source_bytes = source_path.read_bytes() if source_path.exists() else b""
+        source_hash = hashlib.sha256(source_bytes).hexdigest() if source_bytes else ""
+        selected = [x.strip() for x in str(getattr(args, "select", "") or "").split(",") if x.strip()] or None
 
-            record = fix_change_record(items, plan, source=str(args.bom))
+        if getattr(args, "apply_plan", None):
+            plan_path = Path(args.apply_plan)
+            if not plan_path.exists():
+                print(f"[EasyBOM] 找不到修复计划：{plan_path}", file=sys.stderr)
+                return 1
+            plan = _json.loads(plan_path.read_text(encoding="utf-8"))
+            planned_hash = str(plan.get("sourceHash") or "")
+            if planned_hash and source_hash and planned_hash != source_hash and not getattr(args, "force", False):
+                print("[EasyBOM] 源 BOM 与修复计划生成时不一致；请重新用 fix --preview --plan 生成计划，"
+                      "或确认后加 --force 强制应用。", file=sys.stderr)
+                return 2
+        else:
+            issues = audit_items(items, rule_pack=getattr(args, "rule_pack", "") or "")
+            plan = build_fix_plan(items, issues)
+
+        if selected is not None:
+            for action in plan.get("actions") or []:
+                if action.get("kind") == "auto":
+                    action["selected"] = action.get("changeId") in selected
+
+        if getattr(args, "plan", None):
+            plan_path = Path(args.plan)
+            plan_path.parent.mkdir(parents=True, exist_ok=True)
+            plan_to_write = {
+                **plan,
+                "source": str(source_path),
+                "sourceHash": source_hash,
+                "generatedAt": __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            plan_path.write_text(_json.dumps(plan_to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[EasyBOM] 修复计划已导出：{plan_path}")
+
+        if getattr(args, "preview", False) or (getattr(args, "plan", None) and not getattr(args, "apply_plan", None) and not args.output):
+            print(f"[EasyBOM] 修复预览：{plan.get('summary')}")
+            for action in plan.get("actions") or []:
+                if action.get("kind") == "auto":
+                    mark = "☑" if action.get("selected", True) else "☐"
+                    print(f"  {mark} {action.get('changeId')} · {action.get('designator')} · {action.get('field')}: "
+                          f"{action.get('from')} → {action.get('to')}（{action.get('ruleTitle') or action.get('rule')}，低风险）")
+            return 0
+
+        out = Path(args.output) if args.output else source_path.with_suffix(".fixed.csv")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        csv_text = fixed_bom_csv(items, plan, selected_ids=selected)
+        out.write_text(csv_text, encoding="utf-8")
+        if getattr(args, "record", None):
+            record = fix_change_record(items, plan, source=str(args.bom), selected_ids=selected, result_csv=csv_text)
             record_path = Path(args.record)
             record_path.parent.mkdir(parents=True, exist_ok=True)
             record_path.write_text(_json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"[EasyBOM] 修改记录已导出：{record_path}")
-        print(f"[EasyBOM] 修复计划：{plan['summary']}")
-        for action in plan["actions"]:
-            if action["kind"] == "auto":
-                print(f"  自动 · {action['designator']} · {action['field']}: {action['from']} → {action['to']}")
-        print(f"[EasyBOM] 修订 BOM 已导出：{out}")
+        applied = 0
+        print(f"[EasyBOM] 修复计划：{plan.get('summary')}")
+        for action in plan.get("actions") or []:
+            if action.get("kind") == "auto":
+                if selected is not None and action.get("changeId") not in selected:
+                    continue
+                applied += 1
+                print(f"  自动 · {action.get('changeId')} · {action.get('designator')} · {action.get('field')}: "
+                      f"{action.get('from')} → {action.get('to')}")
+        print(f"[EasyBOM] 修订 BOM 已导出：{out}（应用自动修复 {applied} 项）")
+        return 0
+
+    if args.command == "undo":
+        import json as _json
+        from .fixplan import undo_fix_items
+
+        record_path = Path(args.record)
+        input_path = Path(args.input)
+        if not record_path.exists():
+            print(f"[EasyBOM] 找不到修改记录：{record_path}", file=sys.stderr)
+            return 1
+        if not input_path.exists():
+            print(f"[EasyBOM] 找不到修订 BOM：{input_path}", file=sys.stderr)
+            return 1
+        record = _json.loads(record_path.read_text(encoding="utf-8"))
+        items = load_bom(input_path)
+        result = undo_fix_items(items, record)
+        out = Path(args.output) if args.output else input_path.with_suffix(".restored.csv")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        from .fixplan import _items_to_csv
+
+        out.write_text(_items_to_csv(result["items"]), encoding="utf-8")
+        if args.json:
+            summary = {k: v for k, v in result.items() if k != "items"}
+            print(_json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            print(f"[EasyBOM] {result['summary']}")
+            for c in result["conflicts"]:
+                print(f"  冲突 · {c['designator']} · {c['field']}：当前 {c.get('current')!r}，"
+                      f"修订前 {c['before']!r}，修订后 {c['after']!r}（{c['reason']}）")
+            print(f"[EasyBOM] 恢复 BOM 已导出：{out}")
         return 0
 
     if args.command == "product":

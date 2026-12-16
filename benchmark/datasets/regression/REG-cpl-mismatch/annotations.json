@@ -1,0 +1,50 @@
+{
+  "findings": [
+    {
+      "rule_id": "bom_missing_in_cpl",
+      "designators": [
+        "R2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "应贴位号未出现在贴片坐标"
+    },
+    {
+      "rule_id": "bom_missing_in_cpl",
+      "designators": [
+        "U1"
+      ],
+      "label": "confirmed_defect",
+      "reason": "应贴位号未出现在贴片坐标"
+    },
+    {
+      "rule_id": "cpl_missing_in_bom",
+      "designators": [
+        "U99"
+      ],
+      "label": "confirmed_defect",
+      "reason": "坐标文件多出位号"
+    },
+    {
+      "rule_id": "invalid_rotation",
+      "designators": [
+        "C2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "角度 abc 非法"
+    },
+    {
+      "rule_id": "invalid_layer",
+      "designators": [
+        "C2"
+      ],
+      "label": "confirmed_defect",
+      "reason": "层别 Middle 非法"
+    },
+    {
+      "rule_id": "assembly_qty_mismatch",
+      "designators": [],
+      "label": "confirmed_defect",
+      "reason": "应贴位号数与 CPL 唯一 位号数不一致"
+    }
+  ]
+}
