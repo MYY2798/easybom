@@ -12,7 +12,7 @@ import threading
 import pytest
 
 from easybom.ask import local_answer
-from easybom.fixplan import apply_fix_plan, build_fix_plan, fixed_bom_csv
+from easybom.fixplan import apply_fix_plan, build_fix_plan, fix_change_record, fixed_bom_csv
 from easybom.gate import evaluate_gate, gate_markdown
 from easybom.io import load_bom
 from easybom.model import BomItem
@@ -89,6 +89,11 @@ def test_fix_plan_auto_fixes_quantity_and_category_and_exports_bom():
     rows = list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
     r1 = next(r for r in rows if r["位号"] == "R1")
     assert r1["数量"] == "2" and r1["分类"] == "电阻"
+    record = fix_change_record(items, plan, source="demo.csv")
+    assert record["source"] == "demo.csv" and record["autoFixed"] == plan["autoFixable"]
+    assert any(f["designator"] == "R1" and f["field"] == "quantity"
+               and f["before"] == "2pcs" and f["after"] == "2" for f in record["autoFixes"])
+    assert "原 BOM" in record["note"] and "恢复" in record["note"]
 
 
 def test_product_bom_merges_boards_extras_and_variants(tmp_path):
@@ -213,6 +218,10 @@ def test_server_rule_pack_fix_export_and_ask_endpoints():
         with urllib.request.urlopen(base + "/api/export/fixed.csv", timeout=10) as resp:
             fixed = list(csv.DictReader(io.StringIO(resp.read().decode("utf-8-sig"))))
         assert next(r for r in fixed if r["位号"] == "R1")["数量"] == "2"
+        with urllib.request.urlopen(base + "/api/export/fix-record.json", timeout=10) as resp:
+            record = json.loads(resp.read().decode("utf-8"))
+        assert record["autoFixed"] >= 1
+        assert any(f["designator"] == "R1" and f["field"] == "quantity" for f in record["autoFixes"])
 
         ask_req = urllib.request.Request(base + "/api/ask",
                                          data=json.dumps({"question": "U1 有什么问题？"}).encode(),
@@ -238,7 +247,7 @@ def test_server_rule_pack_fix_export_and_ask_endpoints():
         assert off["rulePack"]["name"] == "" and not any(i["rule"].startswith("pack:") for i in off["issues"])
         with urllib.request.urlopen(base + "/", timeout=10) as resp:
             page = resp.read().decode("utf-8")
-        assert 'id="askInput"' in page and 'id="expFixed"' in page and 'id="rulePack"' in page and 'id="writeEda"' in page and 'id="importPack"' in page
+        assert 'id="askInput"' in page and 'id="expFixed"' in page and 'id="expFixRecord"' in page and 'id="rulePack"' in page and 'id="writeEda"' in page and 'id="importPack"' in page
     finally:
         httpd.shutdown()
         httpd.server_close()

@@ -282,3 +282,15 @@
 - 技术进度（缺陷注入器补齐 25/25）：`tools/inject_defects.py` 新增 7 条离线规则注入——board1 H2 料号改纯系列名 `HDR`（`mpn_series_only`）、MIC1 数量改 0 且不标 DNP（`zero_qty_unmarked`）；board2 U1 同时清空制造商料号与供应商料号（`purchase_key_missing`）、R2 清空料号保留普通阻值名称（`param_spec_missing`）；board3 R7 装配状态写 `DNP`（`dnp_marked`）；board4 C82 名称改「10uF 电解电容」且无极性标注（`polarity_note_missing`）；board5 R790 补「替代料」列填替代型号且无条件说明（`alternative_missing_condition`）。五板方案共 38 条改动，声明规则并集覆盖全部 25 条离线规则。
 - 关键决策：扩展列（`装配状态`、`替代料` 等）只在方案确实用到时补到副本表尾，并在 manifest 记录 `added_columns` 便于修复脚本还原；`Value` 列沿用旧行为；`RULE_LEVEL` 同步修正 `missing_manufacturer_pn`、`designator_gap` 为 Info 并补 `purchase_key_missing`，与 `RULESET_LEVELS` 对齐。
 - 测试结果：新增「五板方案并集覆盖全部离线规则且分级一致」「扩展列按需补列且副本可解析」两条回归；`tests/test_inject_defects.py` 6 passed；五板注入实测声明规则全部逐条命中（含目标位号进入对应 issue），原始板文件未改动。全量 `247 passed`（本地 Windows，pytest 49s）。
+
+## v0.5.0：评估文档首批可靠性增强（2026-12-16）
+
+- 背景：按《EasyBOM 项目深度评估与改进方案》优先处理“可靠性与生产文件一致性”，不扩展自研 DFM/仿真/自动选料。
+- 技术进度（BOM↔CPL）：新增 `easybom/cpl.py`，支持 CSV/XLSX 坐标文件解析（位号 + X/Y 必填，层别/角度/封装可选）、BOM 器件角色分类（SMT / DNP / 选装 / 手焊直插 / 测试点结构件 / 零数量，跳过项按原因计数），并实现 10 条一致性规则：`bom_missing_in_cpl`、`cpl_missing_in_bom`、`duplicate_cpl_ref`、`dnp_in_cpl`、`variant_mismatch`、`invalid_coordinate`、`invalid_rotation`、`invalid_layer`、`cpl_package_mismatch`、`assembly_qty_mismatch`；新增 CLI `cpl-check`（别名 `cpl`，支持 Markdown/JSON 输出与 `--strict` 退出码），新增服务端 `POST /api/cpl-check` 和审计台页面「生产文件一致性」面板。
+- 技术进度（AI 复核）：`summarize_batched` 改为动态分批（默认每批 ≤12 条 + 6000 字符提示词预算 + 30 批上限 + 4096 输出预算）；新增 `validate_audit_reply` 校验八列表格与 `finish_reason=length` 截断，失败同厂商放大额度重试一次后切备选/回退；`parse_audit_table` 兼容模型漏写行首 `|` 的情况；服务端默认分批参数同步为 12/30。
+- 技术进度（供应链透明度）：`LcscProvider.coverage(total_parts)` 返回核实/查无此料/失败/额度跳过/未核对/覆盖率百分比/数据时间等状态拆分；状态行追加「覆盖率 P%」；`/api/audit*` 的 `supply.coverage` 返回该结构，兼容原有状态行断言。
+- 技术进度（修复追溯与 R/C/L）：`fixplan.fix_change_record` 生成修复修改记录 JSON，CLI `fix --record`、服务端 `GET /api/export/fix-record.json`、页面「导出修改记录」均可导出（自动修复前后值/规则/行号 + 人工项数量）；`rules.py` 扩充电阻 `4R7`/`0R` 与电感 `10uH`/`4R7`/`100nH`/`2.2mH` 归一，减少备注与参数等价误报并保留真实不一致告警。
+- 关键决策：CPL 检查按“辅助核对生产文件”定位，不判断坐标是否在板框内或角度方向；手焊件/测试点按原因跳过并计数，避免误报；新增 `cases/cpl_demo.csv` 与 `cases/cpl_demo_mismatch.csv` 用于复现。
+- 测试结果：新增 `tests/test_cpl.py` 7 条、AI 校验/动态分批 4 条、供应链覆盖率 2 条、服务端页面与 `/api/cpl-check` 2 条、R/C/L 归一 3 条；全量 `265 passed`（本地 Windows，pytest 51.63s）；CLI 实测 `cpl-check` 正常/异常样例与 JSON/Markdown 输出通过。
+- 版本/文档：版本升到 v0.5.0（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `build/easybom_v0.5.0.eext` 并复制到 `release/easybom_v0.5.0.eext`；README 同步 v0.5 能力（CPL 一致性、修复修改记录、R/C/L 归一）、命令与测试数字 265 passed。
+- 遗留问题（未在本轮实现）：真实工程人工标注的准确率/误报率/漏报率 Benchmark、修复事务记录/恢复、点击问题定位 EDA 器件、R/C/L 参数与采购料号交叉核对、Windows 一键安装包，以及 v0.6–v1.0 其余路线图项。

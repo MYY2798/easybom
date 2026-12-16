@@ -114,6 +114,11 @@ PAGE_HTML = """<!doctype html>
   .supplybar label{display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600}
   .supplyline{margin:-2px 0 14px;padding:9px 12px;border:1px solid #cfe0ff;background:#f7fbff;
               border-radius:8px;font-size:12.5px;color:#1f3b66}
+  /* 生产文件一致性：BOM ↔ 坐标文件（CPL）按需上传，不阻塞原有审计流程 */
+  .cplbox{margin:0 0 14px;padding:10px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fff}
+  .cplbox .cplout{margin-top:6px;font-size:12.5px}
+  .cplbox table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .cplbox th,.cplbox td{padding:5px 8px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
   .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;
         background:#eef4ff;color:var(--accent);border:1px solid #cfe0ff}
   #toast{position:fixed;right:18px;bottom:18px;background:#1f2328;color:#fff;padding:10px 14px;
@@ -237,6 +242,16 @@ PAGE_HTML = """<!doctype html>
       <div class="stat info"><div class="k">Info</div><div class="v" id="s-info">0</div></div>
     </div>
     <div class="supplyline" id="supplyLine" style="display:none"></div>
+    <div class="cplbox" id="cplBox">
+      <div class="row" style="margin-bottom:0">
+        <b>生产文件一致性 · BOM ↔ 贴片坐标（CPL）</b>
+        <span class="muted">可选：上传 EDA 导出的坐标文件，核对漏贴、多贴、DNP 误贴与坐标字段</span>
+        <span class="grow"></span>
+        <button id="pickCpl">选择坐标文件</button>
+        <input id="cplFile" type="file" accept=".csv,.xlsx,.xls" hidden>
+      </div>
+      <div id="cplOut" class="cplout muted">上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。</div>
+    </div>
 
     <div class="tabs">
       <div class="tab on" data-tab="issues">问题清单</div>
@@ -275,6 +290,7 @@ PAGE_HTML = """<!doctype html>
         <div id="fixList" class="fixlist"></div>
         <div class="row">
           <button id="expFixed">导出修订 BOM（应用自动修复）</button>
+          <button id="expFixRecord">导出修改记录</button>
           <button id="writeEda" style="display:none" title="仅在嘉立创 EDA 扩展内可用：把自动推断出的分类写回原理图器件属性">写回 EDA（分类）</button>
           <span class="muted">只修确定性字段；写回仅改 EDA 器件「分类」属性，数量请在工程内确认</span>
         </div>
@@ -311,7 +327,7 @@ PAGE_HTML = """<!doctype html>
 
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
-            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'' };
+            mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 
@@ -347,6 +363,53 @@ async function handle(resp){
     await runWebAi();
   }
 }
+/* 生产文件一致性：上传 CPL 坐标文件，基于当前 BOM 审计结果做位号/应贴/坐标字段核对 */
+async function runCplFile(file){
+  const out = $('cplOut');
+  if(!out) return;
+  out.className = 'cplout muted';
+  out.textContent = '正在核对 ' + file.name + ' …';
+  const resp = await fetch('/api/cpl-check?name=' + encodeURIComponent(file.name), {
+    method:'POST', body: await file.arrayBuffer()
+  });
+  let data;
+  try { data = await resp.json(); } catch(e){ out.textContent = '坐标文件核对失败：服务返回异常'; return; }
+  if(!resp.ok || data.error){ out.textContent = '坐标文件核对失败：' + (data.error || resp.status); return; }
+  S.cpl = data;
+  renderCpl();
+}
+function renderCpl(){
+  const out = $('cplOut');
+  const d = S.cpl;
+  if(!out || !d) return;
+  const c = d.counts || {};
+  const sk = d.skippedReasons || {};
+  const badge = d.ok ? 'Info' : 'Error';
+  let html = '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+    '<span class="badge ' + badge + '">' + (d.ok ? '位号/字段一致' : '发现不一致') + '</span>' +
+    '<span>应贴位号 ' + d.smtExpected + ' · CPL 唯一位号 ' + d.cplUnique + ' · 匹配 ' + d.matched + '</span>' +
+    '<span class="muted">Error ' + (c.Error||0) + ' · Warning ' + (c.Warning||0) + ' · Info ' + (c.Info||0) + '</span>' +
+    '<span class="muted">已跳过：DNP ' + (sk.dnp||0) + ' · 手焊/直插 ' + (sk.throughHole||0) +
+    ' · 测试点/结构件 ' + (sk.testOrMechanical||0) + ' · 选装 ' + (sk.optional||0) + '</span>' +
+    '</div>';
+  const issues = d.issues || [];
+  if(issues.length){
+    html += '<div style="max-height:210px;overflow:auto;margin-top:6px"><table><thead><tr>' +
+      '<th style="width:70px">级别</th><th style="width:80px">位号</th><th>问题</th><th style="width:240px">建议</th>' +
+      '</tr></thead><tbody>';
+    for(const it of issues){
+      html += '<tr><td><span class="badge ' + esc(it.level) + '">' + esc(it.level) + '</span></td>' +
+        '<td class="mono">' + esc((it.designators||[]).join(', ') || '—') + '</td>' +
+        '<td>' + esc(it.message||'') + '</td><td class="muted">' + esc(it.suggestion||'') + '</td></tr>';
+    }
+    html += '</tbody></table></div>';
+  }else{
+    html += '<div style="margin-top:6px">没有发现位号/坐标字段异常（' + esc(d.cpl || 'CPL') + '）。</div>';
+  }
+  if(d.skippedRows) html += '<div class="muted" style="margin-top:4px">坐标文件有空位号行已跳过：' + d.skippedRows + ' 行</div>';
+  out.className = 'cplout';
+  out.innerHTML = html;
+}
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
   S.data = data; S.collapsed.clear();
@@ -358,6 +421,13 @@ function apply(data){
   S.lcsc = !!sp.enabled;
   $('lcscToggle').checked = !!sp.enabled;
   $('supplybar').classList.toggle('on', !!sp.enabled);
+  // 每次重新审计 BOM 后，旧的坐标核对结果作废，等待用户重新上传 CPL
+  S.cpl = null;
+  if($('cplBox')){
+    $('cplBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
+    $('cplOut').className = 'cplout muted';
+    $('cplOut').textContent = '上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。';
+  }
   if(sp.enabled && sp.status){
     $('supplyLine').textContent = sp.status;
     $('supplyLine').style.display = 'block';
@@ -613,6 +683,8 @@ $('expMd').onclick = () => {
 /* ---------- 交互 ---------- */
 $('drop').onclick = () => $('file').click();
 $('file').onchange = (e) => { if(e.target.files[0]) runFile(e.target.files[0]); };
+$('pickCpl').onclick = () => $('cplFile').click();
+$('cplFile').onchange = (e) => { const f = e.target.files[0]; if(f) runCplFile(f); e.target.value = ''; };
 ['dragenter','dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('hover'); }));
 ['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('hover'); }));
 $('drop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) runFile(f); });
@@ -1088,6 +1160,17 @@ $('expFixed').onclick = async () => {
     const stem = (S.data.source || 'bom').replace(/\\.[^.]+$/, '');
     download(stem + '_修订.csv', text);
     toast('已导出修订 BOM（自动修复 ' + ((S.data.fix || {}).autoFixable || 0) + ' 项）');
+  }catch(e){ toast('导出失败：' + e); }
+};
+$('expFixRecord').onclick = async () => {
+  if(!S.data){ toast('先做一次审计'); return; }
+  try{
+    const resp = await fetch('/api/export/fix-record.json');
+    if(!resp.ok){ toast('还没有可导出的修改记录'); return; }
+    const obj = await resp.json();
+    const stem = (S.data.source || 'bom').replace(/\\.[^.]+$/, '');
+    download(stem + '_修改记录.json', JSON.stringify(obj, null, 2));
+    toast('已导出修改记录（自动修复 ' + (obj.autoFixed || 0) + ' 项）');
   }catch(e){ toast('导出失败：' + e); }
 };
 $('rulePack').onchange = async (e) => {

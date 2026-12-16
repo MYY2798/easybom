@@ -1,0 +1,5 @@
+﻿Designator,Mid X,Mid Y,Layer,Rotation,Footprint
+R1,12.5,20.0,Top,0,0603
+C1,24.5,20.0,Top,0,0603
+C2,30.5,20.0,Middle,abc,0805
+U99,70.0,40.0,Top,0,SOT-23

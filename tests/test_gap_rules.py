@@ -247,3 +247,30 @@ def test_dnp_row_with_quantity_one_still_recorded():
                  category="电容", quantity=1, assembly_status="dnp")
     assert "dnp_marked" in _rules([item])
 
+
+
+# ---------- 电感/电阻参数标准化（R/C/L 交叉核对基础） ----------
+
+def test_inductor_comment_value_units_are_normalized():
+    same = _item(["L1"], comment="10uH", value="10000nH", footprint="IND-0603",
+                 category="电感", mpn="IND-10U")
+    assert "comment_value_mismatch" not in _rules([same])
+    # 4R7 这种 R 位小数写法在电感里表示 4.7uH，等价于 4700nH
+    r_notation = _item(["L2"], comment="4R7", value="4.7uH", footprint="IND-0603",
+                       category="电感", mpn="IND-4U7")
+    assert "comment_value_mismatch" not in _rules([r_notation])
+
+
+def test_inductor_comment_value_reports_real_mismatch():
+    mismatch = _item(["L3"], comment="10uH", value="4.7uH", footprint="IND-0603",
+                     category="电感", mpn="IND-10U")
+    assert "comment_value_mismatch" in _rules([mismatch])
+
+
+def test_resistor_r_notation_is_equivalent_to_decimal_ohm():
+    same = _item(["R1"], comment="4R7", value="4.7Ω", footprint="R0603",
+                 category="电阻", mpn="RES-4R7")
+    assert "comment_value_mismatch" not in _rules([same])
+    mismatch = _item(["R2"], comment="4R7", value="47Ω", footprint="R0603",
+                     category="电阻", mpn="RES-4R7")
+    assert "comment_value_mismatch" in _rules([mismatch])

@@ -599,3 +599,27 @@ def test_supply_toggle_requires_stored_bom_text(base_url, tmp_path, monkeypatch)
         _post(base_url + "/api/supply", json.dumps({"enabled": True}).encode("utf-8"))
     assert exc.value.code == 400
     assert "重新拖一次文件" in exc.value.read().decode("utf-8")
+
+
+def test_page_has_cpl_consistency_panel(base_url):
+    with urllib.request.urlopen(base_url + "/", timeout=10) as resp:
+        html = resp.read().decode("utf-8")
+    assert "生产文件一致性" in html
+    assert "选择坐标文件" in html
+    assert "/api/cpl-check" in html
+
+
+def test_cpl_check_requires_current_bom_then_returns_consistency(base_url):
+    cpl_text = "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\nR1,1,2,Top,0,R0402\n"
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(base_url + "/api/cpl-check?name=cpl.csv", cpl_text.encode("utf-8"), content_type="text/csv")
+    assert exc.value.code == 400
+
+    bom_text = "位号,备注,值,封装,数量,分类\nR1,10kΩ,10kΩ,R0402,1,电阻\nR2,10kΩ,10kΩ,R0402,1,电阻\n"
+    _post(base_url + "/api/audit", json.dumps({"bomText": bom_text, "name": "demo.csv"}).encode("utf-8"))
+    status, data = _post(base_url + "/api/cpl-check?name=cpl.csv", cpl_text.encode("utf-8"),
+                         content_type="text/csv")
+    assert status == 200
+    assert data["ok"] is False
+    assert data["smtExpected"] == 2 and data["matched"] == 1
+    assert any(i["rule"] == "bom_missing_in_cpl" and "R2" in i["designators"] for i in data["issues"])

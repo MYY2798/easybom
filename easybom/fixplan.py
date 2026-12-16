@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import csv
 import re
+from datetime import datetime
 from io import StringIO
 from typing import Any, Dict, List
 
@@ -178,3 +179,41 @@ def fixed_bom_csv(items: List[BomItem], plan: Dict[str, Any]) -> str:
             item.alternative,
         ])
     return "\ufeff" + buffer.getvalue()
+
+
+def fix_change_record(items: List[BomItem], plan: Dict[str, Any], source: str = "") -> Dict[str, Any]:
+    """生成修复修改记录（可追溯、可回退）：只记录动作与前后值，不改原 BOM。
+
+    EasyBOM 的修订始终导出为独立 CSV，原 BOM/EDA 工程不被写回；
+    因此“恢复”就是继续使用原 BOM 或重新从 EDA 导出，本记录用于交接与复核。
+    """
+    auto_fixes: List[Dict[str, Any]] = []
+    for action in plan.get("actions") or []:
+        if action.get("kind") != "auto":
+            continue
+        idx = action.get("index")
+        row = action.get("row")
+        if row in (None, "", 0) and isinstance(idx, int) and 0 <= idx < len(items):
+            row = items[idx].row_number
+        auto_fixes.append({
+            "designator": action.get("designator") or "",
+            "row": row or 0,
+            "rule": action.get("rule") or "",
+            "ruleTitle": action.get("ruleTitle") or "",
+            "field": action.get("field") or "",
+            "before": action.get("from") or "",
+            "after": action.get("to") or "",
+            "message": action.get("message") or "",
+        })
+    return {
+        "schema": 1,
+        "source": source,
+        "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "totalRows": len(items),
+        "autoFixed": len(auto_fixes),
+        "manualRemaining": int(plan.get("manual") or 0),
+        "summary": plan.get("summary") or "",
+        "autoFixes": auto_fixes,
+        "note": "原 BOM 与 EDA 工程不会被修改；修订 CSV 是独立导出文件。"
+                "放弃修订时继续使用原 BOM 即可恢复，本记录保留修改前后值便于复核。",
+    }

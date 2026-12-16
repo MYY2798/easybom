@@ -38,16 +38,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.4.0.eext
+#    release/easybom_v0.5.0.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.4.0.eext
+#    产物：build/easybom_v0.5.0.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.4.0.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.0.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -59,7 +59,7 @@ easybom serve --no-open
 
 审计完页面底部是「打样下单清单」：默认只算 1 套（1 块完整板），可选 1/2/3/5/10 套并同步放大本单需求；清单只含本工程要贴的物料（同料合并、剔除不贴/零数量），先给出参考单价、起订量、预计采购量与参考合计（勾选上方供应链校验后显示），再一键跳转立创商城 BOM 配单页或导出对应套数的下单 BOM。
 
-三档模式下面还有一个独立的**供应链校验开关**（默认关闭）：勾上「联网核对立创商城」后，本次审计会实时查库存、价格、交期、生命周期、RoHS、封装与替代料数（免账号、免 Key），结果区顶部显示「已核对 X / 未核对 Y」；取消勾选立刻回到纯离线。匿名额度用完（立创返回 411）时会自动停查并保留本机缓存 24 小时，重跑自动续查，不误报。
+三档模式下面还有一个独立的**供应链校验开关**（默认关闭）：勾上「联网核对立创商城」后，本次审计会实时查库存、价格、交期、生命周期、RoHS、封装与替代料数（免账号、免 Key），结果区顶部显示「已核对 X / 未核对 Y，覆盖率 P%」，并在接口里返回核实/查无此料/查询失败/额度跳过/未核对拆分与数据时间；取消勾选立刻回到纯离线。匿名额度用完（立创返回 411）时会自动停查并保留本机缓存 24 小时，重跑自动续查，不误报。
 
 > 说明：模式 ② 不再需要复制提示词或粘贴回复。没有配置 API Key 时，程序会驱动本机已安装的 Edge/Chrome 打开 DeepSeek 网页版，自动发送提示词、等待回复并把八列表解析回页面（首次登录态保存在本机 `%APPDATA%\easybom\web_profile`，不写入仓库）；已配置 API Key 时直接调用模型，速度和稳定性更好，按量计费约几分钱一次。Linux 等没有 Edge/Chrome 的机器需先执行 `python -m playwright install chromium`。
 
@@ -76,6 +76,16 @@ easybom serve --no-open
 ![AI 审计表与页头](docs/shots/eda-ai-table.png)
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
+
+
+### v0.5 可靠性增强（BOM↔坐标一致性 / AI 输出校验 / 供应链覆盖率）
+
+- **BOM ↔ 贴片坐标（CPL）一致性检查**：审计完任意 BOM 后，页面结果区顶部多了「生产文件一致性」面板，上传 EDA 导出的坐标文件（CSV/XLSX，需含位号 + X/Y 列）即可核对，不用重新审计 BOM；也可用命令行 `easybom cpl-check bom.csv cpl.csv -o report.md`（`.json` 输出结构化结果，`--strict` 有 Error 时返回退出码 1）。检查 `bom_missing_in_cpl`、`cpl_missing_in_bom`、`duplicate_cpl_ref`、`dnp_in_cpl`、`variant_mismatch`、`invalid_coordinate`、`invalid_rotation`、`invalid_layer`、`cpl_package_mismatch`、`assembly_qty_mismatch`，并按 DNP/选装/手焊直插/测试点结构件/零数量如实统计跳过项；不判断坐标是否在板框内或角度方向是否正确。
+- **AI 复核更稳**：单独大批量复核改为动态分批（默认每批上限 12 条 + 提示词字符预算，输出预算 4096 tokens，覆盖上限 30 批）；每批回复做八列表格与 `finish_reason=length` 截断校验，校验失败同厂商放大额度重试一次，仍失败切备选/回退本地摘要，并明确提示哪些批次未包含。
+- **供应链覆盖率透明**：立创商城实时核对返回覆盖率与状态拆分（实查/缓存/核实/查无此料/查询失败/额度跳过/未核对/数据时间），状态行保留原有“已核对/未核对”信息并追加覆盖率百分比。
+- **修复可追溯**：`easybom fix --record 记录.json` 与页面「导出修改记录」生成 JSON 修改记录（自动修复项的位号/行号/规则/字段/修改前后值 + 人工项数量），并明确说明原 BOM 不会被改写、放弃修订继续使用原 BOM 即可恢复。
+- **R/C/L 参数归一扩展**：电阻支持 `4R7`/`0R` 写法，电感支持 `10uH`/`4R7`/`100nH`/`2.2mH` 等写法归一，备注与参数值等价时不再误报，真实不一致继续报 `comment_value_mismatch`。
+- **示例**：`cases/cpl_demo.csv`（与 `cases/clean_minimal_board.csv` 一致）和 `cases/cpl_demo_mismatch.csv`（缺 R2/U1、多 U99、坐标字段异常）可直接试跑。
 
 ### v0.4 团队增强（规则包 / 一键修复 / 整机 BOM / CI 门禁 / 追问）
 
@@ -98,6 +108,7 @@ easybom serve --no-open
 - 可选供应链核对（默认关闭）：`--lcsc` 或审计台页面的「供应链校验：联网核对立创商城」开关实时查立创商城（库存/价格/生命周期/RoHS/封装/替代料，免账号；受商城匿名额度限制时自动熔断+本机缓存断点续查），`--catalog` 用本地目录离线复现；
 - 报告标注生成时间、规则集版本、输入文件与模型状态，便于复核结论来源；
 - Markdown 文本、Word（.docx）与自包含 HTML（.html）三种排版报告；
+- **BOM ↔ 贴片坐标一致性检查**（页面按需上传 CPL 或 CLI `cpl-check`）：位号缺失/多余/重复、DNP/选装误贴、坐标/角度/层别可解析性、封装明显冲突与应贴数量一致；手焊/测试点等跳过并计数；不判断板框内位置与旋转方向；
 - 可复现 CLI 命令与测试案例。
 
 ### 本项目不做
@@ -115,7 +126,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 跑离线回归测试，预期 245 passed
+# 跑离线回归测试，预期 265 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -158,7 +169,9 @@ python -m easybom audit-project 工程.eprj3 -o output/board_audit.docx
 python -m easybom audit-project 甲.eprj3 乙.eprj3 -o output/reports --format docx
 
 # v0.4：导出修订 BOM（应用自动修复）/ 整机 BOM / CI 门禁
-python -m easybom fix cases/problem_board.csv -o output/problem_fixed.csv
+python -m easybom cpl-check cases/clean_minimal_board.csv cases/cpl_demo.csv -o output/cpl_demo.md
+python -m easybom cpl-check cases/clean_minimal_board.csv cases/cpl_demo_mismatch.csv -o output/cpl_demo.json --strict
+python -m easybom fix cases/problem_board.csv -o output/problem_fixed.csv --record output/problem_fixed_record.json
 python -m easybom product output/product.json --variant standard -o output/product_bom.csv
 python -m easybom gate cases/clean_minimal_board.csv cases/problem_board.csv --fail-level error --rule-pack strict --json
 ```
@@ -340,7 +353,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`247 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`265 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
 
 ## 复现说明
 
@@ -352,7 +365,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 245 passed
+pytest -q                      # 预期 265 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

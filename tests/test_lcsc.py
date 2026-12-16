@@ -343,3 +343,45 @@ def test_cli_lcsc_flag_uses_realtime_provider(tmp_path, monkeypatch):
     assert "供应链校验：已启用（来源 立创商城实时查询" in text
     assert "实查 15" in text
     assert (tmp_path / "cfg" / "lcsc_cache.json").is_file()
+
+def test_coverage_reports_percent_and_state_breakdown(tmp_path, monkeypatch):
+    fake = FakeLcsc({"C25804": [_product()]})
+    provider = _provider(tmp_path, fake, monkeypatch)
+    provider.lookup("C25804")
+    provider.lookup("C999")
+
+    cov = provider.coverage(4)
+    assert cov["total"] == 4 and cov["checked"] == 2
+    assert cov["verified"] == 1 and cov["notFound"] == 1
+    assert cov["failed"] == 0 and cov["unchecked"] == 2
+    assert cov["coveragePercent"] == 50
+    assert "覆盖率 50%" in provider.status_line(4)
+    provider.close()
+
+
+def test_coverage_tracks_cached_not_found_and_quota_skips(tmp_path, monkeypatch):
+    fake = FakeLcsc({"C25804": [_product()]}, quota_after=2)
+    provider = _provider(tmp_path, fake, monkeypatch)
+    provider.lookup("C25804")
+    provider.lookup("C999")          # 第二次真实查询查无此料并进入缓存
+    try:
+        provider.lookup("C2000")     # 撞额度，记 quota_hits
+    except LcscQuotaExceeded:
+        pass
+    try:
+        provider.lookup("C2001")     # 额度冷却期内直接跳过
+    except LcscQuotaExceeded:
+        pass
+    cov = provider.coverage(5)
+    assert cov["quotaLimited"] is True
+    assert cov["skippedByQuota"] == 1
+    assert cov["notFound"] == 1
+    assert "覆盖率" in provider.status_line(5)
+    provider.close()
+
+    fake.quota_after = None
+    second = _provider(tmp_path, fake, monkeypatch)
+    assert second.lookup("C999") is None   # 命中“查无此料”缓存
+    cov2 = second.coverage(1)
+    assert cov2["cacheHits"] == 1 and cov2["notFound"] == 1 and cov2["verified"] == 0
+    second.close()

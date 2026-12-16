@@ -208,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("bom", help="BOM CSV/XLSX 文件")
     fix.add_argument("-o", "--output", help="修订 BOM 输出路径（默认 <bom>.fixed.csv）")
     fix.add_argument("--rule-pack", help="可选规则包：内置 strict 或自定义 JSON 路径")
+    fix.add_argument("--record", help="可选：把修改记录（JSON，含前后值/规则/行号）写到该路径")
 
     # 整机 BOM：产品清单 JSON → 多板 + 结构件/线材/包装合并
     product = subparsers.add_parser("product", help="按产品清单合成整机 BOM（多板 + 外购件 + 配置变体）")
@@ -228,6 +229,16 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--webhook", help="把摘要 POST 到飞书/钉钉/企业微信/自建 webhook")
     gate.add_argument("--title", default="EasyBOM 门禁", help="webhook 标题")
     _add_supply_args(gate, "供应链目录 JSON（可选）；不传则只跑离线规则")
+
+    # BOM ↔ 贴片坐标一致性：核对位号、应贴/DNP、坐标字段与封装，辅助发现生产文件漏导出/多贴
+    cpl = subparsers.add_parser(
+        "cpl-check", aliases=["cpl"],
+        help="BOM 与贴片坐标文件（CPL）一致性检查：位号、应贴/DNP、坐标/角度/层别、封装",
+    )
+    cpl.add_argument("bom", help="BOM CSV/XLSX 文件")
+    cpl.add_argument("cpl", help="贴片坐标文件 CSV/XLSX（需含位号、X、Y 列）")
+    cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
+    cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
     return parser
 
 
@@ -235,8 +246,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.command in {"cpl-check", "cpl"}:
+        import json as _json
+        from .cpl import check_bom_cpl, cpl_markdown, cpl_result_to_dict, parse_cpl
+
+        bom_path = Path(args.bom)
+        cpl_path = Path(args.cpl)
+        items = load_bom(bom_path)
+        parsed_cpl = parse_cpl(cpl_path)
+        raw_result = check_bom_cpl(items, parsed_cpl)
+        if args.output and Path(args.output).suffix.lower() == ".json":
+            result = cpl_result_to_dict(raw_result, bom_path.name, cpl_path.name)
+            _write_output(_json.dumps(result, ensure_ascii=False, indent=2), args.output)
+        else:
+            _write_output(cpl_markdown(raw_result, bom_path.name, cpl_path.name), args.output)
+        counts = raw_result.get("counts") or {}
+        print(
+            f"[EasyBOM] BOM↔CPL 检查：Error {counts.get('Error', 0)}，"
+            f"Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}",
+            file=sys.stderr,
+        )
+        if args.strict and counts.get("Error", 0) > 0:
+            return 1
+        return 0
+
     if args.command == "fix":
-        from .fixplan import build_fix_plan, fixed_bom_csv
+        from .fixplan import build_fix_plan, fix_change_record, fixed_bom_csv
 
         items = load_bom(args.bom)
         issues = audit_items(items, rule_pack=getattr(args, "rule_pack", "") or "")
@@ -244,6 +279,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = Path(args.output) if args.output else Path(args.bom).with_suffix(".fixed.csv")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(fixed_bom_csv(items, plan), encoding="utf-8-sig")
+        if getattr(args, "record", None):
+            import json as _json
+
+            record = fix_change_record(items, plan, source=str(args.bom))
+            record_path = Path(args.record)
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(_json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[EasyBOM] 修改记录已导出：{record_path}")
         print(f"[EasyBOM] 修复计划：{plan['summary']}")
         for action in plan["actions"]:
             if action["kind"] == "auto":

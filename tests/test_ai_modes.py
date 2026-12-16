@@ -112,3 +112,67 @@ def test_prompt_pack_keeps_rule_constraints():
     assert "定级以规则引擎为准" in pack
     assert "不要推荐替代料" in pack
     assert "| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |" in pack
+def test_validate_audit_reply_checks_format_and_truncation():
+    ok, reason = ai.validate_audit_reply(HEAD + "\n" + SEP + "\n| R1 | 明确错误 | 缺料号 | 空 | — | 无 | 补 | 需核对 |")
+    assert ok and reason == ""
+    bad, reason = ai.validate_audit_reply(HEAD + "\n" + SEP, finish_reason="length")
+    assert not bad and "截断" in reason
+    bad2, reason2 = ai.validate_audit_reply("这块板没问题")
+    assert not bad2 and "八列表格" in reason2
+
+
+def test_batched_retries_truncated_reply_with_larger_budget(monkeypatch):
+    payloads = []
+
+    def fake_providers():
+        return [ai._Provider(label="fake", base_url="http://x", api_key="k", model="m")]
+
+    def fake_request(provider, payload):
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return {"choices": [{"message": {"content": "| R1 | 明确错误 | x |"}, "finish_reason": "length"}]}
+        return {"choices": [{"message": {"content": HEAD + "\n" + SEP +
+                                         "\n| R1 | 明确错误 | 缺料号 | 空 | — | 无 | 补 | 需核对 |"},
+                             "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(ai, "_providers", fake_providers)
+    monkeypatch.setattr(ai, "_request_chat", fake_request)
+
+    result = ai.summarize_batched([_issue()], "demo")
+    assert result.available is True
+    assert len(payloads) == 2
+    assert payloads[0]["max_tokens"] == 4096
+    assert payloads[1]["max_tokens"] > payloads[0]["max_tokens"]
+    assert "R1" in result.summary
+
+
+def test_batched_invalid_reply_falls_back_instead_of_fake_success(monkeypatch):
+    calls = {"n": 0}
+
+    def fake_providers():
+        return [ai._Provider(label="fake", base_url="http://x", api_key="k", model="m")]
+
+    def chatty_request(provider, payload):
+        calls["n"] += 1
+        return {"choices": [{"message": {"content": "看起来没问题，可以下单。"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(ai, "_providers", fake_providers)
+    monkeypatch.setattr(ai, "_request_chat", chatty_request)
+
+    result = ai.summarize_batched([_issue()], "demo")
+    assert result.available is False
+    assert "输出格式" in result.error
+    assert calls["n"] == 2  # 同厂商校验失败只重试一次，仍不合格就回退
+
+
+def test_dynamic_batches_split_by_prompt_char_budget():
+    issues = [
+        AuditIssue(level="Warning", rule="missing_mpn", designators=[f"R{i}"],
+                   message="很长的问题描述" * 80, suggestion="补料号", row_number=i + 2)
+        for i in range(1, 16)
+    ]
+    batches = ai._split_batches(issues, "demo", None, batch_size=12, max_batches=30,
+                                max_prompt_chars=2200)
+    assert sum(len(b) for b in batches) == len(issues)
+    assert len(batches) > 2
+    assert [i for b in batches for i in b] == issues

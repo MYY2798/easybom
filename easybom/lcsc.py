@@ -190,6 +190,8 @@ class LcscProvider:
         # 本次运行统计（写进报告页眉的“供应链校验”行）
         self.fetched = 0
         self.cache_hits = 0
+        self.cache_found = 0
+        self.cache_not_found = 0
         self.failures = 0
         self.not_found = 0
         self.quota_hits = 0
@@ -442,7 +444,12 @@ class LcscProvider:
             self.cache_hits += 1
             self._touch_data_ts(_as_float(cached.get("fetched_at")))
             self._tick(part_number)
-            return self._info_from_entry(key, cached)
+            info = self._info_from_entry(key, cached)
+            if info is None:
+                self.cache_not_found += 1
+            else:
+                self.cache_found += 1
+            return info
 
         # 匿名额度已用完：本次运行不再联网，但缓存命中照常服务
         if time.monotonic() < self._quota_until:
@@ -519,19 +526,53 @@ class LcscProvider:
     def close(self) -> None:
         self._flush(force=True)
 
+    def coverage(self, total_parts: int) -> Dict[str, Any]:
+        """供应链核对覆盖率与状态拆分（给报告/API 用，不额外联网）。
+
+        明确区分：已核实、查无此料、查询失败、额度跳过、未核对；带来源与本机缓存
+        最近数据时间，避免只给一句“已核对 N”看不出到底覆盖了多少。
+        """
+        total = max(0, int(total_parts or 0))
+        checked = min(total, self.fetched + self.cache_hits) if total else self.fetched + self.cache_hits
+        real_found = max(0, self.fetched - self.not_found)
+        verified = real_found + self.cache_found
+        not_found = self.not_found + self.cache_not_found
+        unchecked = max(0, total - (self.fetched + self.cache_hits))
+        pct = round((self.fetched + self.cache_hits) / total * 100) if total else 0
+        updated = ""
+        if self._latest_data_ts:
+            updated = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self._latest_data_ts))
+        return {
+            "source": self.name,
+            "total": total,
+            "checked": checked,
+            "fetched": self.fetched,
+            "cacheHits": self.cache_hits,
+            "verified": verified,
+            "notFound": not_found,
+            "failed": self.failures,
+            "skippedByQuota": self.skipped_by_quota,
+            "unchecked": unchecked,
+            "coveragePercent": pct,
+            "quotaLimited": bool(self.quota_hits or self.skipped_by_quota),
+            "dataUpdatedAt": updated,
+        }
+
     def status_line(self, total_parts: int) -> str:
         checked = self.fetched + self.cache_hits
         unchecked = max(0, total_parts - checked)
+        cov = self.coverage(total_parts)
         detail = f"{total_parts} 个料号：已核对 {checked}（实查 {self.fetched}、缓存 {self.cache_hits}）"
-        if self.not_found:
-            detail += f"、查无此料 {self.not_found}"
+        if self.not_found or self.cache_not_found:
+            detail += f"、查无此料 {self.not_found + self.cache_not_found}"
         if self.failures:
             detail += f"、查询失败 {self.failures}（已跳过，不误报）"
-        if self.quota_hits and unchecked > 0:
+        if (self.quota_hits or self.skipped_by_quota) and unchecked > 0:
             detail += f"、未核对 {unchecked}（立创商城匿名额度受限，进度已缓存，重跑自动续查）"
         stamp = ""
         if self._latest_data_ts:
             stamp = "，数据时间 " + time.strftime("%Y-%m-%d %H:%M", time.localtime(self._latest_data_ts))
         return (
-            f"供应链校验：已启用（来源 {self.name}实时查询；{detail}{stamp}）"
+            f"供应链校验：已启用（来源 {self.name}实时查询；{detail}，"
+            f"覆盖率 {cov['coveragePercent']}%{stamp}）"
         )

@@ -9,6 +9,7 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 - ``GET  /api/health``          健康检查，返回版本与规则集
 - ``POST /api/audit``           JSON ``{bomText, name, mode, lcsc}`` → 审计结果 JSON
 - ``POST /api/audit-file``      body 为文件原始字节，``?name=xxx.csv&mode=api``
+- ``POST /api/cpl-check``       上传 CPL 坐标文件，对照当前 BOM 审计结果做位号/应贴/坐标字段核对
 - ``GET  /api/latest``          最近一次审计结果（EDA 扩展先发 BOM、再弹页面用）
 - ``POST /api/mode``            切换审计模式并重算 AI 部分 ``{mode}``
 - ``POST /api/supply``          开关供应链校验（立创商城实时查询）并重算 ``{enabled}``
@@ -47,7 +48,7 @@ from . import __version__
 from . import ai as ai_adapter
 from . import userconfig
 from .diff import diff_items
-from .fixplan import build_fix_plan, fixed_bom_csv
+from .fixplan import build_fix_plan, fix_change_record, fixed_bom_csv
 from .rulepack import RulePackError, describe_pack, load_rule_pack
 from .io import load_bom
 from .model import BomItem
@@ -202,6 +203,12 @@ def _audit_with_supply(items: List[BomItem], lcsc: bool, rule_pack: str = ""):
                 "status": provider.status_line(total_parts),
                 "parts": total_parts,
             }
+            coverage_fn = getattr(provider, "coverage", None)
+            if callable(coverage_fn):
+                try:
+                    supply["coverage"] = coverage_fn(total_parts)
+                except Exception:
+                    supply["coverage"] = {}
             quote_fn = getattr(provider, "quotes", None)
             if callable(quote_fn):
                 try:
@@ -226,8 +233,8 @@ def build_payload(
     issues: List[AuditIssue],
     source: str,
     mode: Any = ai_adapter.MODE_OFFLINE,
-    batch_size: int = 40,
-    max_batches: int = 12,
+    batch_size: int = 12,
+    max_batches: int = 30,
     supply: Optional[Dict[str, Any]] = None,
     rule_pack: str = "",
 ) -> Dict[str, Any]:
@@ -316,7 +323,7 @@ def build_payload(
 
 
 def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
-                batch_size: int = 40, max_batches: int = 12,
+                batch_size: int = 12, max_batches: int = 30,
                 lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
     """按文件字节审计：写临时文件后走与 CLI 完全相同的 load_bom 解析链路。
 
@@ -342,7 +349,7 @@ def audit_bytes(data: bytes, name: str, mode: Any = ai_adapter.MODE_OFFLINE,
 
 
 def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MODE_OFFLINE,
-               batch_size: int = 40, max_batches: int = 12,
+               batch_size: int = 12, max_batches: int = 30,
                lcsc: bool = False, rule_pack: str = "") -> Dict[str, Any]:
     return audit_bytes(text.encode("utf-8"), name or "粘贴的BOM.csv", mode, batch_size,
                        max_batches, lcsc=lcsc, rule_pack=rule_pack)
@@ -723,7 +730,7 @@ def order_bom_csv(boards: Any = 1) -> str:
     return "\ufeff" + "\r\n".join(lines)
 
 
-def rerun_mode(mode: Any, batch_size: int = 40, max_batches: int = 12) -> Dict[str, Any]:
+def rerun_mode(mode: Any, batch_size: int = 12, max_batches: int = 30) -> Dict[str, Any]:
     """不重新解析 BOM，只按新模式重算 AI 部分（切三档模式用）。
 
     返回新的 payload 并写回会话；没有会话时报错，让页面提示「先做一次审计」。
@@ -794,6 +801,17 @@ def current_fixed_bom_csv() -> str:
     if not items:
         raise ValueError("还没有审计结果，请先审计一次 BOM")
     return fixed_bom_csv(items, build_fix_plan(items, issues))
+
+
+def current_fix_record() -> Dict[str, Any]:
+    """导出修复修改记录 JSON（含自动修复前后值、规则、行号与人工项统计）。"""
+    with _LOCK:
+        items = list(_current().get("items") or [])
+        issues = list(_current().get("issues") or [])
+        source = _current().get("name") or ""
+    if not items:
+        raise ValueError("还没有审计结果，请先审计一次 BOM")
+    return fix_change_record(items, build_fix_plan(items, issues), source=source)
 
 
 def rule_packs_catalog() -> Dict[str, Any]:
@@ -1125,6 +1143,12 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 return
             self._send(200, csv_text.encode("utf-8"), "text/csv; charset=utf-8")
             return
+        if path == "/api/export/fix-record.json":
+            try:
+                self._json(200, current_fix_record())
+            except ValueError as exc:
+                self._error(404, str(exc))
+            return
         if path == "/api/diff":
             try:
                 self._json(200, diff_last_two())
@@ -1177,6 +1201,40 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     return
                 payload = audit_bytes(data, name, raw_mode, lcsc=lcsc, rule_pack=rule_pack)
                 self._json(200, payload)
+                return
+
+            if parsed.path == "/api/cpl-check":
+                # BOM 使用当前会话最近一次审计的物料；坐标文件是本次上传的原始字节。
+                name = unquote((query.get("name") or ["cpl.csv"])[0])
+                data = self._read_body()
+                if not data:
+                    self._error(400, "坐标文件内容为空")
+                    return
+                with _LOCK:
+                    items = list(_current().get("items") or [])
+                    bom_name = _current().get("name") or ""
+                if not items:
+                    self._error(400, "还没有审计结果，请先导入并审计 BOM，再上传坐标文件")
+                    return
+                suffix = Path(name).suffix.lower()
+                if suffix not in {".csv", ".xlsx", ".xls"}:
+                    suffix = ".csv"
+                from .cpl import check_bom_cpl, cpl_result_to_dict, parse_cpl
+
+                try:
+                    with tempfile.TemporaryDirectory(prefix="easybom-cpl-") as tmp:
+                        cpl_path = Path(tmp) / ("upload" + suffix)
+                        cpl_path.write_bytes(data)
+                        parsed_cpl = parse_cpl(cpl_path, source_name=name)
+                    result = check_bom_cpl(items, parsed_cpl)
+                    result_json = cpl_result_to_dict(result, bom_name, name)
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                except Exception as exc:
+                    self._error(400, f"坐标文件解析失败：{exc}")
+                    return
+                self._json(200, result_json)
                 return
 
             if parsed.path == "/api/supply":

@@ -212,7 +212,7 @@ def _build_prompt(issues: List[AuditIssue], context: str = "", items: Optional[L
 
 
 def _payload_from_prompt(provider: _Provider, prompt: str,
-                         max_tokens: int = 1600) -> Dict[str, Any]:
+                         max_tokens: int = 4096) -> Dict[str, Any]:
     """用一段现成的提示词构造请求体。
 
     单独抽出来是为了让「分批发给模型」复用同一套厂商参数逻辑：分批只是换提示词，
@@ -353,12 +353,13 @@ def parse_audit_table(text: str) -> List[Dict[str, str]]:
     """把模型回复里的八列 Markdown 表解析成结构化行。
 
     页面回填与联网模式共用：只要用户贴回来的是那张表（多张表也支持），就能解析。
-    解析失败返回空列表，由调用方提示「没找到八列表格」，不要假装成功。
+    有些模型会漏掉行首的 ``|``，这里一并兼容；解析失败返回空列表，由调用方提示
+    「没找到八列表格」，不要假装成功。
     """
     rows: List[Dict[str, str]] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if not line.startswith("|"):
+        if "|" not in line:
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
         if len(cells) < len(_TABLE_HEAD):
@@ -370,6 +371,68 @@ def parse_audit_table(text: str) -> List[Dict[str, str]]:
             continue
         rows.append(dict(zip(_TABLE_KEYS, cells[:len(_TABLE_KEYS)])))
     return rows
+
+
+def validate_audit_reply(text: str, finish_reason: str = "") -> tuple[bool, str]:
+    """校验模型回复是否满足“八列表格 + 未被截断”的最低要求。
+
+    返回 ``(是否合格, 原因)``。只做形式校验，不判断内容对错——内容仍由工程师复核。
+    """
+    if (finish_reason or "").strip().lower() == "length":
+        return False, "输出达到 max_tokens 上限被截断"
+    if not (text or "").strip():
+        return False, "模型返回空内容"
+    rows = parse_audit_table(text)
+    if not rows:
+        return False, "未解析到八列表格"
+    # 至少要有一行包含位号或检查项，避免把空壳表头当结论
+    if not any((row.get("designator") or "").strip() or (row.get("check") or "").strip() for row in rows):
+        return False, "八列表格没有任何有效行"
+    return True, ""
+
+
+# 单批提示词字符预算（约 4000 token 输入），超过就自动把批次切小，避免小模型截断。
+BATCH_PROMPT_CHARS = 6000
+
+
+def _split_batches(
+    issues: List[AuditIssue],
+    context: str,
+    items: Optional[List[Any]],
+    batch_size: int,
+    max_batches: int,
+    max_prompt_chars: int = BATCH_PROMPT_CHARS,
+) -> List[List[AuditIssue]]:
+    """按条数 + 提示词字符预算动态分批。
+
+    batch_size 是上限（默认 12 条），但若问题描述很长、附带的物料行很多，会提前切批，
+    保证每批输出能在 max_tokens 内写完；始终保证每条被送出的问题至少 1 条/批。
+    """
+    cap = max(1, int(batch_size))
+    limit = max(1, int(max_batches))
+    batches: List[List[AuditIssue]] = []
+    current: List[AuditIssue] = []
+
+    for issue in issues:
+        if len(batches) >= limit:
+            break
+        if len(current) >= cap:
+            batches.append(current)
+            current = []
+            if len(batches) >= limit:
+                break
+        trial = current + [issue]
+        if current:
+            prompt_chars = len(_build_prompt(trial, context, items))
+            if prompt_chars > max_prompt_chars:
+                batches.append(current)
+                current = [issue]
+                continue
+        current = trial
+
+    if current and len(batches) < limit:
+        batches.append(current)
+    return batches
 
 
 def estimate_cost(prompt_chars: int, reply_chars: int = 0) -> Dict[str, Any]:
@@ -391,12 +454,15 @@ def estimate_cost(prompt_chars: int, reply_chars: int = 0) -> Dict[str, Any]:
 
 def summarize_batched(issues: List[AuditIssue], context: str = "",
                       items: Optional[List[Any]] = None,
-                      batch_size: int = 40, max_batches: int = 12,
-                      progress: Optional[Any] = None) -> AIResult:
-    """把问题切成若干批依次送模型，最后拼成一份 Markdown。
+                      batch_size: int = 12, max_batches: int = 30,
+                      progress: Optional[Any] = None,
+                      max_tokens: int = 4096) -> AIResult:
+    """把问题按动态批次依次送模型，校验输出后拼成一份 Markdown。
 
     为什么需要：S11 泰山派这类工程有上百条问题，整批送会让回复被 max_tokens
-    截断，模型只写完前 20 条就断在半句上。分批后每批回复都完整，页面再按批展示。
+    截断；每批又不能让模型输出超出上限。这里按条数上限（默认 12）和提示词字符
+    预算双重分批，并对每批回复做形式校验（八列表格 + finish_reason 未截断）：
+    校验失败时同厂商重试一次（放大 max_tokens），仍失败则换备选，保留已完成批次。
 
     ``progress(done, total)`` 可选，服务端用它把进度写进日志；失败时保留已完成批次，
     并在结果里说明哪一批没跑完，不静默丢弃。
@@ -409,8 +475,8 @@ def summarize_batched(issues: List[AuditIssue], context: str = "",
                         provider=providers[0].display,
                         error="没有可复核的问题条目。")
 
-    total_issues = min(len(issues), batch_size * max_batches)
-    batches = [issues[i:i + batch_size] for i in range(0, total_issues, batch_size)]
+    batches = _split_batches(issues, context, items, batch_size, max_batches)
+    total_issues = sum(len(b) for b in batches)
     chunks: List[str] = []
     attempts: List[str] = []
     used_provider = providers[0].display
@@ -419,17 +485,39 @@ def summarize_batched(issues: List[AuditIssue], context: str = "",
     for index, batch in enumerate(batches, start=1):
         prompt = _build_prompt(batch, context, items)
         body_text = ""
+        token_limit = max_tokens
         for provider in providers:
-            try:
-                body = _request_chat(provider, _payload_from_prompt(provider, prompt))
-                body_text = body["choices"][0]["message"]["content"].strip()
-                used_provider = provider.display
+            # 同一厂商最多尝试 2 次：第一次若输出格式不合格/截断，放大额度重试一次；
+            # 网络类错误不重试同一家，直接切备选，避免卡在超时上。
+            for _attempt in range(2):
+                try:
+                    body = _request_chat(
+                        provider,
+                        _payload_from_prompt(provider, prompt, max_tokens=token_limit),
+                    )
+                    choice = body["choices"][0]
+                    content = (choice["message"]["content"] or "").strip()
+                    finish_reason = choice.get("finish_reason") or ""
+                    ok, reason = validate_audit_reply(content, finish_reason)
+                    if ok:
+                        body_text = content
+                        used_provider = provider.display
+                        break
+                    attempts.append(f"{provider.display}：输出校验失败（{reason}）")
+                    token_limit = min(8192, int(token_limit * 1.5))
+                    continue
+                except (URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
+                    attempts.append(f"{provider.display}：{_exc_text(exc)}")
+                    break
+            if body_text:
                 break
-            except (URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
-                attempts.append(f"{provider.display}：{_exc_text(exc)}")
-                continue
         if not body_text:
             failed += 1
+            if progress:
+                try:
+                    progress(index, len(batches))
+                except Exception:
+                    pass
             continue
         if len(batches) > 1:
             chunks.append(f"### 第 {index}/{len(batches)} 批（本批 {len(batch)} 条规则命中）")
@@ -445,7 +533,7 @@ def summarize_batched(issues: List[AuditIssue], context: str = "",
             available=False,
             summary=fallback_summary(issues),
             provider=providers[0].display,
-            error="模型调用失败，已回退本地规则摘要。" + "；".join(attempts),
+            error="模型调用失败或输出格式不合格，已回退本地规则摘要。" + "；".join(attempts),
             attempts=attempts,
         )
 
@@ -453,7 +541,7 @@ def summarize_batched(issues: List[AuditIssue], context: str = "",
     if len(batches) > 1:
         note = f"共 {len(batches)} 批，按批合并输出。"
     if failed:
-        note += f"其中 {failed} 批调用失败，未包含在结果里。"
+        note += f"其中 {failed} 批调用失败或输出格式不合格，未包含在结果里。"
     if len(issues) > total_issues:
         note += f"另有 {len(issues) - total_issues} 条超出单次批数上限（max_batches={max_batches}），未送入模型。"
 

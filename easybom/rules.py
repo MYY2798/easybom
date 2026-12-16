@@ -234,20 +234,25 @@ def _looks_like_part_number(text: str) -> bool:
 
 _RESISTOR_UNIT = {"m": 1e-3, "k": 1e3, "meg": 1e6, "": 1.0}
 _CAPACITOR_UNIT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0}
+_INDUCTOR_UNIT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0}
 
 
 def _parse_resistor(text: str) -> Optional[float]:
     """解析电阻文本为欧姆值；识别不出返回 None。
 
-    覆盖写法：10k / 10kΩ / 10K / 10000Ω / 4.7MΩ；三位数码法 103 = 10×10³ Ω。
+    覆盖写法：10k / 10kΩ / 10K / 10000Ω / 4.7MΩ；三位数码法 103 = 10×10³ Ω；
+    R 位小数写法 4R7 = 4.7Ω、0R = 0Ω。
     """
-    raw = re.sub(r"\s+", "", text.lower().replace("ω", "ohm"))
+    raw = re.sub(r"\s+", "", text.lower().replace("ω", "ohm").replace("Ω", "ohm"))
     if not raw:
         return None
     code = re.match(r"^(\d{3})$", raw)
     if code:
         sig, exp = int(code.group(1)[:2]), int(code.group(1)[2])
         return sig * 10 ** exp
+    r_notation = re.match(r"^(\d+)r(\d+)$", raw)
+    if r_notation:
+        return float(f"{r_notation.group(1)}.{r_notation.group(2)}")
     match = re.match(r"^(\d+(?:\.\d+)?)(m|k|meg)?(?:ohm|r)?$", raw)
     if not match:
         return None
@@ -272,8 +277,31 @@ def _parse_capacitor(text: str) -> Optional[float]:
     return float(match.group(1)) * _CAPACITOR_UNIT[match.group(2) or ""]
 
 
+def _parse_inductor(text: str) -> Optional[float]:
+    """解析电感文本为亨利值；识别不出返回 None。
+
+    覆盖写法：10uH / 4.7μH / 100nH / 2.2mH / 10u；R 位小数写法 4R7 = 4.7uH。
+    必须带 H 或 p/n/u/m 单位，避免把纯数字误当亨利值。
+    """
+    raw = re.sub(r"\s+", "", text.lower().replace("μ", "u").replace("µ", "u"))
+    if not raw:
+        return None
+    r_notation = re.match(r"^(\d+)r(\d+)(p|n|u|m)?h?$", raw)
+    if r_notation:
+        value = float(f"{r_notation.group(1)}.{r_notation.group(2)}")
+        return value * _INDUCTOR_UNIT.get(r_notation.group(3) or "u", 1e-6)
+    match = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)?h$", raw)
+    if match:
+        return float(match.group(1)) * _INDUCTOR_UNIT[match.group(2) or ""]
+    # 10u / 100n 这类省略 H 的写法只在带明确单位前缀时接受
+    unit_only = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)$", raw)
+    if unit_only:
+        return float(unit_only.group(1)) * _INDUCTOR_UNIT[unit_only.group(2)]
+    return None
+
+
 def _passive_canonical(text: str, category: str) -> Optional[float]:
-    """按器件类别选择电阻/电容解析；类别不明时返回 None，不猜。
+    """按器件类别选择电阻/电容/电感解析；类别不明时返回 None，不猜。
 
     电容族（普通/铝电解/钽/薄膜）都走同一容值解析；子类不改变数值单位口径。
     """
@@ -281,6 +309,8 @@ def _passive_canonical(text: str, category: str) -> Optional[float]:
         return _parse_resistor(text)
     if category in CAPACITOR_CATEGORIES:
         return _parse_capacitor(text)
+    if "电感" in (category or ""):
+        return _parse_inductor(text)
     return None
 
 
