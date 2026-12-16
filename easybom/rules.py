@@ -240,64 +240,26 @@ _INDUCTOR_UNIT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1
 def _parse_resistor(text: str) -> Optional[float]:
     """解析电阻文本为欧姆值；识别不出返回 None。
 
-    覆盖写法：10k / 10kΩ / 10K / 10000Ω / 4.7MΩ；三位数码法 103 = 10×10³ Ω；
-    R 位小数写法 4R7 = 4.7Ω、0R = 0Ω。
+    委托 v0.6 ``parameters.parse_resistance`` 作为唯一解析口径，避免旧实现把
+    4.7MΩ 中的大写 M 小写化后误当毫欧；支持 10k / 10kΩ / 4.7MΩ / 4R7 / 103。
     """
-    raw = re.sub(r"\s+", "", text.lower().replace("ω", "ohm").replace("Ω", "ohm"))
-    if not raw:
-        return None
-    code = re.match(r"^(\d{3})$", raw)
-    if code:
-        sig, exp = int(code.group(1)[:2]), int(code.group(1)[2])
-        return sig * 10 ** exp
-    r_notation = re.match(r"^(\d+)r(\d+)$", raw)
-    if r_notation:
-        return float(f"{r_notation.group(1)}.{r_notation.group(2)}")
-    match = re.match(r"^(\d+(?:\.\d+)?)(m|k|meg)?(?:ohm|r)?$", raw)
-    if not match:
-        return None
-    return float(match.group(1)) * _RESISTOR_UNIT[match.group(2) or ""]
+    from .parameters import parse_resistance
+
+    return parse_resistance(text)
 
 
 def _parse_capacitor(text: str) -> Optional[float]:
-    """解析电容文本为法拉值；识别不出返回 None。
+    """解析电容文本为法拉值；识别不出返回 None（委托 parameters.parse_capacitance）。"""
+    from .parameters import parse_capacitance
 
-    覆盖写法：100nF / 0.1uF / 100000pF / 22uF；三位数码法 104 = 10×10⁴ pF。
-    """
-    raw = re.sub(r"\s+", "", text.lower().replace("µ", "u"))
-    if not raw:
-        return None
-    code = re.match(r"^(\d{3})$", raw)
-    if code:
-        sig, exp = int(code.group(1)[:2]), int(code.group(1)[2])
-        return sig * 10 ** exp * 1e-12
-    match = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)?f?$", raw)
-    if not match:
-        return None
-    return float(match.group(1)) * _CAPACITOR_UNIT[match.group(2) or ""]
+    return parse_capacitance(text)
 
 
 def _parse_inductor(text: str) -> Optional[float]:
-    """解析电感文本为亨利值；识别不出返回 None。
+    """解析电感文本为亨利值；识别不出返回 None（委托 parameters.parse_inductance）。"""
+    from .parameters import parse_inductance
 
-    覆盖写法：10uH / 4.7μH / 100nH / 2.2mH / 10u；R 位小数写法 4R7 = 4.7uH。
-    必须带 H 或 p/n/u/m 单位，避免把纯数字误当亨利值。
-    """
-    raw = re.sub(r"\s+", "", text.lower().replace("μ", "u").replace("µ", "u"))
-    if not raw:
-        return None
-    r_notation = re.match(r"^(\d+)r(\d+)(p|n|u|m)?h?$", raw)
-    if r_notation:
-        value = float(f"{r_notation.group(1)}.{r_notation.group(2)}")
-        return value * _INDUCTOR_UNIT.get(r_notation.group(3) or "u", 1e-6)
-    match = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)?h$", raw)
-    if match:
-        return float(match.group(1)) * _INDUCTOR_UNIT[match.group(2) or ""]
-    # 10u / 100n 这类省略 H 的写法只在带明确单位前缀时接受
-    unit_only = re.match(r"^(\d+(?:\.\d+)?)(p|n|u|m)$", raw)
-    if unit_only:
-        return float(unit_only.group(1)) * _INDUCTOR_UNIT[unit_only.group(2)]
-    return None
+    return parse_inductance(text)
 
 
 def _passive_canonical(text: str, category: str) -> Optional[float]:

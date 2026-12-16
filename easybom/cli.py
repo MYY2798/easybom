@@ -255,6 +255,18 @@ def build_parser() -> argparse.ArgumentParser:
     cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
     cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
 
+    # 采购料号参数交叉核对：用本地参数目录核对 BOM 中 R/C/L 的参数、封装、身份与多来源冲突
+    verify = subparsers.add_parser(
+        "verify",
+        help="采购料号参数交叉核对（R/C/L 阻容感、精度/功率/耐压/电流/DCR、封装、身份与多来源冲突）",
+    )
+    verify.add_argument("bom", help="BOM CSV/XLSX 文件")
+    verify.add_argument("--catalog", required=True, help="本地参数目录 JSON（按采购料号/制造商料号索引）")
+    verify.add_argument("--params", help="可选：BOM 要求补充参数 JSON（按位号或 supplier_pn:/mpn: 覆盖）")
+    verify.add_argument("-o", "--output", help="报告输出路径（.md / .html / .json），默认打印 Markdown")
+    verify.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
+    verify.add_argument("--json", action="store_true", help="以 JSON 输出完整核对结果")
+
     # Benchmark：真实/注入案例统一评测，支持基线对比与 HTML/Markdown/JSON 报告
     bench = subparsers.add_parser("benchmark", help="工程质量评测：运行案例、校验数据集、对比基线、生成报告")
     bench_sub = bench.add_subparsers(dest="benchmark_command", required=True)
@@ -292,6 +304,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(doctor_markdown(report))
         return 0 if report.get("ok") else 1
+
+    if args.command == "verify":
+        import json as _json
+        from .verify import (
+            ParameterCatalog,
+            verification_markdown,
+            verify_bom_file,
+            write_verification_report,
+        )
+
+        bom_path = Path(args.bom)
+        try:
+            catalog = ParameterCatalog.from_file(args.catalog)
+            result = verify_bom_file(bom_path, catalog, args.params)
+        except (OSError, ValueError, _json.JSONDecodeError) as exc:
+            print(f"[EasyBOM] 参数核对失败：{exc}", file=sys.stderr)
+            return 2
+        if args.output:
+            write_verification_report(result, args.output)
+        if args.json:
+            print(_json.dumps(result, ensure_ascii=False, indent=2))
+        elif not args.output:
+            print(verification_markdown(result))
+        summary = result.get("summary") or {}
+        cov = summary.get("coverage") or {}
+        print(
+            f"[EasyBOM] 采购参数核对：Error {summary.get('errorCount', 0)}，"
+            f"Warning {summary.get('warningCount', 0)}，Info {summary.get('infoCount', 0)}；"
+            f"参数覆盖率 {cov.get('percent', 'N/A')}%"
+            + (f"，报告已写入 {args.output}" if args.output else ""),
+            file=sys.stderr,
+        )
+        if args.strict and summary.get("errorCount", 0) > 0:
+            return 1
+        return 0
 
     if args.command in {"cpl-check", "cpl"}:
         import json as _json

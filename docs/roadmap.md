@@ -155,3 +155,9 @@
 - 已完成：Windows 当前用户安装包（Setup exe）、便携版 zip、随包 EDA 扩展与 SHA256；桌面启动器（复用/自启本地服务、自动选端口、诊断、EDA 扩展引导、登录自启动）；`easybom doctor`；`/api/health` 能力与端口字段；PyInstaller 多入口与一键构建脚本。
 - 测试：全量 293 passed；冻结版服务端口回退、中文路径安装/卸载、诊断输出实测通过。
 - 继续待办：v0.6 采购料号参数交叉核对（本日继续）、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队工程化、真实工程人工标注 Benchmark 与 v1.0 发布。
+
+## 11. v0.6.0 落地（2026-12-16）
+
+- 已完成：采购料号参数交叉核对（本地参数目录 JSON + `sources[]` 多来源；R/C/L 参数/精度/功率/耐压/介质/极性/Isat/Irms/DCR/封装/料号身份共 18 条规则；多来源冲突 Warning 不贸然判对错；目录缺字段只报 Info；查不到料号单列不计错误）；参数归一模块 `parameters.py` 并统一审计规则阻容感解析；覆盖率摘要与 `EV-` 连续证据链；Markdown/HTML/JSON 报告；CLI `verify`、`/api/verify`、`/api/verification/latest`、`/api/evidence/<id>` 与审计台核对面板；样例 `cases/verify_catalog.json` + `cases/verify_bom.csv`。
+- 测试：新增 `tests/test_v06_verify.py` 8 条；全量 301 passed；CLI 与 Playwright + Edge 页面实测通过。
+- 继续待办：生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/产品版本、AI 工程证据、团队工程化、真实工程人工标注 Benchmark 与 v1.0 发布。

@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.5.4 推荐）
+## Windows 一键安装（v0.6.0 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.5.4-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.5.4-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.5.4.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.0-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.0-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.0.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.5.4.eext
+#    release/easybom_v0.6.0.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.5.4.eext
+#    产物：build/easybom_v0.6.0.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.4.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.0.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,16 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.0 采购料号参数交叉核对
+
+- **本地参数目录核对**：新增 `easybom verify BOM --catalog catalog.json [--params params.json] [-o report.md|.html|.json] [--strict] [--json]`。参数目录按采购料号/制造商料号索引，支持 `parameters` 嵌套与 `sources[]` 多来源；只在 BOM 明确写出参数要求时才核对，目录缺字段只提示 Info「信息不足」，查不到料号单独列为「目录未收录」且不计为参数错误，DNP/选装与手焊/结构件跳过。
+- **18 条规则**：料号身份（`supplier_mpn_mismatch` / `supplier_manufacturer_mismatch` / `supplier_category_mismatch`）、电阻（阻值 / 精度 / 功率）、电容（容值 / 耐压 / 精度 / 介质 / 极性）、电感（感值 / Isat / Irms / DCR）、封装兼容 `package_dimension_mismatch`、多来源冲突 `parameter_source_conflict`（Warning，不贸然判对错）与信息不足 `parameter_verification_incomplete`（Info）。
+- **覆盖率与证据链**：输出每类参数的要求数/已比对/一致/不符/缺目录值/未判定/冲突与覆盖率；每条比对证据带连续编号 `EV-000001`，包含 BOM 原始值、归一值、目录原始值、归一值、单位、目录来源、来源链接与数据时间；报告支持 Markdown / HTML / JSON。
+- **页面与接口**：审计台结果区新增「采购料号参数交叉核对」面板（选择参数目录 JSON、可选要求 JSON、开始核对、覆盖率明细、点击证据编号回查）；新增 `POST /api/verify`（可复用当前审计会话 BOM，支持 `params` 按位号或 `supplier_pn:` / `mpn:` 补充要求）、`GET /api/verification/latest`、`GET /api/evidence/<id>`。
+- **参数解析统一**：新增 `easybom/parameters.py`（电阻区分大写 `M` 兆欧与小写 `m` 毫欧，支持 `4R7`/`R47`/三位数码法；电容/电感/精度/功率/耐压/电流/DCR/介质/极性归一），审计规则里的阻容感解析改为委托该模块，同时修复极性别名为「无极性」被误判为有极性的问题。
+- **示例**：`cases/verify_catalog.json` + `cases/verify_bom.csv` 覆盖全部 18 条规则，可直接运行 `easybom verify cases/verify_bom.csv --catalog cases/verify_catalog.json`。
+- **发行包同步**：`EasyBOM-Setup-v0.6.0-x64.exe`、`EasyBOM-Portable-v0.6.0-x64.zip`、`easybom_v0.6.0.eext` 均从 v0.6.0 源码重建，体积与哈希见 Release 的 `SHA256SUMS.txt`。
 
 ### v0.5.4 Windows 安装包、启动器与环境诊断
 

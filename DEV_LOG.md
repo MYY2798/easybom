@@ -322,3 +322,13 @@
 - 测试结果：新增 `tests/test_v054_package.py` 8 条（doctor 报告/服务探测、health capabilities、GUI 探测/端口选择/命令构造、CLI doctor JSON、无 tkinter 导入、扩展包查找）；全量 `293 passed`（本地 Windows，pytest 91.38s）；实测冻结版 `EasyBOM-Server.exe doctor` 中文输出正常、8787 被占时自动回退 8788、中文+空格路径静默安装成功、卸载器静默卸载并清理目录。
 - 版本/文档：版本升到 v0.5.4（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.5.4.eext`；README 增加 Windows 一键安装与 v0.5.4 章节，新增 `QUICKSTART.md`。
 - 遗留问题：采购料号参数交叉核对（v0.6）、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。
+
+## v0.6.0：采购料号参数交叉核对（2026-12-16）
+
+- 技术进度（参数归一）：新增 `easybom/parameters.py`，统一解析阻值/容值/感值/精度/功率/耐压/电流/DCR/介质/极性到 SI 单位；电阻区分大写 `M`（兆欧）与小写 `m`（毫欧），支持 `4R7`/`R47`/三位数码法，修复旧规则 `4.7MΩ` 被小写化误判的问题；`parse_polarity` 先判无极性关键词，修复「无极性」被「极性」子串误判。`rules.py` 的 `_parse_resistor/_parse_capacitor/_parse_inductor` 改为委托该模块。
+- 技术进度（核对引擎）：新增 `easybom/verify.py`。本地参数目录 JSON（按采购料号/制造商料号索引，支持 `parameters` 嵌套与 `sources[]` 多来源）；只核对 BOM 明确写出的参数要求，支持 `params` 按位号或 `supplier_pn:`/`mpn:` 补充要求；DNP/选装与非 R/C/L 器件跳过，缺料号单独标 `incomplete`，目录未收录标 `not_in_catalog` 不计参数错误，目录缺字段只报 `parameter_verification_incomplete`（Info）。实现 18 条规则：料号身份 3 条、电阻 3 条、电容 5 条、电感 4 条、封装 1 条、多来源冲突 1 条（Warning，冲突不贸然判对错）、信息不足 1 条（Info）。输出逐行状态、覆盖率（要求/已比对/一致/不符/缺目录值/未判定/冲突/覆盖率）、连续证据编号 `EV-000001`（原始值、归一值、单位、来源、来源链接、数据时间）与 Markdown/HTML/JSON 报告。
+- 技术进度（CLI/服务/页面）：CLI 新增 `easybom verify BOM --catalog catalog.json [--params params.json] [-o .md|.html|.json] [--strict] [--json]`；服务端新增 `POST /api/verify`（无 bomText 时复用当前审计会话 items，兼容 XLSX）、`GET /api/verification/latest`、`GET /api/evidence/<id>`，结果最多保留最近 5 次并按 `X-EasyBOM-Audit-Id` 隔离；审计台结果区新增「采购料号参数交叉核对」面板，支持上传目录/要求 JSON、核对摘要、问题表、覆盖率明细、证据链与点击证据编号回查（展示原始值/归一值/单位/来源/数据时间），并可下载核对 JSON。
+- 示例与测试：新增 `cases/verify_catalog.json`、`cases/verify_bom.csv`（23 行覆盖全部 18 条规则）及 `tests/test_v06_verify.py` 8 条（参数解析边界、18 规则/状态/证据链、多来源冲突、只核显式要求与 params 覆盖、CLI MD/HTML/JSON + strict、服务端 `/api/verify`/latest/evidence、复用审计会话、页面控件）。全量 `301 passed in 67.18s`；Playwright + Edge 实测页面上传目录核对成功（Error 12 / Warning 5 / Info 3，覆盖率 97.2%，144 条证据，详情含归一值，无 pageerror）；CLI 实测 `verify_demo.md/html/json` 与 `--strict` 退出码 1。
+- 关键决策：参数目录为本地可复现数据，不自动选料/不推替代料、不联网补参数；目录多来源不一致时只报 Warning 并保留冲突值；覆盖率同时统计缺目录值与无法判定要求；Windows 安装包/便携包/扩展同步升到 v0.6.0。
+- 版本/文档：版本升到 0.6.0（`__init__.py` / `pyproject.toml` / `extension.json`），更新 README、QUICKSTART 与 roadmap，重建 `release/easybom_v0.6.0.eext` 及 Windows 发布包。
+- 遗留问题：生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化、真实工程人工标注 Benchmark 与 v1.0 发布尚未完成。

@@ -10,6 +10,9 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 - ``POST /api/audit``           JSON ``{bomText, name, mode, lcsc}`` → 审计结果 JSON
 - ``POST /api/audit-file``      body 为文件原始字节，``?name=xxx.csv&mode=api``
 - ``POST /api/cpl-check``       上传 CPL 坐标文件，对照当前 BOM 审计结果做位号/应贴/坐标字段核对
+- ``POST /api/verify``          v0.6 采购料号参数交叉核对（本地参数目录 JSON + 可选要求参数）
+- ``GET  /api/verification/latest`` 最近一次参数核对结果
+- ``GET  /api/evidence/<id>``   按证据编号取回单条参数核对证据
 - ``GET  /api/latest``          最近一次审计结果（EDA 扩展先发 BOM、再弹页面用）
 - ``POST /api/mode``            切换审计模式并重算 AI 部分 ``{mode}``
 - ``POST /api/supply``          开关供应链校验（立创商城实时查询）并重算 ``{enabled}``
@@ -97,6 +100,10 @@ _HISTORY: Dict[str, List[Dict[str, Any]]] = {}
 _HISTORY_LIMIT = 3
 _CURRENT: Dict[str, str] = {"key": ""}
 _ORDER_URL = ""
+# v0.6 参数核对结果：按 verificationId 暂存最近 5 次，页面刷新后可用 /api/verification/latest 找回
+_VERIFY_RESULTS: Dict[str, Dict[str, Any]] = {}
+_VERIFY_LATEST: Dict[str, str] = {}
+_VERIFY_SEQ = 0
 
 
 def _session_key(name: str) -> str:
@@ -426,6 +433,110 @@ def audit_text(text: str, name: str = "粘贴的BOM", mode: Any = ai_adapter.MOD
 def latest_payload() -> Optional[Dict[str, Any]]:
     """最近一次审计结果；扩展刚发完 BOM、iframe 立刻来取的就是它。"""
     return _current().get("payload")
+
+
+def _verification_scope() -> str:
+    """参数核对结果的隔离键：同一浏览器多标签页按 X-EasyBOM-Audit-Id 分开存。"""
+    return str(getattr(_REQ, "audit_id", "") or "").strip()
+
+
+def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
+    """执行 /api/verify：在请求体给 bomText 或复用当前审计会话的物料。
+
+    请求体：``{bomText?, name?, catalog?, catalogText?, catalogName?, params?}``。
+    ``catalog`` 可为 JSON 对象/数组或 JSON 字符串；缺省时读 ``catalogText``。
+    目录/要求解析失败抛 ValueError，由 HTTP 层转成 400 提示。
+    """
+    from .verify import ParameterCatalog, verify_bom_text, verify_items
+
+    raw_catalog: Any = req.get("catalog")
+    if isinstance(raw_catalog, str) and not raw_catalog.strip():
+        raw_catalog = None
+    if raw_catalog is None:
+        raw_catalog = req.get("catalogText")
+    if isinstance(raw_catalog, str):
+        raw_catalog = raw_catalog.strip()
+        if not raw_catalog:
+            raise ValueError("请提供参数目录 JSON（catalog 或 catalogText）")
+        try:
+            raw_catalog = json.loads(raw_catalog)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"参数目录不是合法 JSON：{exc}") from exc
+    if not isinstance(raw_catalog, (dict, list)):
+        raise ValueError("参数目录应为 JSON 对象或数组")
+
+    params = req.get("params")
+    if isinstance(params, str):
+        params = params.strip()
+        if params:
+            try:
+                params = json.loads(params)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"要求参数不是合法 JSON：{exc}") from exc
+        else:
+            params = None
+    if params is not None and not isinstance(params, dict):
+        raise ValueError("要求参数应为 JSON 对象")
+    if isinstance(params, dict) and isinstance(params.get("requirements"), dict):
+        params = params["requirements"]
+
+    catalog = ParameterCatalog.from_obj(
+        raw_catalog,
+        name=str(req.get("catalogName") or "页面上传参数目录"),
+        source="页面上传 JSON 参数目录",
+    )
+    text = str(req.get("bomText") or "").strip()
+    if text:
+        name = str(req.get("name") or "粘贴的BOM.csv")
+        result = verify_bom_text(text, catalog, params, name=name)
+    else:
+        with _LOCK:
+            items = list(_current().get("items") or [])
+            session_name = _current().get("name") or "当前BOM"
+        if not items:
+            raise ValueError("还没有审计结果，请先导入并审计 BOM，或提供 bomText")
+        name = str(req.get("name") or session_name)
+        result = verify_items(items, catalog, params, name=name)
+
+    global _VERIFY_SEQ
+    with _LOCK:
+        _VERIFY_SEQ += 1
+        verification_id = f"VF-{_VERIFY_SEQ:04d}"
+        result["verificationId"] = verification_id
+        _VERIFY_RESULTS[verification_id] = result
+        _VERIFY_LATEST[_verification_scope()] = verification_id
+        # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
+        while len(_VERIFY_RESULTS) > 5:
+            oldest = next(iter(_VERIFY_RESULTS))
+            _VERIFY_RESULTS.pop(oldest, None)
+            for key, value in list(_VERIFY_LATEST.items()):
+                if value == oldest:
+                    _VERIFY_LATEST.pop(key, None)
+    return result
+
+
+def latest_verification() -> Optional[Dict[str, Any]]:
+    """当前标签页最近一次参数核对结果；没有精确匹配时回退到最近一次。"""
+    with _LOCK:
+        vid = _VERIFY_LATEST.get(_verification_scope(), "")
+        result = _VERIFY_RESULTS.get(vid) if vid else None
+        if result is None and _VERIFY_LATEST:
+            latest_values = list(_VERIFY_LATEST.values())
+            result = _VERIFY_RESULTS.get(latest_values[-1])
+        return result
+
+
+def find_verification_evidence(evidence_id: str) -> Optional[Dict[str, Any]]:
+    """按证据编号（如 EV-000012）在最近几次核对结果里查单条证据。"""
+    target = str(evidence_id or "").strip().upper()
+    if not target:
+        return None
+    with _LOCK:
+        for result in reversed(list(_VERIFY_RESULTS.values())):
+            for ev in result.get("evidence") or []:
+                if str(ev.get("evidenceId", "")).upper() == target:
+                    return dict(ev)
+    return None
 
 
 def set_order_url(url: str) -> None:
@@ -1281,7 +1392,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
     def _cors_headers(self) -> Dict[str, str]:
         headers = {
             "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Allow-Headers": "Content-Type, X-EasyBOM-Audit-Id",
             # Chrome 的私有网络访问（PNA）策略：EDA 渲染进程是 https origin，
             # 请求 127.0.0.1 属于「公网→本地网络」，预检里没有这个头就会被直接拦掉，
             # 表现为扩展里 fetch 一直失败、但浏览器直接打开页面却正常。
@@ -1399,6 +1510,20 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, payload)
             return
+        if path == "/api/verification/latest":
+            result = latest_verification()
+            if not result:
+                self._json(404, {"error": "还没有参数核对结果"})
+                return
+            self._json(200, result)
+            return
+        if path.startswith("/api/evidence/"):
+            evidence = find_verification_evidence(path[len("/api/evidence/"):])
+            if not evidence:
+                self._json(404, {"error": "未找到该证据编号，可能核对结果已过期"})
+                return
+            self._json(200, evidence)
+            return
         if path == "/api/order-url":
             self._json(200, {"url": get_order_url()})
             return
@@ -1506,6 +1631,24 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     return
                 payload = audit_bytes(data, name, raw_mode, lcsc=lcsc, rule_pack=rule_pack)
                 self._json(200, payload)
+                return
+
+            if parsed.path == "/api/verify":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}")
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                try:
+                    result = run_parameter_verification(req)
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                self._json(200, result)
                 return
 
             if parsed.path == "/api/cpl-check":

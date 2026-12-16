@@ -121,6 +121,15 @@ PAGE_HTML = """<!doctype html>
   .cplbox th,.cplbox td{padding:5px 8px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
   .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;
         background:#eef4ff;color:var(--accent);border:1px solid #cfe0ff}
+  /* v0.6 采购料号参数交叉核对：本地参数目录上传 + 结果摘要/问题表/覆盖率/证据链 */
+  .verifybox{margin:0 0 14px;padding:10px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fff}
+  .verifybox .vout{margin-top:8px;font-size:12.5px}
+  .verifybox table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .verifybox th,.verifybox td{padding:5px 8px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
+  .verifybox .evlink{color:var(--accent);background:none;border:0;padding:0;font:inherit;cursor:pointer;text-decoration:underline}
+  .verifybox .vsum{margin:8px 0;line-height:1.9}
+  .verifybox .evdetail{margin-top:8px;padding:8px 10px;border:1px solid #cfe0ff;background:#f7fbff;border-radius:8px;font-size:12.5px}
+  @media (max-width:760px){.kv4{grid-template-columns:repeat(2,1fr)}}
   #toast{position:fixed;right:18px;bottom:18px;background:#1f2328;color:#fff;padding:10px 14px;
          border-radius:8px;opacity:0;transition:.2s;font-size:13px;max-width:60vw}
   #toast.on{opacity:.95}
@@ -253,6 +262,26 @@ PAGE_HTML = """<!doctype html>
       <div id="cplOut" class="cplout muted">上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。</div>
     </div>
 
+    <div class="verifybox" id="verifyBox">
+      <div class="row">
+        <b>采购料号参数交叉核对</b>
+        <span class="muted">v0.6 · 本地离线：核对 R/C/L 阻容感、精度/功率/耐压/极性/电流/DCR、封装与料号身份</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="pickVerifyCatalog">选择参数目录 JSON</button>
+        <input id="verifyCatalogFile" type="file" accept=".json,application/json" hidden>
+        <span id="verifyCatalogName" class="muted">未选择参数目录</span>
+        <button id="pickVerifyParams">要求参数 JSON（可选）</button>
+        <input id="verifyParamsFile" type="file" accept=".json,application/json" hidden>
+        <span id="verifyParamsName" class="muted">未选择</span>
+        <span class="grow"></span>
+        <button class="primary" id="runVerify" disabled>开始参数核对</button>
+        <button id="verifyDownload" style="display:none">下载 JSON</button>
+      </div>
+      <div class="muted" style="margin-top:6px">目录格式：{"C25804":{"mpn":"…","manufacturer":"…","category":"电阻","package":"0603","parameters":{"resistance":"10kΩ","tolerance":"±1%","power":"0.1W"}}}；支持 sources[] 多来源，冲突会报 Warning。只核对 BOM 明确写出的要求，目录缺字段只提示信息不足，查不到料号单独列为目录未收录。</div>
+      <div id="verifyOut" class="vout muted">选择本地参数目录 JSON 后点击「开始参数核对」；不需要重新审计 BOM，结果会带证据编号可回查。</div>
+    </div>
+
     <div class="tabs">
       <div class="tab on" data-tab="issues">问题清单</div>
       <div class="tab" data-tab="items">物料明细</div>
@@ -332,7 +361,8 @@ PAGE_HTML = """<!doctype html>
 <script>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
-            feedback:{}, fixSelected:new Set(), locate:null };
+            feedback:{}, fixSelected:new Set(), locate:null,
+            verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'' };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 /* v0.5.3：所有 /api 请求自动带上当前 auditId，服务端据此隔离多标签页的审计会话。 */
@@ -431,6 +461,168 @@ function renderCpl(){
   out.className = 'cplout';
   out.innerHTML = html;
 }
+/* v0.6 采购料号参数交叉核对：读取本地目录/要求 JSON，调用 /api/verify 并渲染摘要、问题表、覆盖率与证据链 */
+function readJsonFile(file, cb){
+  const reader = new FileReader();
+  reader.onload = () => {
+    try { JSON.parse(String(reader.result || '')); cb(null, String(reader.result || '')); }
+    catch(e){ cb('JSON 解析失败：' + e.message); }
+  };
+  reader.onerror = () => cb('读取文件失败');
+  reader.readAsText(file);
+}
+function setVerifyCatalog(file){
+  readJsonFile(file, (err, text) => {
+    if(err){ toast(err); $('verifyCatalogName').textContent = '目录读取失败'; return; }
+    S.catalogText = text; S.catalogName = file.name; S.verify = null;
+    $('verifyCatalogName').textContent = file.name;
+    $('runVerify').disabled = false;
+    $('verifyDownload').style.display = 'none';
+    $('verifyOut').className = 'vout muted';
+    $('verifyOut').textContent = '已加载目录 ' + file.name + '，点击「开始参数核对」；若 BOM 有变化请重新审计后再点一次。';
+  });
+}
+function setVerifyParams(file){
+  readJsonFile(file, (err, text) => {
+    if(err){ toast(err); $('verifyParamsName').textContent = '要求文件读取失败'; return; }
+    S.verifyParamsText = text; S.verifyParamsName = file.name;
+    $('verifyParamsName').textContent = file.name;
+  });
+}
+async function runParameterVerify(){
+  if(!S.catalogText){ toast('请先选择参数目录 JSON'); return; }
+  if(!S.data){ toast('请先导入并审计 BOM，再做参数核对'); return; }
+  const out = $('verifyOut');
+  out.className = 'vout muted';
+  out.textContent = '正在核对当前 BOM 与采购参数目录…';
+  let params = null;
+  if(S.verifyParamsText){
+    try { params = JSON.parse(S.verifyParamsText); }
+    catch(e){ out.textContent = '要求参数 JSON 解析失败：' + e.message; return; }
+  }
+  let resp, data;
+  try{
+    resp = await fetch('/api/verify', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({catalog: S.catalogText, catalogName: S.catalogName || '页面上传参数目录', params: params})
+    });
+    data = await resp.json();
+  }catch(e){
+    out.textContent = '参数核对失败：服务未响应'; return;
+  }
+  if(!resp.ok || data.error){
+    out.textContent = '参数核对失败：' + (data.error || resp.status); return;
+  }
+  S.verify = data;
+  $('verifyDownload').style.display = '';
+  renderVerify();
+  toast('参数核对完成：Error ' + ((data.summary||{}).errorCount||0));
+}
+function normValueText(ev, key){
+  const v = ev ? ev[key] : null;
+  if(v == null || v === '') return '—';
+  if(typeof v === 'number' && ev.parameter === 'tolerance') return (v * 100) + '%';
+  const unit = ev.unit && ev.unit !== '比例' ? (' ' + ev.unit) : '';
+  return String(v) + unit;
+}
+function renderEvidenceDetail(ev){
+  const box = $('verifyEvidenceDetail');
+  if(!box || !ev) return;
+  const src = ev.sourceUrl ? (' <a href="' + esc(ev.sourceUrl) + '" target="_blank" rel="noopener">来源链接</a>') : '';
+  box.innerHTML = '<b>证据 ' + esc(ev.evidenceId || '') + ' · ' + esc(ev.label || ev.parameter || '') + '</b>' +
+    '<div>位号：<span class="mono">' + esc((ev.designators||[]).join(', ') || '—') + '</span>' +
+    ' · 采购料号：<span class="mono">' + esc(ev.supplierPn || '—') + '</span>' +
+    ' · 状态：' + esc(ev.status || '') + '</div>' +
+    '<div>BOM 原值：' + esc(ev.bomRaw == null ? '—' : ev.bomRaw) +
+    ' · BOM 归一值：' + esc(normValueText(ev, 'bomNormalized')) + '</div>' +
+    '<div>目录原值：' + esc(ev.catalogRaw == null ? '—' : ev.catalogRaw) +
+    ' · 目录归一值：' + esc(normValueText(ev, 'catalogNormalized')) +
+    ' · 单位：' + esc(ev.unit || '—') + '</div>' +
+    '<div>目录来源：' + esc(ev.catalogSource || '—') + src + ' · 数据时间：' + esc(ev.retrievedAt || '—') + '</div>' +
+    ((ev.conflictValues && ev.conflictValues.length) ? '<div>多来源冲突值：' + esc(ev.conflictValues.join(' / ')) + '</div>' : '');
+  box.style.display = '';
+}
+async function showEvidence(eid){
+  let ev = (S.verify && S.verify.evidence || []).find(x => x.evidenceId === eid);
+  if(!ev){
+    try{
+      const r = await fetch('/api/evidence/' + encodeURIComponent(eid));
+      if(r.ok) ev = await r.json();
+    }catch(e){}
+  }
+  if(ev) renderEvidenceDetail(ev); else toast('未找到证据 ' + eid + '（可能结果已过期）');
+}
+function renderVerify(){
+  const out = $('verifyOut');
+  const d = S.verify;
+  if(!out || !d) return;
+  const s = d.summary || {};
+  const cov = s.coverage || {};
+  let html = '<div class="vsum">' +
+    '<span class="badge ' + ((s.errorCount||0) ? 'Error' : 'Info') + '">' + ((s.errorCount||0) ? '发现不符' : '未发现不符') + '</span> ' +
+    '<span>BOM ' + (s.bomItems||0) + ' 行 · 被动器件 ' + (s.passiveItems||0) + ' · 已核对 ' + (s.checked||0) + '</span> · ' +
+    '<span>一致 ' + (s.matched||0) + ' · 不符 ' + (s.mismatch||0) + ' · 仅警告 ' + (s.warning||0) + '</span> · ' +
+    '<span>信息不足 ' + (s.incomplete||0) + ' · 目录未收录 ' + (s.notInCatalog||0) + ' · 跳过 DNP ' + (s.skippedDnp||0) + '</span><br>' +
+    '<span class="muted">Error ' + (s.errorCount||0) + ' · Warning ' + (s.warningCount||0) + ' · Info ' + (s.infoCount||0) + '</span> · ' +
+    '<span class="muted">参数覆盖率 ' + (cov.percent == null ? 'N/A' : cov.percent + '%') + '（' + (cov.compared||0) + ' / ' + (cov.required||0) + '，缺目录值 ' + (cov.missingActual||0) + '）</span> · ' +
+    '<span class="muted">目录：' + esc((d.catalog||{}).name || '') + '（' + ((d.catalog||{}).entries||0) + ' 条）· 结果编号 ' + esc(d.verificationId || '') + '</span>' +
+    '</div>';
+  const findings = d.findings || [];
+  if(findings.length){
+    html += '<div style="max-height:300px;overflow:auto"><table><thead><tr>' +
+      '<th style="width:66px">级别</th><th style="width:64px">位号</th><th style="width:140px">规则</th>' +
+      '<th>说明</th><th style="width:110px">要求</th><th style="width:110px">目录值</th><th style="width:92px">证据</th><th style="width:220px">建议</th>' +
+      '</tr></thead><tbody>';
+    for(const f of findings){
+      const ev = f.evidenceId ? '<button class="evlink" data-ev="' + esc(f.evidenceId) + '">' + esc(f.evidenceId) + '</button>' : '—';
+      html += '<tr><td><span class="badge ' + esc(f.level) + '">' + esc(f.level) + '</span></td>' +
+        '<td class="mono">' + esc((f.designators||[]).join(', ') || '—') + '</td>' +
+        '<td>' + esc(f.ruleTitle || f.rule || '') + '</td>' +
+        '<td>' + esc(f.message || '') + '</td>' +
+        '<td>' + esc(f.required == null ? '—' : f.required) + '</td>' +
+        '<td>' + esc(f.actual == null ? '—' : f.actual) + '</td>' +
+        '<td>' + ev + '</td>' +
+        '<td class="muted">' + esc(f.suggestion || '') + '</td></tr>';
+    }
+    html += '</tbody></table></div>';
+  }else{
+    html += '<div style="margin-top:6px">未发现采购参数不符或信息不足项。</div>';
+  }
+  html += '<div id="verifyEvidenceDetail" class="evdetail" style="display:none"></div>';
+  const covRows = d.coverage || [];
+  if(covRows.length){
+    html += '<details style="margin-top:8px"><summary>参数覆盖率明细（' + covRows.length + ' 类）</summary>' +
+      '<div style="max-height:240px;overflow:auto;margin-top:6px"><table><thead><tr>' +
+      '<th>参数</th><th>要求数</th><th>已比对</th><th>一致</th><th>不符</th><th>缺目录值</th><th>未判定</th><th>冲突</th><th>覆盖率</th>' +
+      '</tr></thead><tbody>';
+    for(const r of covRows){
+      html += '<tr><td>' + esc(r.label || r.parameter) + '</td><td>' + (r.required||0) + '</td><td>' + (r.compared||0) +
+        '</td><td>' + (r.matched||0) + '</td><td>' + (r.mismatch||0) + '</td><td>' + (r.missingActual||0) +
+        '</td><td>' + (r.missingRequirement||0) + '</td><td>' + (r.conflict||0) + '</td><td>' +
+        (r.coveragePercent == null ? 'N/A' : r.coveragePercent + '%') + '</td></tr>';
+    }
+    html += '</tbody></table></div></details>';
+  }
+  const evidence = d.evidence || [];
+  if(evidence.length){
+    html += '<details style="margin-top:8px"><summary>证据链（' + evidence.length + ' 条，点击证据编号可在上方回查）</summary>' +
+      '<div style="max-height:220px;overflow:auto;margin-top:6px"><table><thead><tr>' +
+      '<th>证据编号</th><th>位号</th><th>参数</th><th>BOM 原值</th><th>BOM 归一值</th><th>目录原值</th><th>目录归一值</th><th>状态</th><th>来源</th><th>数据时间</th>' +
+      '</tr></thead><tbody>';
+    for(const ev of evidence){
+      html += '<tr><td><button class="evlink" data-ev="' + esc(ev.evidenceId) + '">' + esc(ev.evidenceId) + '</button></td>' +
+        '<td class="mono">' + esc((ev.designators||[]).join(', ') || '—') + '</td><td>' + esc(ev.label || ev.parameter) + '</td>' +
+        '<td>' + esc(ev.bomRaw == null ? '—' : ev.bomRaw) + '</td><td>' + esc(normValueText(ev, 'bomNormalized')) + '</td>' +
+        '<td>' + esc(ev.catalogRaw == null ? '—' : ev.catalogRaw) + '</td><td>' + esc(normValueText(ev, 'catalogNormalized')) + '</td>' +
+        '<td>' + esc(ev.status || '') + '</td><td>' + esc(ev.catalogSource || '') + '</td>' +
+        '<td>' + esc(ev.retrievedAt || '—') + '</td></tr>';
+    }
+    html += '</tbody></table></div></details>';
+  }
+  out.className = 'vout';
+  out.innerHTML = html;
+  out.querySelectorAll('.evlink').forEach(btn => btn.onclick = () => showEvidence(btn.dataset.ev));
+}
 /* 把一份审计结果铺到界面上：在线调用与静态快照共用这一段 */
 function apply(data){
   S.data = data; S.collapsed.clear(); S.feedback = {};
@@ -446,6 +638,16 @@ function apply(data){
   $('supplybar').classList.toggle('on', !!sp.enabled);
   // 每次重新审计 BOM 后，旧的坐标核对结果作废，等待用户重新上传 CPL
   S.cpl = null;
+  // v0.6：重新审计后旧的参数核对结果也作废，但保留已选目录，方便一键重新核对
+  S.verify = null;
+  if($('verifyBox')){
+    $('verifyBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
+    $('verifyDownload').style.display = 'none';
+    $('verifyOut').className = 'vout muted';
+    $('verifyOut').textContent = S.catalogText
+      ? ('BOM 已更新，是否使用已加载目录 ' + S.catalogName + ' 重新核对？点「开始参数核对」。')
+      : '选择本地参数目录 JSON 后点击「开始参数核对」；不需要重新审计 BOM，结果会带证据编号可回查。';
+  }
   if($('cplBox')){
     $('cplBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
     $('cplOut').className = 'cplout muted';
@@ -778,6 +980,15 @@ $('drop').onclick = () => $('file').click();
 $('file').onchange = (e) => { if(e.target.files[0]) runFile(e.target.files[0]); };
 $('pickCpl').onclick = () => $('cplFile').click();
 $('cplFile').onchange = (e) => { const f = e.target.files[0]; if(f) runCplFile(f); e.target.value = ''; };
+$('pickVerifyCatalog').onclick = () => $('verifyCatalogFile').click();
+$('verifyCatalogFile').onchange = (e) => { const f = e.target.files[0]; if(f) setVerifyCatalog(f); e.target.value = ''; };
+$('pickVerifyParams').onclick = () => $('verifyParamsFile').click();
+$('verifyParamsFile').onchange = (e) => { const f = e.target.files[0]; if(f) setVerifyParams(f); e.target.value = ''; };
+$('runVerify').onclick = runParameterVerify;
+$('verifyDownload').onclick = () => {
+  if(!S.verify){ toast('先完成一次参数核对'); return; }
+  download('easybom-verify.json', JSON.stringify(S.verify, null, 2));
+};
 ['dragenter','dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('hover'); }));
 ['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('hover'); }));
 $('drop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) runFile(f); });

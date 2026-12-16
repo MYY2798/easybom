@@ -1,0 +1,250 @@
+{
+  "name": "EasyBOM v0.6 演示参数目录",
+  "source": "本地 JSON 参数目录（演示样例）",
+  "retrieved_at": "2026-12-16",
+  "entries": {
+    "C25804": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      },
+      "source": "立创商城样例",
+      "retrieved_at": "2026-12-16"
+    },
+    "C25805": {
+      "mpn": "RC0603FR-074K7L",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "4.7kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      }
+    },
+    "C25806": {
+      "mpn": "RC0603JR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±5%",
+        "power": "0.063W"
+      }
+    },
+    "C25807": {
+      "mpn": "CC0603KRX7R9BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "50V",
+        "tolerance": "±10%",
+        "dielectric": "X7R",
+        "polarity": "nonpolarized"
+      }
+    },
+    "C25810": {
+      "mpn": "CC0603KRX7R8BB103",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "10nF",
+        "voltage": "50V",
+        "tolerance": "±10%",
+        "dielectric": "X7R",
+        "polarity": "nonpolarized"
+      }
+    },
+    "C25811": {
+      "mpn": "CC0603KRX7R8BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "25V",
+        "tolerance": "±10%",
+        "dielectric": "X7R",
+        "polarity": "nonpolarized"
+      }
+    },
+    "C25812": {
+      "mpn": "CC0603KRX7R9BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "50V",
+        "tolerance": "±20%",
+        "dielectric": "X7R",
+        "polarity": "nonpolarized"
+      }
+    },
+    "C25813": {
+      "mpn": "CC0603KRX5R9BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "50V",
+        "tolerance": "±10%",
+        "dielectric": "X5R",
+        "polarity": "nonpolarized"
+      }
+    },
+    "C25814": {
+      "mpn": "EEU-FR1E100",
+      "manufacturer": "Panasonic",
+      "category": "陶瓷电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "10uF",
+        "voltage": "25V",
+        "tolerance": "±20%",
+        "dielectric": "X7R",
+        "polarity": "无极性"
+      }
+    },
+    "C25815": {
+      "mpn": "SRN6045TA-100M",
+      "manufacturer": "Bourns",
+      "category": "电感",
+      "package": "0630",
+      "parameters": {
+        "inductance": "10uH",
+        "isat": "4A",
+        "irms": "3A",
+        "dcr": "30mΩ"
+      }
+    },
+    "C25816": {
+      "mpn": "SRN6045TA-100M",
+      "manufacturer": "Bourns",
+      "category": "电感",
+      "package": "0630",
+      "parameters": {
+        "inductance": "10uH",
+        "isat": "4A",
+        "irms": "3A",
+        "dcr": "30mΩ"
+      }
+    },
+    "C25817": {
+      "mpn": "SWPA6045S100MT",
+      "manufacturer": "Sunlord",
+      "category": "电感",
+      "package": "0630",
+      "parameters": {
+        "inductance": "10uH",
+        "isat": "3A",
+        "irms": "3A",
+        "dcr": "30mΩ"
+      }
+    },
+    "C25818": {
+      "mpn": "CDRH104R-100NC",
+      "manufacturer": "Sumida",
+      "category": "电感",
+      "package": "0630",
+      "parameters": {
+        "inductance": "10uH",
+        "isat": "4A",
+        "irms": "2A",
+        "dcr": "30mΩ"
+      }
+    },
+    "C25819": {
+      "mpn": "SLF6028T-100M",
+      "manufacturer": "TDK",
+      "category": "电感",
+      "package": "0630",
+      "parameters": {
+        "inductance": "10uH",
+        "isat": "4A",
+        "irms": "3A",
+        "dcr": "100mΩ"
+      }
+    },
+    "C25808": {
+      "mpn": "ACTUAL-MPN-01",
+      "manufacturer": "OTHERBRAND",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      }
+    },
+    "C25809": {
+      "mpn": "CAP-WRONG-CAT",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "50V"
+      }
+    },
+    "C25820": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0805",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      }
+    },
+    "C25821": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "sources": [
+        {
+          "name": "立创商城",
+          "url": "https://www.szlcsc.com/",
+          "retrieved_at": "2026-12-16",
+          "parameters": {
+            "resistance": "10kΩ",
+            "tolerance": "±1%",
+            "power": "0.1W"
+          }
+        },
+        {
+          "name": "厂商手册",
+          "url": "https://example.invalid/datasheet.pdf",
+          "retrieved_at": "2026-12-15",
+          "parameters": {
+            "resistance": "12kΩ",
+            "tolerance": "±1%",
+            "power": "0.1W"
+          }
+        }
+      ]
+    },
+    "C25822": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%"
+      }
+    }
+  }
+}
