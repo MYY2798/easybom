@@ -312,3 +312,13 @@
 - 测试结果：新增 `tests/test_v053_eda_locate.py` 4 条（上下文绑定、auditId 请求头隔离、页面定位控件、能力文档）；全量 `285 passed in 53.33s`；Playwright + mock EDA 实测页面点击「定位原理图」选中 `P-R1` 并缩放，点击「定位 PCB」选中 `PCB-R1`，无 pageerror。
 - 版本/文档：版本升到 v0.5.3，重建 `release/easybom_v0.5.3.eext`；README 补 v0.5.3 章节。
 - 遗留问题：Windows 安装包、采购料号参数交叉核对、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。
+
+## v0.5.4：Windows 安装包、启动器与环境诊断（2026-12-16）
+
+- 技术进度（启动器）：新增 `easybom/gui.py` 与 `tools/entry_gui.py`，tkinter 启动器自动探测已运行的 EasyBOM 服务（重复启动直接复用，不产生第二个冲突服务），否则从 8787 起自动挑空闲端口拉起步服务；提供打开审计台、安装 EDA 扩展（打开目录+复制路径+导入指引）、运行诊断、检查更新、登录 Windows 自启动开关，关闭时只停止自己启动的服务。
+- 技术进度（诊断与健康检查）：新增 `easybom/doctor.py` 与 CLI `easybom doctor [--json] [--service-url URL]`，检查运行环境、本地规则资源、Web 页面内联资源、配置目录可写、BOM/CPL 样例解析、本地服务、AI 配置与 EDA 扩展提示；`/api/health` 增加 `application`、`status`、`api_version`、`port`、`capabilities`，并保留旧字段兼容。
+- 技术进度（Windows 打包）：新增 `tools/easybom.spec`（PyInstaller 多入口 onedir 同时生成 `EasyBOM.exe` 与 `EasyBOM-Server.exe`）、`tools/installer.py`（当前用户安装器：默认 `%LOCALAPPDATA%\Programs\EasyBOM`、开始菜单/桌面快捷方式、HKCU 卸载登记、静默模式与中文/空格路径支持）、`tools/uninstaller.py`（图形/静默卸载，询问是否保留用户配置）和 `tools/build_windows_package.py` 一键构建脚本；`release/` 生成 `EasyBOM-Setup-v0.5.4-x64.exe`、`EasyBOM-Portable-v0.5.4-x64.zip`、`easybom_v0.5.4.eext`、`SHA256SUMS.txt`、`QUICKSTART.md`。
+- 关键修复：修复安装器把 `/S` 直接传给 argparse 导致双击启动抛出 `invalid option string '/S'` 的问题（统一转换为 `--silent`）；修复窗口卸载器使用 `timeout` 失败导致目录残留的问题（改为 `cmd /c ping ... & rmdir` 并正确传整条命令行）；修复 PyInstaller 打包后中文控制台输出乱码（Server 入口统一 stdout/stderr UTF-8）。
+- 测试结果：新增 `tests/test_v054_package.py` 8 条（doctor 报告/服务探测、health capabilities、GUI 探测/端口选择/命令构造、CLI doctor JSON、无 tkinter 导入、扩展包查找）；全量 `293 passed`（本地 Windows，pytest 91.38s）；实测冻结版 `EasyBOM-Server.exe doctor` 中文输出正常、8787 被占时自动回退 8788、中文+空格路径静默安装成功、卸载器静默卸载并清理目录。
+- 版本/文档：版本升到 v0.5.4（`__init__.py` / `pyproject.toml` / `extension.json`），重建 `release/easybom_v0.5.4.eext`；README 增加 Windows 一键安装与 v0.5.4 章节，新增 `QUICKSTART.md`。
+- 遗留问题：采购料号参数交叉核对（v0.6）、生产文件联合核对、成本/库存阶梯价、标准物料库、ECO/变体、AI 工程证据、团队工程化与真实工程人工标注 Benchmark 尚未完成。

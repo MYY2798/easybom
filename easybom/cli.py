@@ -220,6 +220,11 @@ def build_parser() -> argparse.ArgumentParser:
     undo.add_argument("-o", "--output", help="恢复 BOM 输出路径（默认 <input>.restored.csv）")
     undo.add_argument("--json", action="store_true", help="以 JSON 输出撤销结果摘要")
 
+    # 环境诊断：安装包用户/排障时检查运行环境、资源、配置目录与本地服务状态
+    doctor = subparsers.add_parser("doctor", help="环境自诊断（规则资源、配置目录、BOM/CPL 解析、本地服务）")
+    doctor.add_argument("--json", action="store_true", help="以 JSON 输出诊断结果")
+    doctor.add_argument("--service-url", default="", help="要探测的本地服务地址，默认 http://127.0.0.1:8787")
+
     # 整机 BOM：产品清单 JSON → 多板 + 结构件/线材/包装合并
     product = subparsers.add_parser("product", help="按产品清单合成整机 BOM（多板 + 外购件 + 配置变体）")
     product.add_argument("manifest", help="产品清单 JSON 文件")
@@ -276,6 +281,17 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "doctor":
+        import json as _json
+        from .doctor import doctor_markdown, run_doctor
+
+        report = run_doctor(getattr(args, "service_url", "") or "")
+        if getattr(args, "json", False):
+            print(_json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(doctor_markdown(report))
+        return 0 if report.get("ok") else 1
 
     if args.command in {"cpl-check", "cpl"}:
         import json as _json

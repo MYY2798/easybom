@@ -1371,8 +1371,26 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             self._send(200, render_page().encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/health":
-            self._json(200, {"ok": True, "version": __version__, "ruleset": ruleset_info(),
-                             "modes": list(ai_adapter.MODES)})
+            port = self.server.server_address[1] if getattr(self, "server", None) else 0
+            self._json(200, {
+                "ok": True,
+                "application": "EasyBOM",
+                "status": "ok",
+                "version": __version__,
+                "api_version": 1,
+                "port": port,
+                "ruleset": ruleset_info(),
+                "modes": list(ai_adapter.MODES),
+                "capabilities": {
+                    "audit": True,
+                    "cpl_check": True,
+                    "fix_preview": True,
+                    "undo": True,
+                    "benchmark": True,
+                    "doctor": True,
+                    "verify": True,
+                },
+            })
             return
         if path == "/api/latest":
             payload = latest_payload()

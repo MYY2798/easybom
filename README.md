@@ -10,6 +10,16 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
+## Windows 一键安装（v0.5.4 推荐）
+
+不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
+
+- `EasyBOM-Setup-v0.5.4-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.5.4-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.5.4.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+
+启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
+
 ## 三步快速体验
 
 ```powershell
@@ -38,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.5.3.eext
+#    release/easybom_v0.5.4.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.5.3.eext
+#    产物：build/easybom_v0.5.4.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.3.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.5.4.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -77,6 +87,14 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.5.4 Windows 安装包、启动器与环境诊断
+
+- **Windows 当前用户安装包**：`EasyBOM-Setup-v0.5.4-x64.exe`（默认 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），创建开始菜单/桌面快捷方式、写入 HKCU 卸载登记；支持静默安装 `--silent --install-dir ... --no-launch --no-desktop`，中文/空格路径已实测；支持保留/删除用户数据的卸载器 `EasyBOM-Uninstall.exe`。
+- **桌面启动器**：`EasyBOM.exe`（tkinter，随包内置 `EasyBOM-Server.exe`）启动时复用已运行的 EasyBOM 服务，否则自动挑空闲端口启动；提供打开审计台、安装 EDA 扩展（打开目录 + 复制路径 + 导入指引）、运行诊断、检查更新与登录 Windows 自启动开关。
+- **便携版与扩展**：`EasyBOM-Portable-v0.5.4-x64.zip` 解压即用；安装目录自带 `extensions/easybom_v0.5.4.eext`；Release 提供 `SHA256SUMS.txt` 与 `QUICKSTART.md`。
+- **健康检查与诊断**：`/api/health` 增加 `application`、`status`、`api_version`、`port`、`capabilities`；新增 `easybom doctor [--json] [--service-url URL]`，检查运行环境、规则/页面资源、配置目录可写、BOM/CPL 解析样例、本地服务、AI 配置与 EDA 扩展连接提示。
+- **打包可复现**：`tools/build_windows_package.py` 一键完成 eext → PyInstaller onedir → 卸载器 → 便携版 → 安装包 → SHA256 汇总；`tools/easybom.spec` 同时产出 GUI 与 Server 两个入口。
 
 ### v0.5.3 EDA 点击定位、审计任务上下文与多标签隔离
 
@@ -156,7 +174,7 @@ python -m easybom benchmark run --dataset benchmark/datasets -o benchmark/report
 python -m easybom benchmark compare --baseline benchmark/baselines/v0.5.0.json --current benchmark/reports/summary.json --fail-on-regression
 python -m easybom benchmark report --input benchmark/reports/summary.json -o benchmark/reports/summary.html
 
-# 跑离线回归测试，预期 285 passed
+# 跑离线回归测试，预期 293 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -383,7 +401,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`285 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
+预期结果：`293 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
 
 ## 复现说明
 
@@ -395,7 +413,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 285 passed
+pytest -q                      # 预期 293 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

@@ -11,6 +11,10 @@ output/*
 .DS_Store
 *.log
 
+# Windows 安装包/便携版二进制随 GitHub Release 发布，不进 Git 仓库
+release/*.exe
+release/*.zip
+
 # 扩展入口是手写的 IIFE（不是构建产物），要进仓库，否则别人 clone 后打不出 .eext
 !extension/dist/
 !extension/dist/index.js
