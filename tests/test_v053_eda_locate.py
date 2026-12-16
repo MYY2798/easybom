@@ -82,6 +82,8 @@ def test_page_contains_eda_locate_controls_and_context_binding():
         "jumpToLocateCandidate", "edaLocateDocs", "sch_SelectControl",
         "pcb_SelectControl", "zoomToSelectedPrimitives", "doSelectPrimitives",
         "getCurrentProjectInfo", "projectContext", "locateBox",
+        # 改版对比的新增/删除行：服务端 designators 是字符串，前端不能直接 .join
+        "Array.isArray(it.designators)",
     ]:
         assert needle in html, needle
 

@@ -1397,7 +1397,8 @@ async function renderDiff(){
       if(!rows.length) continue;
       html += '<h3>' + label + '（' + rows.length + ' 行）</h3><table><thead><tr><th style="width:150px">位号</th><th>型号</th><th style="width:150px">封装</th><th style="width:70px">用量</th></tr></thead><tbody>';
       for(const it of rows){
-        html += '<tr><td class="mono">' + esc((it.designators || []).join(', ')) + '</td>' +
+        const refs = Array.isArray(it.designators) ? it.designators.join(', ') : (it.designators || '');
+        html += '<tr><td class="mono">' + esc(refs) + '</td>' +
                 '<td>' + esc(it.mpn || it.value || '') + '</td><td class="muted">' + esc(it.footprint || '') + '</td>' +
                 '<td>' + (it.quantity != null ? it.quantity : '') + '</td></tr>';
       }
