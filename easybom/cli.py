@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import List, Sequence
 
@@ -13,6 +14,49 @@ from . import report_docx, report_html
 from .rules import audit_items
 from .supplier import open_provider, collect_part_numbers
 from .summary import build_merge_csv, merge_items
+
+
+def _add_supply_args(parser: argparse.ArgumentParser, catalog_help: str) -> None:
+    """供应链数据源二选一：--catalog 本地 JSON 目录（离线），--lcsc 立创商城实时查询。"""
+    parser.add_argument("--catalog", help=catalog_help)
+    parser.add_argument(
+        "--lcsc",
+        action="store_true",
+        help="联网实时核对立创商城库存/价格/生命周期/替代料等（免账号；结果本机缓存 24 小时，匿名额度用完会自动停查并保留进度）",
+    )
+
+
+def _lcsc_progress(done: int, total: int, part: str) -> None:
+    """料号较多时在 stderr 刷进度，避免大工程看起来像卡住；小 BOM 不刷屏。"""
+    if total >= 20 and (done % 10 == 0 or done >= total):
+        end = "\n" if done >= total else ""
+        print(
+            f"\r[EasyBOM] 立创商城查询 {done}/{total}（当前 {part}）   ",
+            end=end,
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _open_provider(args: argparse.Namespace):
+    """按命令行参数选供应链数据源：--lcsc 优先，其次 --catalog，都没有则关闭（NullProvider）。"""
+    if getattr(args, "lcsc", False):
+        if getattr(args, "catalog", None):
+            print("[EasyBOM] 同时传了 --lcsc 与 --catalog，本次以 --lcsc 为准。", file=sys.stderr)
+        from .lcsc import LcscProvider
+
+        return LcscProvider(progress=_lcsc_progress)
+    return open_provider(getattr(args, "catalog", None))
+
+
+def _close_provider(provider) -> None:
+    """结束查询：立创数据源会把本机缓存落盘（NullProvider/CatalogProvider 的 close 为空操作）。"""
+    close = getattr(provider, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def _write_output(content: str, output: str | None) -> None:
@@ -87,10 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = subparsers.add_parser("audit", help="审计单个 BOM 文件")
     audit.add_argument("bom", help="BOM CSV/XLSX 文件")
     audit.add_argument("-o", "--output", help="报告输出路径，默认打印到终端")
-    audit.add_argument(
-        "--catalog",
-        help="供应链目录 JSON（可选）；不传则只跑离线规则，不做在线核对",
-    )
+    _add_supply_args(audit, "供应链目录 JSON（可选）；不传则只跑离线规则，不做在线核对")
 
     merge = subparsers.add_parser("merge", help="多板 BOM 归并汇总")
     merge.add_argument("boms", nargs="+", help="多个 BOM CSV/XLSX 文件")
@@ -104,10 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     checklist = subparsers.add_parser("checklist", help="导出采购核对表 CSV")
     checklist.add_argument("bom", help="BOM CSV/XLSX 文件")
     checklist.add_argument("-o", "--output", help="CSV 输出路径")
-    checklist.add_argument(
-        "--catalog",
-        help="供应链目录 JSON（可选）；传了才把供应链规则并入待确认项",
-    )
+    _add_supply_args(checklist, "供应链目录 JSON（可选）；传了才把供应链规则并入待确认项")
 
     # 批量审计：一个目录里的全部 BOM 一次性体检，出一张汇总表。
     audit_dir = subparsers.add_parser(
@@ -119,10 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--details",
         help="把每个文件的离线审计报告写到该目录（可选，按相对路径镜像）",
     )
-    audit_dir.add_argument(
-        "--catalog",
-        help="供应链目录 JSON（可选）；不传则只跑离线规则",
-    )
+    _add_supply_args(audit_dir, "供应链目录 JSON（可选）；不传则只跑离线规则")
 
     # 从嘉立创 EDA 工程（.eprj3）直接审计：桥接导出 BOM 后复用 audit 流程。
     project = subparsers.add_parser(
@@ -140,10 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["md", "docx", "html"],
         help="多工程输出时的报告格式，默认 md",
     )
-    project.add_argument(
-        "--catalog",
-        help="供应链目录 JSON（可选）；不传则只跑离线规则",
-    )
+    _add_supply_args(project, "供应链目录 JSON（可选）；不传则只跑离线规则")
     project.add_argument(
         "--bom-dir",
         help="桥接导出的中间 BOM CSV 目录，默认 output/.bridge",
@@ -198,11 +230,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "audit":
         items = load_bom(args.bom)
-        # 供应链数据源默认关闭（NullProvider）；传 --catalog 才做在线/离线核对。
-        provider = open_provider(getattr(args, "catalog", None))
-        issues = audit_items(items, provider=provider)
-        source_name = Path(args.bom).name
-        supply_status = provider.status_line(len(collect_part_numbers(items)))
+        # 供应链数据源默认关闭（NullProvider）；传 --catalog 或 --lcsc 才做核对。
+        provider = _open_provider(args)
+        try:
+            issues = audit_items(items, provider=provider)
+            source_name = Path(args.bom).name
+            supply_status = provider.status_line(len(collect_part_numbers(items)))
+        finally:
+            _close_provider(provider)
         _write_report(
             audit_report(items, issues, source_name, supply_status),
             lambda: report_docx.build_audit_docx(items, issues, source_name, supply_status),
@@ -246,9 +281,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "checklist":
         items = load_bom(args.bom)
-        # 传 --catalog 时把供应链命中项一并写进“待确认项”，让核对表覆盖到库存/停产类问题。
-        provider = open_provider(getattr(args, "catalog", None))
-        issues = audit_items(items, provider=provider)
+        # 传 --catalog / --lcsc 时把供应链命中项一并写进“待确认项”，让核对表覆盖到库存/停产类问题。
+        provider = _open_provider(args)
+        try:
+            issues = audit_items(items, provider=provider)
+        finally:
+            _close_provider(provider)
         _write_output(build_checklist_csv(items, issues), args.output)
         return 0
 
@@ -260,8 +298,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not root.is_dir():
             print(f"[EasyBOM] 目录不存在：{root}")
             return 2
-        provider = open_provider(getattr(args, "catalog", None))
-        results = audit_directory(root, provider=provider)
+        provider = _open_provider(args)
+        try:
+            results = audit_directory(root, provider=provider)
+        finally:
+            _close_provider(provider)
         if not results:
             print(f"[EasyBOM] 目录下没有找到 BOM 文件（.csv / .xlsx）：{root}")
             return 2
@@ -315,33 +356,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = Path(args.output) if args.output else None
         multi = len(project_paths) > 1
         written: List[tuple[str, str]] = []
-        provider = open_provider(getattr(args, "catalog", None))
+        provider = _open_provider(args)
+        try:
+            for project_path, items in results.items():
+                stem = Path(project_path).stem
+                if out is None:
+                    target = None
+                elif multi:
+                    # 多工程时 -o 是目录，报告按工程名分别落盘，避免互相覆盖。
+                    out.mkdir(parents=True, exist_ok=True)
+                    target = str(out / f"{stem}_audit.{args.format}")
+                else:
+                    target = str(out)
 
-        for project_path, items in results.items():
-            stem = Path(project_path).stem
-            if out is None:
-                target = None
-            elif multi:
-                # 多工程时 -o 是目录，报告按工程名分别落盘，避免互相覆盖。
-                out.mkdir(parents=True, exist_ok=True)
-                target = str(out / f"{stem}_audit.{args.format}")
-            else:
-                target = str(out)
-
-            issues = audit_items(items, provider=provider)
-            source_name = f"{stem}（工程桥接）"
-            supply_status = provider.status_line(len(collect_part_numbers(items)))
-            _write_report(
-                audit_report(items, issues, source_name, supply_status),
-                lambda i=items, s=issues, n=source_name, st=supply_status: report_docx.build_audit_docx(
-                    i, s, n, st
-                ),
-                target,
-                html_builder=lambda i=items, s=issues, n=source_name, st=supply_status: report_html.build_audit_html(
-                    i, s, n, st
-                ),
-            )
-            written.append((project_path, target or "终端"))
+                issues = audit_items(items, provider=provider)
+                source_name = f"{stem}（工程桥接）"
+                supply_status = provider.status_line(len(collect_part_numbers(items)))
+                _write_report(
+                    audit_report(items, issues, source_name, supply_status),
+                    lambda i=items, s=issues, n=source_name, st=supply_status: report_docx.build_audit_docx(
+                        i, s, n, st
+                    ),
+                    target,
+                    html_builder=lambda i=items, s=issues, n=source_name, st=supply_status: report_html.build_audit_html(
+                        i, s, n, st
+                    ),
+                )
+                written.append((project_path, target or "终端"))
+        finally:
+            _close_provider(provider)
 
         print(_bridge_summary_lines(evidences, written))
         success = sum(1 for e in evidences if e.get("ok"))

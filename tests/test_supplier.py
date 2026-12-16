@@ -129,7 +129,7 @@ def test_fetch_infos_caches_and_skips_disabled():
 
 
 def test_provider_failure_does_not_break_audit():
-    """接入真实接口后单料号报错，不应中断整个审计。"""
+    """接入真实接口后单料号报错，不应中断整个审计，也不能误报成“查无此料”。"""
     class BrokenProvider:
         name = "坏接口"
         enabled = True
@@ -141,8 +141,8 @@ def test_provider_failure_does_not_break_audit():
             pass
 
     issues = audit_items([_item("R1", "C1")], provider=BrokenProvider())
-    # 查询异常按"查不到"处理：给出提示但不抛异常
-    assert "part_not_found" in {i.rule for i in issues}
+    # 查询失败 ≠ 查无此料：该料号整条跳过，不产生任何供应链结论
+    assert not ({i.rule for i in issues} & SUPPLY_RULES)
 
 
 def test_cli_catalog_flag_writes_status(tmp_path):
@@ -159,3 +159,77 @@ def test_cli_catalog_flag_writes_status(tmp_path):
     assert main(["audit", str(ROOT / "cases" / "demo_all_v2.csv"), "-o", str(out_without)]) == 0
     text_without = out_without.read_text(encoding="utf-8")
     assert "供应链校验：未启用" in text_without
+
+# ---- 封装兼容判定：来自 S13 梁山派等真实板的“商城封装 vs EDA 封装”对照 ----
+
+from easybom.rules import _footprint_compatible, _package_key  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "supplier_pkg, bom_footprint",
+    [
+        ("DO-214AA(SMB)", "SMB_L4.6-W3.6-LS5.3-RD"),              # JEDEC 别名
+        ("DO-214AC(SMA)", "SMA_L4.3-W2.6-LS5.2-RD"),
+        ("SOT-523-3", "SOT-523-3_L1.6-W0.8-P1.00-LS1.6-BR"),
+        ("SOT-23", "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"),          # SOT-23 默认 3 脚
+        ("SOT-23-5", "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL"),
+        ("DFN1006-2L", "DFN-SMD_L1.0-W0.6-BI"),
+        ("QFN-32", "QFN-32_L5.0-W5.0-P0.50-BL"),
+        ("0603", "F0603"),
+        ("0402", "led0402-rd"),
+        ("0603", "C0603"),
+        ("0402", "R0402"),
+        ("1008", "ind-smd_l2.5-w2.0_tfm252012alma2r2mtaa"),       # 只写毫米尺寸的电感封装
+        ("SMD3215-2P", "crystal-smd_l3.2-w1.5-1"),
+        ("SMD2016-4P", "crystal-smd_4p-l2.0-w1.6-bl-2"),
+        ("SOIC-8", "SOIC-8_L5.2-W5.2-P1.27-LS7.9-BL"),
+        ("SOP-8", "SOIC-8_L5.2-W5.2-P1.27-LS7.9-BL"),             # 常见混用叫法
+        ("LQFP-144", "lqfp-144_20.0x20.0x0.5p"),
+        ("TSOP-54", "tsop-54_l22.2-w10.2-p0.80-ls11.8-bl"),
+        ("TO-252-2", "TO-252-2_L6.6-W6.1-P4.57-LS9.9-BL"),
+    ],
+)
+def test_footprint_compatible_real_world_pairs(supplier_pkg, bom_footprint):
+    assert _footprint_compatible(supplier_pkg, bom_footprint) is True
+
+
+@pytest.mark.parametrize(
+    "supplier_pkg, bom_footprint",
+    [
+        ("0603", "0805"),
+        ("0402", "0603"),
+        ("SOT-23", "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL"),          # 3 脚料挂 5 脚封装
+        ("SOT-23-5", "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL"),
+        ("LQFP-48", "lqfp-64_10x10x0.5p"),
+        ("QFN-32", "QFN-40_L5.0-W5.0-P0.40-BL"),
+        ("SOD-123", "SMA_L4.3-W2.6-LS5.2-RD"),
+        ("SMD3215-2P", "crystal-smd_l3.2-w2.5-4p"),               # 3215 ≠ 3225
+        ("SOIC-8", "TSSOP-20_L6.5-W4.4-P0.65-LS6.4-BL"),
+    ],
+)
+def test_footprint_incompatible_real_world_pairs(supplier_pkg, bom_footprint):
+    assert _footprint_compatible(supplier_pkg, bom_footprint) is False
+
+
+@pytest.mark.parametrize(
+    "supplier_pkg, bom_footprint",
+    [
+        ("SMD", "sw-smd_4p-l4.2-w3.3-p2.15-ls5.1"),              # 商城只写 SMD
+        ("插件,P=2.54mm", "HDR-TH_40P-P2.54-V-M-R2-C20-S2.54"),   # 只写“插件”
+        ("0603", "some-vendor-site-name"),                       # EDA 封装名识别不了
+        ("", "0603"),
+    ],
+)
+def test_footprint_unknown_is_not_judged(supplier_pkg, bom_footprint):
+    """任何一边识别不了就返回 None（跳过），绝不硬判。"""
+    assert _footprint_compatible(supplier_pkg, bom_footprint) is None
+
+
+def test_package_key_examples():
+    assert _package_key("DO-214AA(SMB)") == "smb"
+    assert _package_key("DFN1006-2L") == "leadless:2"
+    assert _package_key("DFN-SMD_L1.0-W0.6-BI") == "leadless"
+    assert _package_key("SMD3215-2P") == "xtal:3.2x1.5"
+    assert _package_key("crystal-smd_l3.2-w1.5-1") == "xtal:3.2x1.5"
+    assert _package_key("ind-smd_l2.5-w2.0_tfm252012alma2r2mtaa") == "chip:1008"
+    assert _package_key("SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL") == "sot23:5"

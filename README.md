@@ -38,16 +38,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.2.3.eext
+#    release/easybom_v0.3.0.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.2.3.eext
+#    产物：build/easybom_v0.3.0.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.2.3.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.3.0.eext`（仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -83,6 +83,7 @@ easybom serve --no-open
 - 两版 BOM 改版对比，并按风险分级：删除物料、封装变化、料号变化为高风险，参数值与数量突变为中风险，新增物料为提示，报告中先列高风险项；
 - 分类数量/金额统计与缺料预警；
 - 单行采购核对表 CSV 与多板归并清单 CSV（UTF-8 BOM，可直接用 Excel 打开）；核对表按核对动作排列（序号 / 位号 / 数量 / 分类 / 参数值 / 封装 / 制造商 / 料号 / 最高等级 / 待确认项 / 建议动作 / 原始行号 / 来源文件），规则名用中文并在括号内保留规则键，右侧直接给可执行动作（如「补封装」「按起订量凑单或换供应商」），空值统一写作「—」，可直接当待办清单用；
+- 可选供应链核对（默认关闭）：`--lcsc` 实时查立创商城（库存/价格/生命周期/RoHS/封装/替代料，免账号；受商城匿名额度限制时自动熔断+本机缓存断点续查），`--catalog` 用本地目录离线复现；
 - 报告标注生成时间、规则集版本、输入文件与模型状态，便于复核结论来源；
 - Markdown 文本、Word（.docx）与自包含 HTML（.html）三种排版报告；
 - 可复现 CLI 命令与测试案例。
@@ -102,7 +103,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 跑离线回归测试，预期 179 passed
+# 跑离线回归测试，预期 225 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -211,13 +212,11 @@ docs/           设计方案、验收表、路线、合规对照
 output/         生成的报告与清单（默认不纳入版本库）
 ```
 
-## 供应链校验（接口已预留，默认未接入）
+## 供应链校验（可选：立创商城实时查询 / 离线目录）
 
-审计分两层：**离线规则层**始终运行、不依赖任何外部服务；**供应链校验层**默认关闭，接入数据源后才会核对料号可获得性。这样保证离线可复现，也为后续接嘉立创商城接口留好位置。
+审计分两层：**离线规则层**始终运行、不依赖任何外部服务；**供应链校验层**默认关闭，传 `--lcsc`（立创商城实时查询）或 `--catalog`（本地目录）才启用。不传时报告明确标注「供应链校验：未启用」，不会假装核对过库存与停产状态。
 
-当前状态：**未接入商城接口**，报告会明确标注「供应链校验：未启用」，不会假装核对过库存与停产状态。
-
-接入后新增的 8 条检查（接口不给的字段自动跳过，不猜）：
+启用后新增的 8 条检查（接口不给的字段自动跳过，不猜）：
 
 | 规则 | 级别 | 检查内容 |
 |---|---|---|
@@ -225,12 +224,45 @@ output/         生成的报告与清单（默认不纳入版本库）
 | `part_lifecycle_risk` | Warning | 已停产（EOL）或不推荐用于新设计（NRND） |
 | `stock_insufficient` | Warning | 当前库存低于本行需求（附交期） |
 | `single_source` | Warning | 无替代料，属单一来源 |
-| `footprint_supplier_mismatch` | Warning | 官方封装与 BOM 封装族不一致 |
+| `footprint_supplier_mismatch` | Warning | 商城封装与 BOM 封装明显不兼容（两边都能识别才判） |
 | `moq_below` | Info | 需求低于最小起订量，需凑单 |
 | `price_missing` | Info | 取不到价格，成本核算不完整 |
 | `rohs_risk` | Warning | 标注为非 RoHS 合规 |
 
-**离线试用**（不需要任何账号，用本地目录模拟接口返回）：
+### 方式一：立创商城实时查询（`--lcsc`，免账号、免 Key）
+
+```powershell
+# 单块板子开启实时供应链核对（库存 / 价格 / 生命周期 / RoHS / 封装 / 替代料数）
+python -m easybom audit output/.bridge/S13_LiangShan/S13_LiangShan_bom.csv -o output/lcsc_S13.md --lcsc
+
+# checklist / audit-dir / audit-project 同样支持 --lcsc
+python -m easybom checklist cases/board.csv --lcsc -o output/checklist_lcsc.csv
+python -m easybom audit-dir output/.bridge -o output/batch_lcsc.md --lcsc
+```
+
+数据来自立创商城网页端的两个公开查询接口（不需要登录、不需要 API Key）：`so.szlcsc.com/query/product` 按 C 编号查商品，`icsearch.szlcsc.com/pc/p/sub/search/num` 批量查替代料数。实测字段映射：
+
+| 立创接口字段 | 规则里的含义 |
+|---|---|
+| `stockNumber` | 库存（低于本行需求 → `stock_insufficient`） |
+| `productPriceList` 最低档单价 | 价格（取不到才报 `price_missing`） |
+| `minBuyNumber` | 起订量（需求低于它 → `moq_below`） |
+| `productCycle` / `isMarkAutoOffShelves` | 生命周期（`stop_product`、自动下架 → EOL，→ `part_lifecycle_risk`） |
+| `rohsLabal` | RoHS（只认明确标记；商城没标留空，不误报） |
+| `encapsulationModel` | 商城封装，与 EDA 封装名做保守兼容判定（→ `footprint_supplier_mismatch`） |
+| `subNum`（替代料接口） | 替代料数（=0 → `single_source`） |
+
+**匿名额度与断点续查（重要）**：立创商城对未登录的网页端查询有次数限制——实测同一 IP 连续查约 20 多个料号后，接口返回 `code=411 强制用户登录`。EasyBOM 对此的处理：
+
+- 识别 411 为「额度受限」而不是查询失败：立即停止联网（不刷接口），剩余料号整条跳过，**不会误报** `part_not_found` 或其它供应链结论；
+- 已查结果实时落本机缓存（`%APPDATA%\easybom\lcsc_cache.json`，默认 24 小时内有效；命中缓存不耗额度）；
+- 报告页眉如实写：「已核对 23（实查 0、缓存 23）、未核对 13（立创商城匿名额度受限，进度已缓存，重跑自动续查）」；
+- 稍后重跑同一条命令：已缓存的料号直接命中，只查还没缓存的料号——多跑几次（或等额度恢复 / 换网络）即可把整板查完；
+- 登录用户可选：把浏览器里 szlcsc.com 的 Cookie 放进环境变量 `EASYBOM_LCSC_COOKIE` 以提高额度（不填也能用）。
+
+所以 `--lcsc` 适合小中板一次查完；大工程配合缓存分批续查；完全离线、可复现的演示与测试继续用 `--catalog` 本地目录（字段格式相同）。注意这两个接口是商城网页前端内部接口而非官方开放平台 API，商城改版可能变动字段，解析层对缺失字段按「未知」跳过而不是猜。
+
+### 方式二：离线目录 `--catalog`（不需要任何账号，结果可离线复现）
 
 ```powershell
 python -m easybom audit cases/demo_all_v1.csv --catalog cases/supply_catalog_sample.json -o output/supply_demo.md
@@ -238,7 +270,9 @@ python -m easybom audit cases/demo_all_v1.csv --catalog cases/supply_catalog_sam
 
 本地目录格式见 `cases/supply_catalog_sample.json`，字段与真实接口返回一致（`stock`/`lifecycle`/`price`/`moq`/`rohs`/`alternatives`/`package`）。
 
-**接入真实商城接口**只需实现一个类，规则层不用改：
+### 换别家数据源
+
+实现一个类即可（`easybom/lcsc.py` 的 `LcscProvider` 就是现成范例），规则层不用改：
 
 ```python
 from easybom.supplier import PartInfo, SupplierProvider
@@ -248,7 +282,7 @@ class JlcApiProvider:
     enabled = True
 
     def lookup(self, part_number: str) -> PartInfo | None:
-        # 调官方接口，把返回字段映射进 PartInfo；查不到返回 None
+        # 调接口，把返回字段映射进 PartInfo；查不到返回 None；网络错抛异常
         ...
 
     def close(self) -> None:
@@ -287,7 +321,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`179 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装交叉核对），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
+预期结果：`225 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言。
 
 ## 复现说明
 
@@ -299,7 +333,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 179 passed
+pytest -q                      # 预期 225 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md

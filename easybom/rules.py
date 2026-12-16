@@ -17,7 +17,7 @@ from .model import (
     base_category,
     _category_by_text,
 )
-from .supplier import SupplierProvider, fetch_infos
+from .supplier import LOOKUP_ERROR_KEY, SupplierProvider, fetch_infos
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 PLACEHOLDER_RE = re.compile(r"^\{.*!.*\}$|manufacturer\s*part\s*!", re.IGNORECASE)
@@ -326,6 +326,183 @@ def _footprint_family(footprint: str) -> str:
     return re.split(r"[-_]", base)[0]
 
 
+# 常见贴片阻容/电感/LED 的英制尺寸码（同时列出毫米长宽，用于识别只写尺寸不写码的封装名）
+_IMPERIAL_DIMS = {
+    "0201": (0.6, 0.3),
+    "0402": (1.0, 0.5),
+    "0603": (1.6, 0.8),
+    "0805": (2.0, 1.25),
+    "1206": (3.2, 1.6),
+    "1210": (3.2, 2.5),
+    "1812": (4.5, 3.2),
+    "2010": (5.0, 2.5),
+    "2512": (6.3, 3.2),
+    "1008": (2.5, 2.0),
+    "2220": (5.7, 5.0),
+    "2835": (2.8, 3.5),
+    "3030": (3.0, 3.0),
+    "3528": (3.5, 2.8),
+    "5050": (5.0, 5.0),
+}
+_CHIP_CODE_RE = re.compile(
+    r"(?<!\d)(01005|0201|0402|0603|0805|1206|1210|1812|2010|2512|1008|2220|2835|3030|3528|5050)(?!\d)"
+)
+
+
+def _imperial_from_dims(length: float, width: float) -> str:
+    """把毫米尺寸（L×W）反查成英制尺寸码；对不上任何常见尺寸时返回空串。"""
+    hi, lo = max(length, width), min(length, width)
+    for code, (a, b) in _IMPERIAL_DIMS.items():
+        if abs(hi - a) <= 0.2 and abs(lo - b) <= 0.2:
+            return code
+    return ""
+
+
+def _package_key(text: str) -> str:
+    """把「立创商城封装名」或「嘉立创 EDA 封装名」归一成同一个可比对的键。
+
+    返回空串表示识别不了（例如商城只写 ``SMD`` / ``插件``，或 EDA 封装名是厂商自定名），
+    此时调用方应放弃判定而不是猜。键的形态：
+
+    - ``chip:0603`` / ``chip:1008``：贴片阻容、LED、保险丝等按尺寸码归一的封装；
+    - ``xtal:3.2x1.5`` / ``xtal:hc49``：晶振按外形尺寸归一；
+    - ``sma`` / ``smb`` / ``smc`` / ``sod123`` / ``sot23:5`` / ``to252``：二极管、三极管、功率封装；
+    - ``so:8`` / ``qfp:48`` / ``leadless:32`` / ``tsop:54`` / ``dip:8``：IC 封装（``kind:引脚数``，
+      引脚数未知时只写 ``kind``，比对时视为兼容）。
+
+    这些规则来自真实工程实测（S13 梁山派等）里 LCSC 封装名与 EDA 封装名的对照，
+    只做**保守**归一：拿不准的一律返回空串不判，宁可漏报也不把正常板刷成误报。
+    """
+    t = str(text or "").strip().lower()
+    if not t:
+        return ""
+    t = t.replace("（", "(").replace("）", ")").replace("，", ",")
+    t = re.sub(r"\s+", "", t)
+
+    # 1) 晶振：SMD3215-2P / SMD-3225 或 EDA 的 crystal-smd_l3.2-w1.5
+    if any(tok in t for tok in ("crystal", "xtal", "hc-49", "hc49")) or re.search(r"smd-?\d{4}", t):
+        if "hc-49" in t or "hc49" in t:
+            return "xtal:hc49"
+        a = b = None
+        m = re.search(r"smd-?(\d{2})(\d{2})", t)
+        if m:
+            a, b = int(m.group(1)) / 10, int(m.group(2)) / 10
+        else:
+            m = re.search(r"(?<!\d)(\d{2})(\d{2})(?!\d)", t)
+            if m:
+                a, b = int(m.group(1)) / 10, int(m.group(2)) / 10
+            else:
+                m = re.search(r"l(\d+(?:\.\d+)?)-w(\d+(?:\.\d+)?)", t)
+                if m:
+                    a, b = float(m.group(1)), float(m.group(2))
+        if a is None or b is None:
+            return ""
+        hi, lo = max(a, b), min(a, b)
+        return f"xtal:{hi:g}x{lo:g}"
+
+    # 2) 二极管 / 三极管 / 功率封装（JEDEC 别名）
+    if re.search(r"do-?214ac|(?<![a-z0-9])sma(?![a-z0-9])", t):
+        return "sma"
+    if re.search(r"do-?214aa|(?<![a-z0-9])smb(?![a-z0-9])", t):
+        return "smb"
+    if re.search(r"do-?214ab|(?<![a-z0-9])smc(?![a-z0-9])", t):
+        return "smc"
+    if re.search(r"(?<![a-z0-9])do-?41(?![0-9])", t):
+        return "do41"
+    if "do-201ad" in t or "do201ad" in t:
+        return "do201ad"
+    if re.search(r"(?<![a-z0-9])do-?15(?![0-9a-z])", t):
+        return "do15"
+    if "minimelf" in t or "melf" in t or re.search(r"(?<![a-z0-9])ll-?34(?![0-9])", t):
+        return "melf"
+    m = re.search(r"(?<![a-z])sod-?(\d{2,3})(?:fl|f|w)?(?![a-z0-9])", t)
+    if m:
+        return f"sod{m.group(1)}"
+    m = re.search(r"(?<![a-z])sot-?(\d{2,3})(?:-?(\d)l?p?)?", t)
+    if m:
+        base, suffix = m.group(1), m.group(2)
+        if base == "23":
+            return f"sot23:{suffix or '3'}"
+        if base == "363":
+            return "sot23:6"
+        return f"sot{base}"
+    if re.search(r"(?<![a-z])to-?220f?(?![0-9])", t):
+        return "to220"
+    if re.search(r"(?<![a-z])to-?252(?![0-9])|(?<![a-z])dpak(?![a-z])", t):
+        return "to252"
+    if re.search(r"(?<![a-z])to-?263(?![0-9])|(?<![a-z])d2pak(?![a-z])", t):
+        return "to263"
+    if re.search(r"(?<![a-z])to-?247(?![0-9])", t):
+        return "to247"
+    if re.search(r"(?<![a-z])to-?277(?![0-9])", t):
+        return "to277"
+    if re.search(r"(?<![a-z])to-?92(?![0-9])", t):
+        return "to92"
+
+    # 3) 无引脚封装 DFN/QFN/WSON/SON 统一为 leadless（命名各家混用，引脚数才是硬信息）
+    m = re.search(r"(?<![a-z])(wdfn|udfn|xdfn|dfn|wqfn|vqfn|tqfn|uqfn|qfn|wson|uson|son)(?![a-z])", t)
+    if m:
+        rest = t[m.end():]
+        size = re.match(r"-?(\d{4})(?!\d)", rest)   # DFN1006 之类 4 位是尺寸码不是引脚数
+        if size:
+            rest = rest[size.end():]
+        pins = re.match(r"[-_]?(\d{1,3})l?(?![0-9])", rest)
+        return f"leadless:{pins.group(1)}" if pins else "leadless"
+
+    # 4) 其它 IC 封装：kind + 可选引脚数
+    ic_kind = None
+    m = re.search(
+        r"(?<![a-z])(soic|sop|so|htssop|etssop|tssop|ssop|qsop|msop|lqfp|tqfp|qfp|sqfp|tsop|pdip|dip|sip|plcc|vfbga|lbga|fbga|bga|lga)(?![a-z])",
+        t,
+    )
+    if m:
+        raw_kind = m.group(1)
+        kind = {
+            "soic": "so", "sop": "so", "so": "so",
+            "htssop": "tssop", "etssop": "tssop", "tssop": "tssop",
+            "ssop": "ssop", "qsop": "ssop", "msop": "msop",
+            "lqfp": "qfp", "tqfp": "qfp", "qfp": "qfp", "sqfp": "qfp",
+            "tsop": "tsop", "pdip": "dip", "dip": "dip", "sip": "sip",
+            "plcc": "plcc", "vfbga": "bga", "lbga": "bga", "fbga": "bga", "bga": "bga", "lga": "lga",
+        }[raw_kind]
+        rest = t[m.end():]
+        pins = re.match(r"[-_]?(\d{1,3})(?![0-9])", rest)
+        ic_kind = f"{kind}:{pins.group(1)}" if pins else kind
+    if ic_kind is not None:
+        return ic_kind
+
+    # 5) 贴片尺寸码（含 F0603 / led0402-rd / C0603 这类带前缀的 EDA 封装名）
+    m = _CHIP_CODE_RE.search(t)
+    if m:
+        return f"chip:{m.group(1)}"
+
+    # 6) 只写了毫米尺寸的 EDA 封装（如 ind-smd_l2.5-w2.0）→ 反查英制尺寸码
+    m = re.search(r"l(\d+(?:\.\d+)?)-w(\d+(?:\.\d+)?)", t)
+    if m:
+        code = _imperial_from_dims(float(m.group(1)), float(m.group(2)))
+        if code:
+            return f"chip:{code}"
+    return ""
+
+
+def _footprint_compatible(supplier_package: str, bom_footprint: str) -> Optional[bool]:
+    """商城封装与 BOM 封装是否兼容：True 兼容 / False 明显打架 / None 识别不了不判。
+
+    ``kind:引脚数`` 的键若有一方引脚数未知，只比 kind（兼容）；两边引脚数都有且不同才判打架。
+    """
+    a = _package_key(supplier_package)
+    b = _package_key(bom_footprint)
+    if not a or not b:
+        return None
+    if a == b:
+        return True
+    ka, _, pa = a.partition(":")
+    kb, _, pb = b.partition(":")
+    if ka == kb and (not pa or not pb):
+        return True
+    return False
+
+
 def _footprint_expected_categories(footprint: str) -> set[str]:
     """从封装族推断期望器件分类；只认强信号，泛用封装返回空集不判。
 
@@ -449,8 +626,11 @@ def _audit_supply(items: List[BomItem], provider: SupplierProvider) -> List[Audi
         part = (item.supplier_pn or "").strip()
         if not part:
             continue
-        # part_not_found 只对"确实查过且查不到"的料号判定；查过但接口异常返回 None 同样记为查不到。
+        # 查询本身失败（断网/超时/接口异常）的料号整条跳过：查不动不等于查无此料。
         info = infos.get(part.upper())
+        if info is not None and info.raw.get(LOOKUP_ERROR_KEY):
+            continue
+        # part_not_found 只对“确实查过且查不到”的料号判定。
         refs = item.designators
         if info is None:
             issues.append(AuditIssue(
@@ -533,9 +713,13 @@ def _audit_supply(items: List[BomItem], provider: SupplierProvider) -> List[Audi
                 row_number=item.row_number,
             ))
 
-        # 料号与封装交叉核对：官方封装与 BOM 封装族不一致时，贴片几乎必然出错。
+        # 料号与封装交叉核对：两边封装都能识别且明显不兼容时才报。
+        # 商城封装名（DO-214AA(SMB) / DFN1006-2L / SMD3215-2P）与 EDA 封装名
+        # （SMB_L4.6-W3.6… / crystal-smd_l3.2-w1.5）写法差异极大，识别不了就跳过，
+        # 避免把命名差异当成挂错封装。
         if info.package and item.footprint:
-            if _footprint_family(info.package) != _footprint_family(item.footprint):
+            verdict = _footprint_compatible(info.package, item.footprint)
+            if verdict is False:
                 issues.append(AuditIssue(
                     level=SUPPLY_RULE_LEVEL["footprint_supplier_mismatch"],
                     rule="footprint_supplier_mismatch",

@@ -7,6 +7,8 @@
   的 ``lookup()``，把返回值填进 :class:`PartInfo`，供应链相关规则立刻生效，无需改规则代码；
 - **可离线复现**：:class:`CatalogProvider` 读本地 JSON 目录文件，格式与真实接口返回一致，
   评委无需任何账号即可复现供应链校验的完整链路；
+- **可接真实商城**：:class:`easybom.lcsc.LcscProvider` 实时查立创商城（``--lcsc`` 开关），
+  不需要登录或 API Key，结果缓存到本机；
 - 数据只用于判定，不写入 BOM、不回写 EDA 工程、不落在报告里除结论外的敏感字段。
 """
 from __future__ import annotations
@@ -19,6 +21,11 @@ from typing import Any, Dict, List, Optional, Protocol
 # 生命周期状态归一：商城接口各家用词不同，这里统一成三档
 LIFECYCLE_EOL = {"eol", "obsolete", "discontinued", "停产", "已停产"}
 LIFECYCLE_NRND = {"nrnd", "not recommended for new designs", "不推荐用于新设计"}
+
+
+# 查询失败占位标记：网络超时/接口异常时用带此标记的 PartInfo 占位，
+# 规则层看到它就跳过该料号——查不动 ≠ 查无此料，不能误报成 part_not_found。
+LOOKUP_ERROR_KEY = "_lookup_error"
 
 
 @dataclass
@@ -196,16 +203,36 @@ def collect_part_numbers(items: List[Any]) -> List[str]:
 
 
 def fetch_infos(items: List[Any], provider: SupplierProvider) -> Dict[str, Optional[PartInfo]]:
-    """批量查询并缓存：同一料号只查一次，避免重复请求与重复计费。"""
+    """批量查询并缓存：同一料号只查一次，避免重复请求与重复计费。
+
+    两种“没有结果”要分开：
+    - ``provider.lookup`` 返回 ``None``：确实查过且查无此料，规则层报 ``part_not_found``；
+    - ``provider.lookup`` 抛异常：查询本身失败（断网/超时/限流），这里用带
+      ``LOOKUP_ERROR_KEY`` 标记的占位 :class:`PartInfo` 记录，规则层跳过该料号，
+      不会把网络抖动误报成“料号写错”。
+
+    若 provider 提供 ``prefetch(parts)``（如立创商城数据源批量预取替代料数），
+    这里会先调用一次；预取失败不影响后续逐个查询。
+    """
     cache: Dict[str, Optional[PartInfo]] = {}
     if not getattr(provider, "enabled", False):
         return cache
-    for part in collect_part_numbers(items):
+    parts = collect_part_numbers(items)
+    prefetch = getattr(provider, "prefetch", None)
+    if callable(prefetch):
+        try:
+            prefetch(parts)
+        except Exception:
+            pass
+    for part in parts:
         key = part.upper()
         if key in cache:
             continue
         try:
             cache[key] = provider.lookup(part)
-        except Exception:  # 单料号查询失败不应中断整个审计
-            cache[key] = None
+        except Exception as exc:  # 单料号查询失败不应中断整个审计
+            cache[key] = PartInfo(
+                part_number=part,
+                raw={LOOKUP_ERROR_KEY: f"{type(exc).__name__}: {exc}"},
+            )
     return cache
