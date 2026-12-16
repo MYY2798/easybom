@@ -15,6 +15,8 @@ from .rules import audit_items
 from .supplier import open_provider, collect_part_numbers
 from .summary import build_merge_csv, merge_items
 
+CONSISTENCY_PROFILE_CHOICES = ("personal", "strict", "smt", "production")
+
 
 def _add_supply_args(parser: argparse.ArgumentParser, catalog_help: str) -> None:
     """供应链数据源二选一：--catalog 本地 JSON 目录（离线），--lcsc 立创商城实时查询。"""
@@ -273,6 +275,26 @@ def build_parser() -> argparse.ArgumentParser:
     inst.add_argument("-o", "--output", help="实例索引 JSON 输出路径；省略则打印摘要")
     inst.add_argument("--json", action="store_true", help="在终端输出完整 JSON")
 
+    # v0.6.3 多源工程一致性：原理图 / PCB / BOM / CPL / 采购目录联合检查
+    cons = subparsers.add_parser(
+        "consistency",
+        help="多源工程一致性联合检查（原理图/PCB/BOM/CPL/采购目录，14 条跨源规则与一致性矩阵）",
+    )
+    cons.add_argument("bom", help="BOM CSV/XLSX 文件")
+    cons.add_argument("--snapshot", help="project-snapshot 导出的工程快照 JSON（含原理图与 PCB 器件）")
+    cons.add_argument("--pcb", help="PCB 元件导出清单 CSV/XLSX（没有工程快照时使用）")
+    cons.add_argument("--cpl", help="贴片坐标文件 CSV/XLSX")
+    cons.add_argument("--catalog", help="采购参数目录 JSON/CSV/XLSX（可选，用于采购核对列）")
+    cons.add_argument("--meta", help="来源元数据 JSON（variant/revision/generatedAt/snapshotDigest）")
+    cons.add_argument("--profile", default="strict", choices=list(CONSISTENCY_PROFILE_CHOICES),
+                      help="分级检查模板：personal(个人打样)/strict(工程严格)/smt(SMT 批量)/production(完整生产)")
+    cons.add_argument("--variant", default="", help="覆盖/补充装配变体（如 STANDARD、ALT）")
+    cons.add_argument("--revision", default="", help="覆盖/补充生产修订号（如 REV-A）")
+    cons.add_argument("-o", "--output", help="报告输出路径（.md / .html / .json），默认打印 Markdown")
+    cons.add_argument("--json", action="store_true", help="以 JSON 输出完整联合检查结果")
+    cons.add_argument("--strict", action="store_true",
+                      help="结论为 BLOCKED 或 INCOMPLETE 时返回退出码 1，便于 CI 门禁")
+
     # 采购料号参数交叉核对：用本地参数目录核对 BOM 中 R/C/L 的参数、封装、身份与多来源冲突
     verify = subparsers.add_parser(
         "verify",
@@ -400,6 +422,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif not args.json:
             s = index.get("summary") or {}
             print(f"[EasyBOM] 实例索引 {s.get('instanceCount', 0)} 个 -> {args.output}")
+        return 0
+
+    if args.command == "consistency":
+        import json as _json
+        from .consistency import (
+            check_consistency_files,
+            consistency_markdown,
+            write_consistency_report,
+        )
+
+        bom_path = Path(args.bom)
+        if not bom_path.exists():
+            print(f"[EasyBOM] BOM 不存在：{bom_path}")
+            return 2
+        try:
+            result = check_consistency_files(
+                bom_path,
+                snapshot_path=args.snapshot,
+                pcb_path=args.pcb,
+                cpl_path=args.cpl,
+                catalog_path=args.catalog,
+                meta_path=args.meta,
+                profile=args.profile,
+                variant=args.variant,
+                revision=args.revision,
+            )
+        except (OSError, ValueError, _json.JSONDecodeError) as exc:
+            print(f"[EasyBOM] 多源一致性检查失败：{exc}", file=sys.stderr)
+            return 2
+        if args.output:
+            write_consistency_report(result, args.output)
+        if args.json:
+            print(_json.dumps(result, ensure_ascii=False, indent=2))
+        elif not args.output:
+            print(consistency_markdown(result))
+        else:
+            conclusion = result.get("conclusion") or {}
+            counts = result.get("counts") or {}
+            print(
+                f"[EasyBOM] 多源一致性：{conclusion.get('status', '')} — {conclusion.get('summary', '')}；"
+                f"Error {counts.get('Error', 0)} / Warning {counts.get('Warning', 0)} / Info {counts.get('Info', 0)} "
+                f"-> {args.output}"
+            )
+        conclusion = result.get("conclusion") or {}
+        if args.strict and conclusion.get("status") in {"BLOCKED", "INCOMPLETE"}:
+            return 1
         return 0
 
     if args.command == "verify":

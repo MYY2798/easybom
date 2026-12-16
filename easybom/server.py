@@ -89,6 +89,7 @@ from .instances import (
     quick_recheck,
     summarize_changes_for_ui,
 )
+from .consistency import CONSISTENCY_RULES, check_consistency, consistency_markdown, parse_cpl_bytes, parse_pcb_export_bytes
 
 # 只允许这几种后缀写临时文件；其余一律当 CSV 处理，避免路径注入。
 _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
@@ -218,6 +219,8 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "waivedIssues": {},
             "previousIssues": [],
             "issueStatuses": issue_statuses,
+            # v0.6.3：多源工程一致性最近一次联合检查结果（按审计会话隔离）
+            "consistencyResult": None,
         }
         _SESSIONS[key] = entry
         _AUDIT_SESSIONS[audit_id] = entry
@@ -531,6 +534,121 @@ def set_issue_status(req: Dict[str, Any]) -> Dict[str, Any]:
             "issueStatuses": entry["issueStatuses"],
             "project": _project_payload(entry),
         }
+
+
+def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+    """v0.6.3 POST /api/consistency：多源工程一致性联合检查。
+
+    支持复用当前审计会话 BOM（或传 bomText）、工程快照/PCB 导出、CPL 文件、
+    参数目录（或 useLatestVerify 复用当前标签页最近一次采购核对结果）。
+    """
+    from .verify import ParameterCatalog, verify_items
+
+    with _LOCK:
+        entry = _active_entry()
+        session_items = list((entry or {}).get("items") or [])
+        session_name = (entry or {}).get("name") or "当前BOM.csv"
+        scope = _verification_scope()
+        session_snapshot = (entry or {}).get("projectSnapshot")
+
+    bom_text = str(req.get("bomText") or "").strip()
+    bom_name = str(req.get("bomName") or req.get("name") or session_name)
+    if bom_text:
+        items = _parse_items_from_text(bom_text, bom_name)
+    else:
+        items = session_items
+    if not items:
+        raise ValueError("还没有审计结果，请先审计 BOM，或提供 bomText")
+
+    snapshot = req.get("snapshot") if isinstance(req.get("snapshot"), dict) else None
+    # 请求未带工程快照时，复用当前审计会话已同步的工程快照（若存在）
+    if snapshot is None and isinstance(session_snapshot, dict) and session_snapshot.get("boards"):
+        snapshot = session_snapshot
+    pcb_export = None
+    pcb_b64 = req.get("pcbFileBase64") or req.get("pcbBase64")
+    if isinstance(pcb_b64, str) and pcb_b64:
+        try:
+            pcb_data = base64.b64decode(pcb_b64)
+        except Exception as exc:
+            raise ValueError(f"PCB 元件清单文件解码失败：{exc}") from exc
+        pcb_export = parse_pcb_export_bytes(pcb_data, str(req.get("pcbName") or "pcb.csv"))
+    elif isinstance(req.get("pcbRows"), list):
+        pcb_export = {"name": str(req.get("pcbName") or "PCB 导出"),
+                      "source": "pcb_export", "components": list(req["pcbRows"])}
+
+    parsed_cpl = None
+    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
+    if isinstance(cpl_b64, str) and cpl_b64:
+        try:
+            cpl_data = base64.b64decode(cpl_b64)
+        except Exception as exc:
+            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
+        parsed_cpl = parse_cpl_bytes(cpl_data, str(req.get("cplName") or "cpl.csv"))
+    elif isinstance(req.get("cplText"), str) and req["cplText"].strip():
+        suffix = Path(str(req.get("cplName") or "cpl.csv")).suffix.lower()
+        if suffix not in _ALLOWED_SUFFIX:
+            suffix = ".csv"
+        with tempfile.TemporaryDirectory(prefix="easybom-cons-cpl-") as tmp:
+            cpl_path = Path(tmp) / ("cpl" + suffix)
+            cpl_path.write_text(req["cplText"], encoding="utf-8")
+            from .cpl import parse_cpl
+            parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+
+    verify_result: Optional[Dict[str, Any]] = None
+    verification_id_req = str(req.get("verificationId") or "").strip()
+    if verification_id_req:
+        with _LOCK:
+            verify_result = _VERIFY_RESULTS.get(verification_id_req)
+        if verify_result is None:
+            raise ValueError(f"找不到参数核对结果：{verification_id_req}")
+    elif _truthy(req.get("useLatestVerify")):
+        # 按当前标签页/审计会话取最近一次参数核对，避免跨工程证据串用
+        with _LOCK:
+            vid = _VERIFY_LATEST.get(scope, "")
+            verify_result = _VERIFY_RESULTS.get(vid) if vid else None
+
+    catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
+    if isinstance(catalog_b64, str) and catalog_b64:
+        try:
+            cat_data = base64.b64decode(catalog_b64)
+        except Exception as exc:
+            raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+        catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
+        params = req.get("params")
+        verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
+        with _LOCK:
+            global _VERIFY_SEQ
+            _VERIFY_SEQ += 1
+            verify_id = f"VF-{_VERIFY_SEQ:04d}"
+            verify_result["verificationId"] = verify_id
+            verify_result["auditId"] = scope
+            _VERIFY_RESULTS[verify_id] = verify_result
+            _VERIFY_LATEST[scope] = verify_id
+    elif isinstance(req.get("catalog"), (dict, list)):
+        catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
+        verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+
+    result = check_consistency(
+        items, snapshot, parsed_cpl, verify_result,
+        source_meta=req.get("sourceMeta") if isinstance(req.get("sourceMeta"), dict) else req.get("source_meta"),
+        profile=str(req.get("profile") or "strict"),
+        variant=str(req.get("variant") or ""),
+        revision=str(req.get("revision") or ""),
+        bom_name=bom_name,
+        pcb_export=pcb_export,
+    )
+    result["auditId"] = (entry or {}).get("auditId", "")
+    result["verificationId"] = (verify_result or {}).get("verificationId", "")
+    with _LOCK:
+        if entry is not None:
+            entry["consistencyResult"] = result
+    return result
+
+
+def latest_consistency() -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        entry = _active_entry()
+        return dict((entry or {}).get("consistencyResult") or {}) or None
 
 
 def _item_payload(item: BomItem) -> Dict[str, Any]:
@@ -1907,6 +2025,8 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     "project_sync": True,
                     "instance_index": True,
                     "quick_recheck": True,
+                    "consistency": True,
+                    "consistency_rules": len(CONSISTENCY_RULES),
                 },
             })
             return
@@ -1923,6 +2043,13 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "还没有参数核对结果"})
                 return
             self._json(200, result)
+            return
+        if path == "/api/consistency/latest":
+            result = latest_consistency()
+            if not result:
+                self._json(404, {"error": "还没有多源一致性检查结果"})
+                return
+            self._json(200, {"ok": True, "consistency": result})
             return
         if path in ("/api/project/instances", "/api/project/state", "/api/issue-statuses"):
             state = get_project_state()
@@ -2159,6 +2286,27 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     self._error(400, str(exc))
                     return
                 self._json(200, result)
+                return
+
+            if parsed.path == "/api/consistency":
+                body = self._read_body()
+                try:
+                    req = json.loads(body.decode("utf-8") or "{}")
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._error(400, f"请求体不是合法 JSON：{exc}")
+                    return
+                if not isinstance(req, dict):
+                    self._error(400, "请求体应为 JSON 对象")
+                    return
+                try:
+                    result = run_consistency_check(req)
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                except Exception as exc:
+                    self._error(400, f"多源一致性检查失败：{exc}")
+                    return
+                self._json(200, {"ok": True, **result, "markdown": consistency_markdown(result)})
                 return
 
             if parsed.path == "/api/cpl-check":

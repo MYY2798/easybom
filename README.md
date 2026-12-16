@@ -10,13 +10,13 @@
 > 仓库：`https://github.com/MYY2798/easybom`
 > 演示视频：待录制
 
-## Windows 一键安装（v0.6.2 推荐）
+## Windows 一键安装（v0.6.3 推荐）
 
 不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
 
-- `EasyBOM-Setup-v0.6.2-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.2-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.2.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- `EasyBOM-Setup-v0.6.3-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
+- `EasyBOM-Portable-v0.6.3-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
+- `easybom_v0.6.3.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
 
 启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
 
@@ -48,16 +48,16 @@ easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
 easybom serve --no-open
 
 # 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.2.eext
+#    release/easybom_v0.6.3.eext
 #    或者自己从源码打一份（纯标准库，不用 npm）
 .\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.2.eext
+#    产物：build/easybom_v0.6.3.eext
 
 # 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
 #    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.2.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.3.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
 
 三档模式都在这个页面里切换：
 
@@ -87,6 +87,17 @@ easybom serve --no-open
 
 端口被占也不用管：服务从 8787 起最多试 5 个端口（8788–8791），扩展页面按同样顺序探测，探到哪个用哪个。
 
+
+### v0.6.3 原理图 / PCB / BOM / CPL / 采购目录多源联合检查
+
+- **统一实例 + 一致性矩阵**：复用 v0.6.2 统一器件实例索引，新增 `easybom/consistency.py`；逐位号输出原理图 / PCB / BOM / CPL / 采购核对五列状态（✓ 一致 · ✗ 冲突/缺失 · ? 无法核对 · — 不适用）及结论标签，缺数据不会显示为通过。
+- **14 条跨源规则**：`schematic_missing_in_bom`、`bom_missing_in_schematic`、`schematic_missing_in_pcb`、`pcb_missing_in_schematic`、`schematic_pcb_package_mismatch`、`schematic_bom_value_mismatch`（支持 4K7/4700Ω、100nF/0.1uF 等效归一）、`pcb_bom_package_mismatch`、`pcb_missing_in_cpl`、`cpl_missing_in_pcb`、`pcb_cpl_side_mismatch`、`assembly_variant_mismatch`、`manufacturing_revision_mismatch`、`source_document_stale`、`component_identity_ambiguous`；已有 BOM↔CPL 规则复用并归并去重，同一缺陷不重复报告。
+- **分级检查模板**：`personal` 个人打样（BOM 必需）、`strict` 工程严格（BOM+原理图+PCB+CPL）、`smt` SMT 批量（BOM+CPL）、`production` 完整生产（全部+参数目录），缺必需数据返回 `INCOMPLETE`，状态可同时保留 `BLOCKED / REVIEW / INCOMPLETE`。
+- **器件角色与装配方式**：按位号/属性识别电气元器件、测试点、机械器件、安装孔、光学定位点、文档对象；装配方式支持 SMT / THT / 手焊 / 机械装配 / 外购组件 / DNP / 选装。
+- **联合核对报告**：输出 JSON / Markdown / HTML，包含数据源、结论与检查总清单、问题列表、一致性矩阵、BOM/CPL/采购差异、装配方式与器件角色、未通过规则证据、不通过项证据与全部规则总清单。
+- **CLI**：`easybom consistency BOM.csv --snapshot snapshot.json --pcb pcb.csv --cpl cpl.csv --catalog catalog.json --profile strict -o 报告.html`（`--json` 输出结构化 JSON，`--strict` 在 BLOCKED/INCOMPLETE 时返回 1；PCB 也支持 CSV/XLSX 元件导出清单，来源元数据可用 `--meta` 或 `<输入>.meta.json`）。
+- **Web 审计台**：结果区新增「多源工程一致性」面板：选择模板，上传工程快照 JSON / PCB 导出 / CPL / 参数目录，或勾选「复用最近一次参数核对」；在 EDA 内打开时自动采集当前工程快照。新增 `POST /api/consistency`、`GET /api/consistency/latest`，健康检查返回 `consistency` 能力与规则数。
+- **发行包同步**：`EasyBOM-Setup-v0.6.3-x64.exe`、`EasyBOM-Portable-v0.6.3-x64.zip`、`easybom_v0.6.3.eext` 从 v0.6.3 源码重建。
 
 ### v0.6.2 统一工程实例、修改同步与增量复审
 

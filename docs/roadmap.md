@@ -181,3 +181,10 @@
 - 接口与页面：新增 `GET /api/project/instances`、`POST /api/project/snapshot`、`POST /api/project/recheck`、`POST /api/issue-status`；审计台结果区新增「工程实例与修改同步」面板（刷新快照、重新核对相关器件、全量重新审计、问题状态标签与豁免按钮）。
 - 测试：新增 `tests/test_v062_project_sync.py` 9 条；全量 pytest 322 passed；Playwright + mock EDA 页面实测通过。
 - 遗留问题：真实 EDA 工程快照采集尚需在已启动的嘉立创 EDA 专业版实测；v0.6.3 多源工程一致性、v0.6.5 生产交付中心待继续。
+
+## 14. v0.6.3 多源工程一致性（2026-12-16）
+
+- 已完成：新增 `easybom/consistency.py`（14 条跨源规则：原理图/BOM/PCB/CPL 缺失与封装/值冲突、装配面冲突、装配变体/生产修订不一致、来源过期、实例身份歧义；一致性矩阵 ✓/✗/?/—；6 组检查总清单；结论状态 PASS/REVIEW/BLOCKED/INCOMPLETE 并保留多状态；分级模板 personal/strict/smt/production；联合核对报告 Markdown/HTML/JSON；PCB 导出 CSV/XLSX 解析、CPL 解析复用、来源 sidecar 元数据）。
+- 接口与页面：CLI 新增 `easybom consistency`（`--snapshot/--pcb/--cpl/--catalog/--meta/--profile/--variant/--revision/--json/--strict/-o`）；服务端新增 `POST /api/consistency`、`GET /api/consistency/latest`，health 返回 `consistency` 能力；审计台新增「多源工程一致性」面板（模板选择、快照/PCB/CPL/目录上传、复用参数核对、矩阵/总清单/问题表与下载）。
+- 测试：新增 `tests/test_v063_consistency.py` 11 条；全量 pytest 333 passed；Playwright + mock EDA 页面实测 PASS（12/14 规则执行、0 问题）；页面脚本 `node --check` 通过。
+- 遗留问题：v0.6.5 生产交付中心（打样前一键检查、交付 ZIP、package-check）待继续。

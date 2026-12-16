@@ -352,3 +352,12 @@
 - 测试结果：新增 `tests/test_v062_project_sync.py` 9 条；单文件 9 passed；全量 pytest 322 passed；页面脚本 `node --check` 通过。
 - 版本/文档：版本升到 0.6.2（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.2 说明。
 - 遗留问题：真实嘉立创 EDA 工程中的快照脚本需人工打开软件后复测；v0.6.3 多源工程一致性与 v0.6.5 生产交付中心待实现。
+
+## v0.6.3：多源工程一致性检查（2026-12-16）
+
+- 技术进度（规则与矩阵）：新增 `easybom/consistency.py`，基于统一实例索引实现 14 条跨源规则（7 条原理图/BOM/PCB 缺失与封装/值冲突、3 条 PCB/BOM↔CPL 复用去重规则、装配变体、生产修订、来源过期、实例身份歧义）；一致性矩阵逐位号给出原理图/PCB/BOM/CPL/采购核对五列状态；器件角色与装配方式沿用实例模型推断；缺数据源时规则进入 skipped 并给出原因，不当作通过；参数等值比较支持 4K7/4700Ω、100nF/0.1uF 等归一写法；PCB 元件导出支持 CSV/XLSX。
+- 技术进度（模板与报告）：四种分级模板 personal（BOM）/strict（BOM+原理图+PCB+CPL）/smt（BOM+CPL）/production（全部+参数目录）；结论优先级 BLOCKED > INCOMPLETE > REVIEW > PASS 且保留多状态；联合核对报告输出 JSON/Markdown/HTML，含数据源、结论总清单、问题列表、矩阵、BOM/CPL/采购差异、角色装配、未通过规则证据、不通过项证据与全部规则总清单。
+- 技术进度（CLI/服务端/页面）：CLI 新增 `consistency` 子命令；`server.py` 新增 `POST /api/consistency`（支持 BOM 文本/会话 BOM、快照/会话快照、PCB 文件或行、CPL 文件或文本、参数目录文件或对象、最近参数核对复用）、`GET /api/consistency/latest` 与 health 能力；审计台新增「多源工程一致性」面板，EDA 内自动采集当前工程快照，页面脚本通过 `node --check`。
+- 测试结果：新增 `tests/test_v063_consistency.py` 11 passed；全量 pytest 333 passed；Playwright + Edge + mock EDA 实测 PASS；CLI strict 模式缺数据返回 1。
+- 版本/文档：版本升到 0.6.3（`__init__.py` / `pyproject.toml` / `extension.json`），README / QUICKSTART / roadmap 增加 v0.6.3 说明。
+- 遗留问题：真实嘉立创 EDA 工程快照与真实 PCB 导出清单尚未人工复测；v0.6.5 生产交付中心待实现。

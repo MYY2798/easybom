@@ -125,6 +125,14 @@ PAGE_HTML = """<!doctype html>
   .projectbox{margin:0 0 14px;padding:10px 12px;border:1px solid #dbeafe;border-radius:8px;background:#f8fbff}
   .projectbox.stale{border-color:#f59e0b;background:#fffbeb}
   .projectbox .pout{margin-top:6px;font-size:12.5px}
+  .consbox{margin:0 0 14px;padding:10px 12px;border:1px solid #a7f3d0;border-radius:8px;background:#f6fffb}
+  .consbox .cout{margin-top:8px;font-size:12.5px}
+  .consbox table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .consbox th,.consbox td{padding:4px 7px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}
+  .consbox .st-PASS{color:#047857;font-weight:600}.consbox .st-REVIEW{color:#b45309;font-weight:600}
+  .consbox .st-BLOCKED{color:#b91c1c;font-weight:600}.consbox .st-INCOMPLETE{color:#475569;font-weight:600}
+  .consbox .cell-x{color:#b91c1c;font-weight:700}.consbox .cell-ok{color:#047857;font-weight:700}
+  .consbox .cell-q{color:#b45309;font-weight:700}.consbox .cell-na{color:#94a3b8}
   .verifybox{margin:0 0 14px;padding:10px 12px;border:1px dashed #c8ccd4;border-radius:8px;background:#fff}
   .verifybox .vout{margin-top:8px;font-size:12.5px}
   .verifybox table{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -265,6 +273,28 @@ PAGE_HTML = """<!doctype html>
       </div>
       <div id="projectOut" class="pout muted">审计后点击「刷新工程快照」可建立实例索引并检测工程修改；单文件/静态快照模式不会读取 EDA 工程。</div>
     </div>
+    <div class="consbox" id="consBox">
+      <div class="row">
+        <b>多源工程一致性 · 原理图 / PCB / BOM / CPL / 采购核对</b>
+        <span class="muted">v0.6.3 · 14 条跨源规则 + 一致性矩阵 + 联合核对报告；缺少数据不当作通过</span>
+        <span class="grow"></span>
+        <select id="consProfile" title="分级检查模板">
+          <option value="strict">工程严格（BOM+原理图+PCB+CPL）</option>
+          <option value="personal">个人打样（BOM 必需）</option>
+          <option value="smt">SMT 批量（BOM+CPL）</option>
+          <option value="production">完整生产（全部+目录）</option>
+        </select>
+        <button class="primary" id="runConsistency">开始多源一致性检查</button>
+      </div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="muted">工程快照 JSON <input type="file" id="consSnapshot" accept=".json,application/json"></label>
+        <label class="muted">PCB 导出清单 <input type="file" id="consPcb" accept=".csv,.xlsx,.xls"></label>
+        <label class="muted">CPL 坐标 <input type="file" id="consCpl" accept=".csv,.xlsx,.xls"></label>
+        <label class="muted">参数目录（可选） <input type="file" id="consCatalog" accept=".json,.csv,.xlsx,.xls,.xlsm"></label>
+        <label class="muted" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="consUseVerify"> 复用最近一次参数核对</label>
+      </div>
+      <div id="consOut" class="cout muted">未上传工程快照时，若在嘉立创 EDA 内打开本页会自动读取当前工程；PCB/CPL/目录不提供时相关规则记入“未执行”，不会显示为通过。</div>
+    </div>
     <div class="cplbox" id="cplBox">
       <div class="row" style="margin-bottom:0">
         <b>生产文件一致性 · BOM ↔ 贴片坐标（CPL）</b>
@@ -378,7 +408,8 @@ PAGE_HTML = """<!doctype html>
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
             feedback:{}, fixSelected:new Set(), locate:null, project:null, issueStatuses:{}, recheckBusy:false,
-            verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'' };
+            verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'',
+            consistency:null, consBusy:false };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 /* v0.5.3：所有 /api 请求自动带上当前 auditId，服务端据此隔离多标签页的审计会话。 */
@@ -749,6 +780,9 @@ function apply(data){
       ? ('BOM 已更新，是否使用已加载目录 ' + S.catalogName + ' 重新核对？点「开始参数核对」。')
       : '选择参数目录（JSON/CSV/XLSX）并审计 BOM 后点击「开始参数核对」。';
   }
+  if($('consBox')){
+    $('consBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
+  }
   if($('cplBox')){
     $('cplBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
     $('cplOut').className = 'cplout muted';
@@ -793,6 +827,9 @@ function apply(data){
   renderFix();
   renderOrder();
   renderProject();
+  // v0.6.3：重新审计后清空旧的多源一致性结果，等待用户重新检查
+  S.consistency = null;
+  renderConsistency();
 
   $('result').style.display = 'block';
   render();
@@ -1557,6 +1594,139 @@ async function markIssueStatus(fid, waived){
 if($('syncProjectBtn')) $('syncProjectBtn').onclick = () => syncProjectSnapshot(false);
 if($('quickRecheckBtn')) $('quickRecheckBtn').onclick = () => recheckProject('affected');
 if($('fullRecheckBtn')) $('fullRecheckBtn').onclick = () => recheckProject('full');
+if($('runConsistency')) $('runConsistency').onclick = () => runConsistencyCheck();
+
+/* ---------- v0.6.3 多源工程一致性：原理图 / PCB / BOM / CPL / 采购核对 ---------- */
+function fileToText(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(fr.error || new Error('读取文件失败'));
+    fr.readAsText(file, 'utf-8');
+  });
+}
+function fileToB64(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const s = String(fr.result || '');
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    fr.onerror = () => reject(fr.error || new Error('读取文件失败'));
+    fr.readAsDataURL(file);
+  });
+}
+function consCellClass(v){
+  if(v === '✓') return 'cell-ok';
+  if(v === '✗') return 'cell-x';
+  if(v === '?') return 'cell-q';
+  return 'cell-na';
+}
+function downloadTextFile(name, text, mime){
+  const blob = new Blob([text], {type: mime || 'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => { try{ URL.revokeObjectURL(a.href); }catch(e){} }, 1500);
+}
+function renderConsistency(){
+  const out = $('consOut'); if(!out) return;
+  const r = S.consistency;
+  if(!r){
+    out.className = 'cout muted';
+    out.textContent = '未上传工程快照时，若在嘉立创 EDA 内打开本页会自动读取当前工程；PCB/CPL/目录不提供时相关规则记入“未执行”，不会显示为通过。';
+    return;
+  }
+  const c = r.conclusion || {}; const cnt = r.counts || {};
+  let html = '<div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">'
+    + '<b class="st-' + esc(c.status || '') + '">' + esc(c.status || '') + '</b>'
+    + '<span>' + esc(c.summary || '') + '</span>'
+    + '<span class="muted">Error ' + esc(cnt.Error || 0) + ' · Warning ' + esc(cnt.Warning || 0) + ' · Info ' + esc(cnt.Info || 0) + '</span>'
+    + '<span class="grow"></span>'
+    + '<button id="consDlJson">下载 JSON</button><button id="consDlMd">下载 Markdown</button></div>';
+  html += '<div class="muted" style="margin-top:4px">模板：' + esc(r.profileLabel || r.profile || '') + ' · 已执行规则 ' + ((r.rulesEvaluated || []).length) + '/' + ((r.rules || []).length) + ' · 复用的 CPL 规则 ' + ((r.reusedCplRules || []).length) + '</div>';
+  const cl = r.checklist || [];
+  if(cl.length){
+    html += '<div style="margin-top:8px"><b>检查总清单</b><table><thead><tr><th>分组</th><th>状态</th><th>说明</th></tr></thead><tbody>';
+    cl.forEach(g => {
+      html += '<tr><td>' + esc(g.label || g.group || '') + '</td><td>' + esc(g.status || '') + '</td><td>' + esc(g.message || g.detail || g.summary || '') + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+  }
+  const mx = r.matrix || [];
+  if(mx.length){
+    html += '<div style="margin-top:8px"><b>一致性矩阵</b> <span class="muted">✓ 一致 · ✗ 不一致/缺失 · ? 无法核对 · — 不适用</span><table><thead><tr><th>位号</th><th>角色/装配</th><th>原理图</th><th>PCB</th><th>BOM</th><th>CPL</th><th>采购</th><th>结果</th></tr></thead><tbody>';
+    mx.slice(0, 200).forEach(row => {
+      const cells = row.cells || {};
+      html += '<tr><td>' + esc(row.designator || '') + '</td><td>' + esc([row.role, row.assembly].filter(Boolean).join(' / ')) + '</td>';
+      ['schematic','pcb','bom','cpl','procurement'].forEach(k => {
+        const v = cells[k] == null ? '—' : cells[k];
+        html += '<td class="' + consCellClass(v) + '">' + esc(v) + '</td>';
+      });
+      html += '<td>' + esc(row.result || '') + '</td></tr>';
+    });
+    html += '</tbody></table>' + (mx.length > 200 ? '<div class="muted">仅显示前 200 行，共 ' + mx.length + ' 行，完整矩阵请下载 JSON。</div>' : '') + '</div>';
+  }
+  const issues = r.issues || [];
+  html += '<div style="margin-top:8px"><b>跨源问题（' + issues.length + '）</b>';
+  if(!issues.length){ html += '<div class="muted">没有跨源问题。</div>'; }
+  else{
+    html += '<table><thead><tr><th>级别</th><th>规则</th><th>位号</th><th>说明</th></tr></thead><tbody>';
+    issues.slice(0, 120).forEach(it => {
+      const sev = it.level || it.severity || '';
+      const rule = it.rule || it.ruleId || '';
+      const refs = Array.isArray(it.designators) ? it.designators.join(', ') : (it.designator || it.designators || '');
+      const msg = it.message || it.detail || '';
+      html += '<tr><td>' + esc(sev) + '</td><td>' + esc(rule) + '</td><td>' + esc(refs) + '</td><td>' + esc(msg) + '</td></tr>';
+    });
+    html += '</tbody></table>' + (issues.length > 120 ? '<div class="muted">仅显示前 120 条，完整问题与证据请下载 JSON / Markdown。</div>' : '');
+  }
+  html += '</div>';
+  if(c.disclaimer) html += '<div class="muted" style="margin-top:6px">' + esc(c.disclaimer) + '</div>';
+  out.className = 'cout'; out.innerHTML = html;
+  if($('consDlJson')) $('consDlJson').onclick = () => downloadTextFile('easybom-consistency.json', JSON.stringify(r, null, 2), 'application/json;charset=utf-8');
+  if($('consDlMd')) $('consDlMd').onclick = () => downloadTextFile('easybom-consistency.md', r.markdown || r.reportMarkdown || ('# EasyBOM 多源一致性报告' + String.fromCharCode(10, 10) + (c.summary || '') + String.fromCharCode(10, 10) + JSON.stringify(r, null, 2)), 'text/markdown;charset=utf-8');
+}
+async function runConsistencyCheck(){
+  if(S.consBusy) return;
+  S.consBusy = true;
+  const btn = $('runConsistency'); if(btn){ btn.disabled = true; btn.textContent = '检查中…'; }
+  try{
+    const req = {profile: ($('consProfile') && $('consProfile').value) || 'strict',
+                 useLatestVerify: !!($('consUseVerify') && $('consUseVerify').checked)};
+    const snapInput = $('consSnapshot');
+    if(snapInput && snapInput.files && snapInput.files[0]){
+      const txt = await fileToText(snapInput.files[0]);
+      try{ req.snapshot = JSON.parse(txt); }
+      catch(e){ throw new Error('工程快照 JSON 解析失败：' + (e && e.message ? e.message : e)); }
+    }else if(edaRoot()){
+      try{ req.snapshot = await collectProjectSnapshot(); }catch(e){ /* 读取失败时交给服务端使用已有快照或标记缺失 */ }
+    }
+    const pcbInput = $('consPcb');
+    if(pcbInput && pcbInput.files && pcbInput.files[0]){
+      req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
+    }
+    const cplInput = $('consCpl');
+    if(cplInput && cplInput.files && cplInput.files[0]){
+      req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
+    }
+    const catInput = $('consCatalog');
+    if(catInput && catInput.files && catInput.files[0]){
+      req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
+    }
+    const resp = await fetch('/api/consistency', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
+    const d = await resp.json().catch(() => ({}));
+    if(!resp.ok || d.error) throw new Error(d.error || ('HTTP ' + resp.status));
+    S.consistency = d; renderConsistency();
+    toast('多源一致性：' + ((d.conclusion && d.conclusion.summary) || d.conclusion && d.conclusion.status || '完成'), 4500);
+  }catch(e){
+    toast('一致性检查失败：' + (e && e.message ? e.message : e), 4500);
+  }finally{
+    S.consBusy = false;
+    if(btn){ btn.disabled = false; btn.textContent = '开始多源一致性检查'; }
+  }
+}
 
 async function readFromEda(silent){
   const root = edaRoot();
