@@ -44,20 +44,34 @@ _RES_MULT = {
 
 
 def parse_resistance(text: Any, *, allow_code: bool = True) -> Optional[float]:
-    """解析阻值文本为欧姆。支持 10k / 10kΩ / 4.7MΩ / 4R7 / R47 / 4m7 / 103。"""
+    """解析阻值文本为欧姆。支持 10k / 10kΩ / 4.7MΩ / 4R7 / R47 / 4m7 / 103。
+
+    注意：EIA 三位数码法只在没有显式电阻单位的纯数字语境下启用；
+    ``100Ω`` / ``103Ω`` 等明确带单位的文本必须按普通数值解析，不能当丝印编码。
+    ``allow_code`` 保留给调用方明确声明编码语境（如电阻分类字段）时使用。
+    """
     raw = _clean(text)
     if not raw:
         return None
+    explicit_resistance_unit = bool(
+        re.search(r"(?i)(?:Ω|ω|ohm|欧姆|欧)", raw)
+    )
     s = raw.replace("Ω", "ohm").replace("ω", "ohm").replace("欧姆", "").replace("欧", "")
     s = re.sub(r"(?i)ohms?", "", s)
     s = _strip_tolerance_tail(s)
     s = re.sub(r"\s+", "", s)
     if not s:
         return None
-    # EIA 三位数码法：103 = 10×10^3 Ω（只对纯三位数字生效）
-    if allow_code and re.fullmatch(r"\d{3}", s):
+    # EIA 三位数码法：103 = 10×10^3 Ω（只对无单位的纯三位数字生效）
+    if allow_code and not explicit_resistance_unit and re.fullmatch(r"\d{3}", s):
         sig, exp = int(s[:2]), int(s[2])
         return float(sig * (10 ** exp))
+    # 带显式单位的纯数字按普通数值处理（100Ω / 220Ω / 103Ω）
+    if explicit_resistance_unit and re.fullmatch(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", s):
+        try:
+            return float(s)
+        except ValueError:
+            return None
     # R/K/M 作小数点：4R7 / R47 / 4k7 / 1M2
     m = re.fullmatch(r"(\d*)([rRkKmM])(\d+)", s)
     if m:
@@ -78,22 +92,30 @@ def parse_resistance(text: Any, *, allow_code: bool = True) -> Optional[float]:
         return None
 
 
-def parse_capacitance(text: Any) -> Optional[float]:
-    """解析容值文本为法拉。支持 10uF / 100nF / 4u7 / 100pF / 104 / 1mF。"""
+def parse_capacitance(text: Any, *, allow_code: bool = True) -> Optional[float]:
+    """解析容值文本为法拉。支持 10uF / 100nF / 4u7 / 100pF / 104 / 1mF。
+
+    与电阻一致：只有无单位的纯三位数字才按 EIA 电容编码解释，明确写有
+    F/法/μF 等单位时一律按普通 SI 数值解析（例如 104F 不是 100nF）。
+    """
     raw = _clean(text)
     if not raw:
         return None
+    explicit_cap_unit = bool(
+        re.search(r"(?i)(?:[pnuµm]?\s*f|法拉|法)", raw)
+    ) or bool(re.search(r"(?i)(?:p|n|u|µ|μ)\s*f", raw))
     s = raw.replace("μ", "u").replace("µ", "u").replace("μ", "u")
     s = s.replace("法拉", "").replace("法", "")
     s = _strip_tolerance_tail(s)
     s = re.sub(r"\s+", "", s)
     if not s:
         return None
-    if re.fullmatch(r"\d{3}", s):
+    if allow_code and not explicit_cap_unit and re.fullmatch(r"\d{3}", s):
         sig, exp = int(s[:2]), int(s[2])
         return float(sig * (10 ** exp)) * 1e-12
-    # 4u7 / 4n7 / 4p7
-    m = re.fullmatch(r"(\d+)([pnu])(\d+)", s, re.IGNORECASE)
+    # 4u7 / 4n7 / 4p7（允许写成 4u7F）
+    compact = s[:-1] if len(s) > 1 and s[-1] in {"f", "F"} else s
+    m = re.fullmatch(r"(\d+)([pnu])(\d+)", compact, re.IGNORECASE)
     if m:
         mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6}[m.group(2).lower()]
         return float(f"{m.group(1)}.{m.group(3)}") * mult
@@ -148,24 +170,24 @@ def parse_inductance(text: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 def parse_tolerance(text: Any) -> Optional[float]:
-    """解析精度为小数（1% → 0.01，±0.1% → 0.001）。"""
-    s = _clean(text).replace("±", "").replace("％", "%")
-    if not s:
+    """解析精度为小数（1% → 0.01，±0.1% → 0.001）。
+
+    只接受带 ``%`` 的明确精度文本，不能从阻容感数值文本里随手抓第一个数字，
+    否则 ``10kΩ`` / ``10uF`` 会被当精度参与等价判断。
+    """
+    raw = _clean(text).replace("％", "%")
+    if not raw or "%" not in raw:
         return None
-    has_pct = "%" in s
-    s = s.replace("%", "").strip()
-    # 只取第一个数字，容忍 "1% (F)" / "±1%" 等写法
-    m = re.search(r"\d+(?:\.\d+)?", s)
+    s = raw.replace("±", "").replace("%", "").strip()
+    # 只接受 "1%" / "±1%" / "1% (F)" 这类整段精度写法
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:\([^)]*\))?", s)
     if not m:
         return None
     try:
-        value = float(m.group(0))
+        value = float(m.group(1))
     except ValueError:
         return None
-    if has_pct:
-        return value / 100.0
-    # 无 % 时：>0.1 按百分数（1 → 1%），<=0.1 视为已经是小数
-    return value / 100.0 if value > 0.1 else value
+    return value / 100.0
 
 
 _FRACTION_W = re.compile(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*w$", re.IGNORECASE)
@@ -195,17 +217,18 @@ def parse_power(text: Any) -> Optional[float]:
         return None
 
 
-_VOLT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(mv|kv|v)?", re.IGNORECASE)
+_VOLT_RE = re.compile(r"^(\d+(?:\.\d+)?)(mv|kv|v)?$", re.IGNORECASE)
 
 
 def parse_voltage(text: Any) -> Optional[float]:
     """解析电压为伏。支持 50V / 6.3V / 50VDC / 100mV / 1kV。"""
-    s = _clean(text).replace("伏", "V").replace(" ", "")
+    raw = _strip_tolerance_tail(_clean(text))
+    s = raw.replace("伏", "V").replace(" ", "")
     if not s:
         return None
     # 去掉尾部 DC/AC 标记
     s = re.sub(r"(?:DC|AC)$", "", s, flags=re.IGNORECASE)
-    m = _VOLT_RE.match(s)
+    m = _VOLT_RE.fullmatch(s)
     if not m:
         return None
     unit = (m.group(2) or "v").lower()
@@ -216,15 +239,16 @@ def parse_voltage(text: Any) -> Optional[float]:
         return None
 
 
-_CURR_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(ua|ma|a)?", re.IGNORECASE)
+_CURR_RE = re.compile(r"^(\d+(?:\.\d+)?)(ua|ma|a)?$", re.IGNORECASE)
 
 
 def parse_current(text: Any) -> Optional[float]:
     """解析电流为安。支持 1A / 500mA / 300uA。"""
-    s = _clean(text).replace("安", "A").replace("μ", "u").replace("µ", "u").replace(" ", "")
+    raw = _strip_tolerance_tail(_clean(text))
+    s = raw.replace("安", "A").replace("μ", "u").replace("µ", "u").replace(" ", "")
     if not s:
         return None
-    m = _CURR_RE.match(s)
+    m = _CURR_RE.fullmatch(s)
     if not m:
         return None
     unit = (m.group(2) or "a").lower()

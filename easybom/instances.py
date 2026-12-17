@@ -610,6 +610,7 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "componentId": first_sch.get("componentId", ""),
                 "value": first_sch.get("value", ""),
                 "footprint": first_sch.get("footprint", ""),
+                "addIntoBom": first_sch.get("addIntoBom"),
             } if first_sch else None),
             "schematicCandidates": sch_cands,
             "pcb": ({
@@ -620,6 +621,7 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "layer": first_pcb.get("layer", ""),
                 "x": first_pcb.get("x"), "y": first_pcb.get("y"),
                 "rotation": first_pcb.get("rotation"),
+                "addIntoBom": first_pcb.get("addIntoBom"),
             } if first_pcb else None),
             "pcbCandidates": pcb_cands,
             "bom": None,
@@ -771,6 +773,14 @@ def index_projection(index: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _bool_field(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return _clean(value).lower()
+
+
 def _instance_signature(inst: Dict[str, Any]) -> Dict[str, Any]:
     bom = inst.get("bom") or {}
     sch = inst.get("schematic") or {}
@@ -778,11 +788,13 @@ def _instance_signature(inst: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "schematic.value": _clean(sch.get("value")),
         "schematic.footprint": _clean(sch.get("footprint")),
+        "schematic.addIntoBom": _bool_field(sch.get("addIntoBom")),
         "pcb.footprint": _clean(pcb.get("footprint")),
         "pcb.layer": _clean(pcb.get("layer")),
         "pcb.x": _clean(pcb.get("x")),
         "pcb.y": _clean(pcb.get("y")),
         "pcb.rotation": _clean(pcb.get("rotation")),
+        "pcb.addIntoBom": _bool_field(pcb.get("addIntoBom")),
         "bom.value": _clean(bom.get("value")),
         "bom.footprint": _clean(bom.get("footprint")),
         "bom.mpn": _clean(bom.get("mpn")),
@@ -792,13 +804,23 @@ def _instance_signature(inst: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# 仅 PCB 放置位置/角度/层别变化不影响 BOM 物料口径，其余字段变化必须刷新 BOM。
+_PCB_ONLY_CHANGE_FIELDS = {"pcb.layer", "pcb.x", "pcb.y", "pcb.rotation"}
+
+
 def detect_changes(previous_index: Optional[Dict[str, Any]],
                    current_index: Dict[str, Any]) -> Dict[str, Any]:
-    """比较前后两次实例索引，找出新增/删除/变更的实例及字段。"""
+    """比较前后两次实例索引，找出新增/删除/变更的实例及字段，并区分是否影响 BOM。"""
     prev = {(x.get("board", ""), x.get("designator", "")): x
             for x in ((previous_index or {}).get("instances") or [])}
     curr = {(x.get("board", ""), x.get("designator", "")): x
             for x in (current_index.get("instances") or [])}
+    prev_variant = _clean((previous_index or {}).get("variant"))
+    curr_variant = _clean(current_index.get("variant"))
+    prev_revision = _clean((previous_index or {}).get("revision"))
+    curr_revision = _clean(current_index.get("revision"))
+    variant_changed = bool(prev_variant and curr_variant and prev_variant != curr_variant)
+    revision_changed = bool(prev_revision and curr_revision and prev_revision != curr_revision)
     changes: List[Dict[str, Any]] = []
     added_refs: set = set()
     removed_refs: set = set()
@@ -824,6 +846,12 @@ def detect_changes(previous_index: Optional[Dict[str, Any]],
             changes.append({"board": key[0], "designator": key[1], "status": "changed",
                             "fields": fields})
     affected = sorted(added_refs | removed_refs | modified_refs)
+    instance_affects_bom = any(
+        ch.get("status") in {"added", "removed"}
+        or any(field not in _PCB_ONLY_CHANGE_FIELDS for field in (ch.get("fields") or {}))
+        for ch in changes
+    )
+    affects_bom = bool(instance_affects_bom or variant_changed or revision_changed)
     affected_rows: List[str] = []
     by_designator = current_index.get("byDesignator") or {}
     for ref in affected:
@@ -841,8 +869,12 @@ def detect_changes(previous_index: Optional[Dict[str, Any]],
                 if rid and rid not in affected_rows:
                     affected_rows.append(rid)
     return {
-        "changed": bool(changes),
+        "changed": bool(changes) or variant_changed or revision_changed,
         "changes": changes,
+        "affectsBom": affects_bom,
+        "bomAffecting": affects_bom,
+        "variantChanged": variant_changed,
+        "revisionChanged": revision_changed,
         "affectedDesignators": affected,
         "affectedRows": sorted(affected_rows),
         "addedDesignators": sorted(added_refs),
@@ -924,9 +956,13 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
     }
     for fid, d in curr_by_id.items():
         w = waived.get(fid)
+        waiver_valid = False
         if w:
             status = "Waived"
-            note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
+            raw_note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
+            approver = _clean((w.get("approvedBy") or w.get("approver")) if isinstance(w, dict) else "") 
+            waiver_valid = bool(raw_note and approver)
+            note = raw_note if waiver_valid else raw_note + "（仅人工标记，非正式豁免）"
         else:
             prev = prev_by_id.get(fid)
             if prev is not None:
@@ -941,15 +977,20 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
             "findingId": fid, "status": status, "note": note,
             "rule": d["rule"], "level": d["level"], "designators": d["designators"],
             "message": d["message"], "row": d["row"],
+            "waiverValid": waiver_valid if w else None,
         }
 
     for fid, d in prev_by_id.items():
         if fid in curr_by_id:
             continue
         w = waived.get(fid)
+        waiver_valid = False
         if w:
             status = "Waived"
-            note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
+            raw_note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
+            approver = _clean((w.get("approvedBy") or w.get("approver")) if isinstance(w, dict) else "")
+            waiver_valid = bool(raw_note and approver)
+            note = raw_note if waiver_valid else raw_note + "（仅人工标记，非正式豁免）"
         else:
             refs = refs_of(d)
             if refs & removed_refs:
@@ -964,6 +1005,7 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
             "findingId": fid, "status": status, "note": note,
             "rule": d["rule"], "level": d["level"], "designators": d["designators"],
             "message": d["message"], "row": d["row"],
+            "waiverValid": waiver_valid if w else None,
         }
 
     counts: Dict[str, int] = {}

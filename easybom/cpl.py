@@ -84,6 +84,9 @@ class CplParseResult:
     has_package: bool = False
     skipped_rows: int = 0
     source: str = ""
+    # 仅在原始表头明确写出单位时记录；无法确认时保持空串，不猜测转换
+    x_unit: str = ""
+    y_unit: str = ""
 
 
 def _norm_header(text: Any) -> str:
@@ -138,6 +141,17 @@ def _parse_number(value: Any) -> Optional[float]:
 
 def _row_values(row: Any) -> List[Any]:
     return list(row) if isinstance(row, (list, tuple)) else []
+
+
+def _header_unit(header: Any) -> str:
+    """从原始表头提取明确单位；未写或无法识别时返回空串，不做默认猜测。"""
+    text = _clean_text(header)
+    if not text:
+        return ""
+    m = re.search(r"(?i)[\(\[（]\s*(mm|mil|inch)\s*[\)\]）]", text)
+    if not m:
+        m = re.search(r"(?i)(?:^|[\s_])(mm|mil|inch)\s*$", text)
+    return m.group(1).lower() if m else ""
 
 
 def _find_header(rows: List[List[Any]]) -> Tuple[Optional[int], Dict[str, int]]:
@@ -236,6 +250,11 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
                 rotation=rotation, rotation_raw=rotation_raw,
                 package=package, source_row=offset, raw=dict(raw),
             ))
+    header_row = raw_rows[header_idx]
+    x_col = mapping.get("x")
+    y_col = mapping.get("y")
+    x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
+    y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
     return CplParseResult(
         rows=rows,
         has_layer="layer" in mapping,
@@ -243,6 +262,8 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         has_package="package" in mapping,
         skipped_rows=skipped,
         source=name,
+        x_unit=x_unit,
+        y_unit=y_unit,
     )
 
 

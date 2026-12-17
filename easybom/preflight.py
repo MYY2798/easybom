@@ -248,9 +248,33 @@ def _estimate_check(
 # ---------------------------------------------------------------------------
 _APPROVED_REJECT_STATUS = {
     "rejected", "reject", "disabled", "forbidden", "draft", "pending", "not_approved",
-    "禁用", "驳回", "不批准", "停用", "草稿", "待批", "待批准",
+    "banned", "blocked", "inactive", "disable",
+    "禁用", "驳回", "不批准", "未批准", "停用", "草稿", "待批", "待批准", "禁止",
 }
-_APPROVED_FALSE_VALUES = {False, "0", "false", "no", "rejected", "禁用", "不批准"}
+_APPROVED_TRUE_VALUES = {"true", "1", "yes", "y", "on", "approved", "approve", "ok", "pass", "passed",
+                          "valid", "active", "enabled", "批准", "已批准", "通过", "允许", "启用", "可用", "合格"}
+_APPROVED_FALSE_VALUES = {"false", "0", "no", "n", "off", "rejected", "reject", "disabled", "forbidden",
+                           "禁用", "不批准", "未批准", "驳回", "停用", "禁止"}
+
+
+def _normalize_approval_status(value: Any) -> str:
+    """返回 approved / rejected / unknown；bool、0/1 和常见中英文状态均可识别。"""
+    if isinstance(value, bool):
+        return "approved" if value else "rejected"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value == 1:
+            return "approved"
+        if value == 0:
+            return "rejected"
+        return "unknown"
+    text = _clean(value).lower().replace(" ", "_")
+    if not text:
+        return "unknown"
+    if text in _APPROVED_TRUE_VALUES:
+        return "approved"
+    if text in _APPROVED_REJECT_STATUS or text in _APPROVED_FALSE_VALUES:
+        return "rejected"
+    return "unknown"
 
 
 def finding_id_for_issue(issue: Any) -> str:
@@ -278,6 +302,8 @@ def normalize_approved(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     source = ""
     entries: Any = raw
+    format_valid = isinstance(raw, (dict, list, tuple, set))
+    format_error = ""
     # 顶层显式禁用料号（{"approved": [...], "rejected": [...]} / disabled / blocked）
     explicit_rejected: List[str] = []
     if isinstance(raw, dict):
@@ -288,18 +314,33 @@ def normalize_approved(raw: Any) -> Optional[Dict[str, Any]]:
                 explicit_rejected.append(rval.strip())
             elif isinstance(rval, (list, tuple, set)):
                 explicit_rejected.extend(str(x).strip() for x in rval if isinstance(x, str) and x.strip())
+        found_container = False
         for key in ("approved", "items", "parts", "materials", "list"):
-            if key in raw and isinstance(raw.get(key), (list, dict)):
-                entries = raw.get(key)
-                break
-        else:
+            if key in raw:
+                if isinstance(raw.get(key), (list, dict)):
+                    entries = raw.get(key)
+                    found_container = True
+                    break
+                # 字段类型明显错误（例如 approved: "C123"）不得悄悄当成有效清单
+                if key == "approved":
+                    format_valid = False
+                    format_error = "approved 字段必须是列表或对象"
+                    entries = []
+                    found_container = True
+                    break
+        if not found_container:
             meta_keys = {"source", "name", "catalog", "note", "version", "updatedAt"}
             entries = [
                 {"part": k, "status": v}
                 for k, v in raw.items() if k not in meta_keys
             ]
+    elif not format_valid:
+        format_error = "批准物料清单格式无效，应为列表或对象"
+        entries = []
     approved: set[str] = set()
     rejected: set[str] = {v.strip().upper() for v in explicit_rejected if v.strip()}
+    unknown_set: set[str] = set()
+    unknown_details: List[Dict[str, Any]] = []
     raw_count = 0
     iterable: Iterable[Any]
     if isinstance(entries, dict):
@@ -310,41 +351,98 @@ def normalize_approved(raw: Any) -> Optional[Dict[str, Any]]:
         iterable = []
     for entry in iterable:
         raw_count += 1
-        status = ""
+        status_kind = "approved"
         values: List[str] = []
+        entry_status_text = ""
         if isinstance(entry, str):
             values = [entry]
         elif isinstance(entry, dict):
-            status = _clean(entry.get("status") or entry.get("state") or entry.get("approval") or "").lower()
-            if not status and "approved" in entry:
-                status = "" if entry.get("approved") else "rejected"
+            # 使用 sentinel 区分“字段缺失”与显式 false/0/空字符串
+            missing = object()
+            raw_status = missing
+            for skey in ("status", "state", "approval"):
+                if skey in entry:
+                    raw_status = entry.get(skey)
+                    break
+            if raw_status is not missing:
+                entry_status_text = _clean(raw_status)
+                status_kind = _normalize_approval_status(raw_status)
+            elif "approved" in entry:
+                entry_status_text = str(entry.get("approved"))
+                status_kind = _normalize_approval_status(entry.get("approved"))
+            # 没有 status 字段的旧格式对象按清单成员处理（兼容旧数据）；
+            # 显式写了无法识别状态则视为 unknown，绝不默认放行。
             for key in (
                 "part", "supplier_pn", "supplierPart", "lcsc", "mpn",
-                "manufacturer_part", "supplier_pn", "料号", "供应商料号", "制造商料号",
+                "manufacturer_part", "料号", "供应商料号", "制造商料号",
             ):
                 val = entry.get(key)
                 if isinstance(val, str) and val.strip():
                     values.append(val.strip())
         if not values:
             continue
-        target = rejected if (status in _APPROVED_REJECT_STATUS or status in _APPROVED_FALSE_VALUES) else approved
+        if status_kind == "unknown":
+            for v in values:
+                key = v.strip().upper()
+                unknown_set.add(key)
+                unknown_details.append({"part": v.strip(), "status": entry_status_text})
+            continue
+        target = rejected if status_kind == "rejected" else approved
         for v in values:
             target.add(v.strip().upper())
-    # 同一料号既在批准又在禁用清单时以禁用为准，避免冲突放行
+    # 同一料号既在批准又在禁用/未知清单时以禁用/未知为准，避免冲突放行
     approved -= rejected
+    approved -= unknown_set
     return {
         "enabled": True,
         "source": source,
         "parts": sorted(approved),
         "rejected": sorted(rejected),
+        "unknown": sorted(unknown_set),
+        "unknownDetails": unknown_details,
+        "formatValid": format_valid,
+        "formatError": format_error,
         "rawCount": raw_count,
     }
 
 
-def normalize_waivers(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
-    """把豁免记录归一为 {findingId: {note, approvedBy, ...}}；None 表示未提供。"""
+_WAIVER_REVOKED_STATUS = {
+    "revoked", "withdrawn", "cancelled", "canceled", "inactive", "disabled",
+    "已撤销", "已撤回", "作废", "停用", "取消",
+}
+
+
+def _waiver_expiry_status(raw_value: Any) -> str:
+    """校验豁免有效期：返回 ok / expired / invalid。"""
+    text = _clean(raw_value)
+    if not text:
+        return "ok"
+    candidate = text.replace("/", "-").strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        # 允许只写日期（fromisoformat 已覆盖绝大多数 YYYY-MM-DD）
+        try:
+            parsed = datetime.strptime(text[:10], "%Y-%m-%d")
+        except ValueError:
+            return "invalid"
+    if parsed.date() < datetime.now().date():
+        return "expired"
+    return "ok"
+
+
+def normalize_waivers(raw: Any, *, context: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Dict[str, Any]]]:
+    """把豁免记录归一为 {findingId: {note, approvedBy, valid, invalidReasons, ...}}。
+
+    正式豁免必须同时有说明与批准人，且未过期/未撤销/工程范围匹配；
+    任何一项不满足都标记 valid=False，但保留审计记录供留痕查看。
+    """
     if raw is None:
         return None
+    ctx = context or {}
+    ctx_project = _clean(ctx.get("projectId") or ctx.get("project") or ctx.get("project_id") or "")
+    ctx_audit = _clean(ctx.get("auditId") or ctx.get("audit_id") or "")
+    ctx_scope = _clean(ctx.get("scope") or "")
     records: Dict[str, Dict[str, Any]] = {}
     items: Any = raw
     if isinstance(raw, dict):
@@ -379,13 +477,49 @@ def normalize_waivers(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
             rec.get("approvedBy") or rec.get("approver") or rec.get("approved_by")
             or rec.get("批准人") or ""
         )
+        rec_project = _clean(
+            rec.get("projectId") or rec.get("project_id") or rec.get("project")
+            or rec.get("工程") or ""
+        )
+        rec_audit = _clean(rec.get("auditId") or rec.get("audit_id") or rec.get("audit") or "")
+        rec_scope = _clean(rec.get("scope") or rec.get("适用范围") or "")
+        expires_raw = _clean(
+            rec.get("expiresAt") or rec.get("expires_at") or rec.get("validUntil")
+            or rec.get("valid_until") or rec.get("expiry") or rec.get("expires") or rec.get("有效期至") or ""
+        )
+        reasons: List[str] = []
+        if not note:
+            reasons.append("缺少说明")
+        if not approver:
+            reasons.append("缺少批准人")
+        status_text = _clean(rec.get("status") or rec.get("state") or "").lower()
+        if status_text in _WAIVER_REVOKED_STATUS or rec.get("revoked") is True or rec.get("withdrawn") is True:
+            reasons.append("豁免已撤销")
+        if "approved" in rec and rec.get("approved") is False:
+            reasons.append("豁免未批准")
+        expiry_state = _waiver_expiry_status(expires_raw)
+        if expiry_state == "expired":
+            reasons.append("豁免已过期")
+        elif expiry_state == "invalid":
+            reasons.append("豁免有效期格式无效")
+        if rec_project and ctx_project and rec_project.lower() != ctx_project.lower():
+            reasons.append("不属于当前工程")
+        if rec_audit and ctx_audit and rec_audit.lower() != ctx_audit.lower():
+            reasons.append("不属于当前审计批次")
+        if rec_scope and rec_scope.lower() not in {"*", "all", "any"} and ctx_scope and rec_scope.lower() != ctx_scope.lower():
+            reasons.append("适用范围不匹配")
         normalized_out[fid] = {
             "findingId": fid,
             "note": note,
             "approvedBy": approver,
             "at": _clean(rec.get("at") or rec.get("date") or ""),
-            "scope": _clean(rec.get("scope") or ""),
-            "valid": bool(note and approver),
+            "scope": rec_scope,
+            "projectId": rec_project,
+            "auditId": rec_audit,
+            "expiresAt": expires_raw,
+            "status": status_text,
+            "valid": not reasons,
+            "invalidReasons": reasons,
             "raw": rec,
         }
     return normalized_out
@@ -406,8 +540,28 @@ def _approved_check(items: Sequence[BomItem], raw: Any, required: bool) -> Dict[
             "issueCount": 0,
             "details": {},
         }
+    if not norm.get("formatValid", True):
+        return {
+            "key": "approved",
+            "label": CHECK_LABELS["approved"],
+            "status": "failed",
+            "required": required,
+            "message": "批准物料清单格式无效：" + (norm.get("formatError") or "应为列表或对象"),
+            "errorCount": 1,
+            "warningCount": 0,
+            "issueCount": 1,
+            "details": {
+                "source": norm.get("source") or "",
+                "approvedCount": 0,
+                "rejectedCount": len(norm.get("rejected") or []),
+                "unknownStatuses": norm.get("unknownDetails") or [],
+                "formatValid": False,
+            },
+        }
     approved_set = set(norm.get("parts") or [])
     rejected_set = set(norm.get("rejected") or [])
+    unknown_set = set(norm.get("unknown") or [])
+    unknown_details = norm.get("unknownDetails") or []
     active = [it for it in items if (it.assembly_status or "").lower() not in {"dnp", "optional"}]
     matched = 0
     unmatched: List[Dict[str, Any]] = []
@@ -430,7 +584,18 @@ def _approved_check(items: Sequence[BomItem], raw: Any, required: bool) -> Dict[
             unmatched.append(row_info)
     total = len(active)
     errors = len(unmatched) + len(rejected_rows)
-    if errors:
+    if unknown_set:
+        # 未知批准状态不得默认放行，即使当前行未使用该料号也视为清单数据问题
+        errors += len(unknown_details) or len(unknown_set)
+    if unknown_set:
+        parts = [f"清单含 {len(unknown_details) or len(unknown_set)} 条无法识别的批准状态"]
+        if unmatched:
+            parts.append(f"{len(unmatched)} 行未在批准清单中")
+        if rejected_rows:
+            parts.append(f"{len(rejected_rows)} 行使用了禁用/未批准料号")
+        status = "failed"
+        message = "批准物料核对未通过：" + "，".join(parts)
+    elif errors:
         parts = []
         if unmatched:
             parts.append(f"{len(unmatched)} 行未在批准清单中")
@@ -454,6 +619,7 @@ def _approved_check(items: Sequence[BomItem], raw: Any, required: bool) -> Dict[
             "source": norm.get("source") or "",
             "approvedCount": len(approved_set),
             "rejectedCount": len(rejected_set),
+            "unknownStatuses": unknown_details,
             "matchedRows": matched,
             "totalRows": total,
             "unmatched": unmatched,
@@ -535,14 +701,27 @@ def _waivers_check(norm: Optional[Dict[str, Dict[str, Any]]], required: bool) ->
             "details": {},
         }
     invalid = [
-        {"findingId": fid, "missing": [
-            x for x, ok in (("说明", bool(r.get("note"))), ("批准人", bool(r.get("approvedBy")))) if not ok
-        ]}
+        {
+            "findingId": fid,
+            "missing": [
+                x for x, ok in (("说明", bool(r.get("note"))), ("批准人", bool(r.get("approvedBy")))) if not ok
+            ],
+            "reasons": list(r.get("invalidReasons") or []),
+            "note": r.get("note", ""),
+            "approvedBy": r.get("approvedBy", ""),
+            "expiresAt": r.get("expiresAt", ""),
+        }
         for fid, r in norm.items() if not r.get("valid")
     ]
     if invalid:
         status = "review"
-        message = f"{len(invalid)} 项豁免缺少说明或批准人"
+        reason_set = []
+        for item in invalid:
+            for reason in item.get("reasons") or []:
+                if reason not in reason_set:
+                    reason_set.append(reason)
+        detail = "、".join(reason_set) if reason_set else "缺少说明或批准人"
+        message = f"{len(invalid)} 项豁免未生效：{detail}"
     else:
         status = "passed"
         message = "无豁免项" if not norm else f"豁免记录完整：{len(norm)} 项"
@@ -643,6 +822,8 @@ def preflight_bom(
     approved: Any = None,
     change_record: Optional[Dict[str, Any]] = None,
     waivers: Any = None,
+    waiver_context: Optional[Dict[str, Any]] = None,
+    project_stale: bool = False,
 ) -> Dict[str, Any]:
     """执行打样前一键检查，返回带交付状态与检查清单的结构化结果。"""
     profile_key = _clean(profile).lower() or "personal"
@@ -656,18 +837,40 @@ def preflight_bom(
     items_list = list(items)
     checks: List[Dict[str, Any]] = []
     approved_norm = normalize_approved(approved)
-    waivers_norm = normalize_waivers(waivers)
+    # 豁免范围上下文：优先显式传入，其次读取工程快照/来源元数据上的工程与批次标识
+    wctx: Dict[str, Any] = {}
+    if isinstance(snapshot, dict):
+        for key in ("projectId", "project", "project_id", "auditId", "audit_id", "scope"):
+            if snapshot.get(key) not in (None, ""):
+                wctx[key] = snapshot.get(key)
+        for meta_key in ("meta", "sourceMeta", "source_meta"):
+            meta_obj = snapshot.get(meta_key)
+            if isinstance(meta_obj, dict):
+                for key in ("projectId", "project", "project_id", "auditId", "audit_id", "scope"):
+                    if key not in wctx and meta_obj.get(key) not in (None, ""):
+                        wctx[key] = meta_obj.get(key)
+    if isinstance(source_meta, dict):
+        for key in ("projectId", "project", "project_id", "auditId", "audit_id", "scope"):
+            if key not in wctx and source_meta.get(key) not in (None, ""):
+                wctx[key] = source_meta.get(key)
+    if isinstance(waiver_context, dict):
+        wctx.update({k: v for k, v in waiver_context.items() if v not in (None, "")})
+    waivers_norm = normalize_waivers(waivers, context=wctx)
     change_norm = change_record if isinstance(change_record, dict) else None
 
-    # 1) BOM 结构审计（离线规则；有效豁免项从阻塞/待确认中剔除并留痕）
+    # 1) BOM 结构审计（离线规则；仅有效豁免项从阻塞/待确认中剔除并留痕）
     raw_audit_issues = audit_items(items_list, rule_pack=rule_pack)
-    waived_issue_ids = set(waivers_norm.keys()) if waivers_norm else set()
+    waived_issue_ids = {
+        fid for fid, rec in (waivers_norm or {}).items() if rec.get("valid")
+    }
     audit_issues = []
     waived_audit_issues: List[Dict[str, Any]] = []
+    seen_waived_ids: set[str] = set()
     for issue in raw_audit_issues:
         fid = finding_id_for_issue(issue)
         if fid in waived_issue_ids:
             rec = waivers_norm.get(fid) or {}
+            seen_waived_ids.add(fid)
             waived_audit_issues.append({
                 "findingId": fid,
                 "rule": issue.rule,
@@ -676,15 +879,43 @@ def preflight_bom(
                 "message": issue.message,
                 "waiverNote": rec.get("note", ""),
                 "approvedBy": rec.get("approvedBy", ""),
-                "waiverValid": bool(rec.get("valid")),
+                "waiverValid": True,
+                "waiverInvalidReasons": [],
+                "matchedIssue": True,
             })
-            # 缺少说明/批准人的豁免仍然保留原问题，避免“一标就过”
-            if rec.get("valid"):
-                continue
+            continue
         audit_issues.append(issue)
+    # 保留全部豁免审计记录（包括无效或未匹配到当前问题的记录），便于复核留痕
+    for fid, rec in (waivers_norm or {}).items():
+        if fid in seen_waived_ids:
+            continue
+        matched = next((issue for issue in raw_audit_issues if finding_id_for_issue(issue) == fid), None)
+        waived_audit_issues.append({
+            "findingId": fid,
+            "rule": getattr(matched, "rule", "") if matched else "",
+            "level": getattr(matched, "level", "") if matched else "",
+            "designators": list(getattr(matched, "designators", None) or []),
+            "message": getattr(matched, "message", "豁免记录未匹配到当前审计问题") if matched else "豁免记录未匹配到当前审计问题",
+            "waiverNote": rec.get("note", ""),
+            "approvedBy": rec.get("approvedBy", ""),
+            "waiverValid": bool(rec.get("valid")),
+            "waiverInvalidReasons": list(rec.get("invalidReasons") or []),
+            "matchedIssue": bool(matched),
+        })
     audit_counts = summarize_issues(audit_issues)
     audit_errors = int(audit_counts.get("Error", 0))
     audit_warnings = int(audit_counts.get("Warning", 0))
+    valid_waived_count = sum(
+        1 for x in waived_audit_issues
+        if x.get("waiverValid") is True and x.get("matchedIssue") is True
+    )
+    invalid_waived_count = sum(1 for x in waived_audit_issues if x.get("waiverValid") is not True)
+    waiver_suffix = ""
+    if waived_audit_issues:
+        parts_text = [f"已豁免 {valid_waived_count} 项"]
+        if invalid_waived_count:
+            parts_text.append(f"{invalid_waived_count} 项豁免未生效")
+        waiver_suffix = "（" + "，".join(parts_text) + "）"
     checks.append({
         "key": "bom_audit",
         "label": CHECK_LABELS["bom_audit"],
@@ -693,8 +924,7 @@ def preflight_bom(
         "message": (
             f"{audit_errors} 个阻塞问题，{audit_warnings} 个待确认事项"
             if (audit_errors or audit_warnings) else "BOM 离线规则未发现问题"
-        )
-        + (f"（已豁免 {len(waived_audit_issues)} 项）" if waived_audit_issues else ""),
+        ) + waiver_suffix,
         "errorCount": audit_errors,
         "warningCount": audit_warnings,
         "issueCount": len(audit_issues),
@@ -844,6 +1074,18 @@ def preflight_bom(
         change_norm=change_norm,
         waivers_norm=waivers_norm,
     ))
+    if project_stale:
+        checks.append({
+            "key": "project_state",
+            "label": "工程快照与 BOM 版本一致性",
+            "status": "review",
+            "required": False,
+            "message": "工程快照存在影响 BOM 的变化，本次检查仍基于旧 BOM，不能作为完整通过结论；请重新读取/上传最新 BOM 后复检。",
+            "errorCount": 0,
+            "warningCount": 1,
+            "issueCount": 1,
+            "details": {"stale": True},
+        })
 
     # ---- 汇总交付状态 ----
     check_counts = {k: sum(1 for c in checks if c["status"] == k)
@@ -884,6 +1126,11 @@ def preflight_bom(
     # 阻塞/待确认明细（页面 [查看阻塞问题] 用）
     blocking_items: List[Dict[str, Any]] = []
     review_items: List[Dict[str, Any]] = []
+    if project_stale:
+        review_items.append({
+            "source": "project_state", "level": "Warning", "rule": "project_stale_bom",
+            "designators": [], "message": "工程快照已变化且影响 BOM，当前 BOM 已过期，请重新导入最新 BOM。",
+        })
     for issue in audit_issues:
         target = blocking_items if issue.level == "Error" else (review_items if issue.level == "Warning" else None)
         if target is not None:

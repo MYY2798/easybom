@@ -28,7 +28,7 @@ import json
 import re
 import zipfile
 
-from .consistency import check_consistency, consistency_html, parse_cpl, parse_pcb_export
+from .consistency import check_consistency, consistency_html, parse_cpl, parse_cpl_bytes, parse_pcb_export
 from .model import BomItem
 from .preflight import preflight_bom
 from .pdf_report import build_preflight_pdf
@@ -107,9 +107,63 @@ def _items_csv(items: Sequence[BomItem], *, include_price: bool = False) -> byte
     return _csv_bytes(headers, rows)
 
 
-def _raw_bom_bytes(bom_text: str, items: Sequence[BomItem]) -> bytes:
-    if _clean(bom_text):
+_SENSITIVE_FIELD_TOKENS = (
+    "price", "cost", "quote", "currency", "unitprice", "linetotal", "referencetotal",
+    "参考价格", "参考单价", "价格", "成本", "单价", "报价", "采购价", "采购历史",
+    "金额", "小计", "总价", "币种", "内部成本", "供应商报价",
+)
+
+
+def _is_sensitive_field(name: Any) -> bool:
+    text = _clean(name).lower()
+    compact = re.sub(r"[\s_\-./()（）\[\]]+", "", text)
+    return any(token in compact for token in _SENSITIVE_FIELD_TOKENS)
+
+
+def _strip_sensitive_fields(obj: Any) -> Any:
+    """生产包结构化数据脱敏：按字段名白名单边界移除成本/价格/报价字段。"""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_sensitive_fields(v)
+            for k, v in obj.items()
+            if not _is_sensitive_field(k)
+        }
+    if isinstance(obj, list):
+        return [_strip_sensitive_fields(v) for v in obj]
+    return obj
+
+
+def _sanitize_bom_csv_text(bom_text: str) -> Tuple[bytes, bool]:
+    """对外生产包用：移除原始 BOM 中的价格/成本/采购历史列，保留正常业务列。"""
+    text = bom_text.lstrip("\ufeff")
+    lines = text.splitlines()
+    sample = next((line for line in lines if line.strip()), "")
+    delimiter = "\t" if "\t" in sample else ","
+    try:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    except Exception:
+        return b"", False
+    if not rows:
+        return b"", False
+    header = rows[0]
+    keep_cols = [i for i, h in enumerate(header) if not _is_sensitive_field(h)]
+    removed = len(keep_cols) != len(header)
+    if not removed:
+        return text.encode("utf-8-sig"), False
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf)
+    for row in rows:
+        writer.writerow([row[i] if i < len(row) else "" for i in keep_cols])
+    return buf.getvalue().encode("utf-8-sig"), True
+
+
+def _raw_bom_bytes(bom_text: str, items: Sequence[BomItem], mode: str = "internal") -> bytes:
+    if _clean(bom_text) and mode != "production":
         return bom_text.lstrip("\ufeff").encode("utf-8-sig")
+    if _clean(bom_text) and mode == "production":
+        sanitized, _ = _sanitize_bom_csv_text(bom_text)
+        if sanitized:
+            return sanitized
     return _items_csv(items)
 
 
@@ -133,22 +187,98 @@ def _dnp_rows(items: Sequence[BomItem]) -> bytes:
     return _csv_bytes(["位号", "值", "封装", "制造商料号", "供应商料号", "数量", "类型"], rows)
 
 
+def _num_out(value: Any) -> str:
+    """CPL 数值输出：None 保持空值，0/负数/小数原样保留且不丢精度。"""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, (int, float)):
+        if value == 0:
+            return "0"
+        return format(float(value), ".10g")
+    text = _clean(value)
+    return text
+
+
 def _cpl_bytes(cpl: Any) -> Optional[bytes]:
     if cpl is None:
         return None
     rows = getattr(cpl, "rows", None) or []
-    headers = ["Designator", "Mid X", "Mid Y", "Layer", "Rotation", "Footprint"]
+    x_unit = _clean(getattr(cpl, "x_unit", ""))
+    y_unit = _clean(getattr(cpl, "y_unit", ""))
+    x_header = f"Mid X ({x_unit})" if x_unit else "Mid X"
+    y_header = f"Mid Y ({y_unit})" if y_unit else "Mid Y"
+    headers = ["Designator", x_header, y_header, "Layer", "Rotation", "Footprint"]
     out_rows = []
     for row in rows:
+        # 统一以 CplRow 的 x/y/package 为准；兼容旧对象/测试夹具的 mid_x/mid_y/footprint
+        x = getattr(row, "x", None)
+        if x is None and hasattr(row, "mid_x"):
+            x = getattr(row, "mid_x")
+        y = getattr(row, "y", None)
+        if y is None and hasattr(row, "mid_y"):
+            y = getattr(row, "mid_y")
+        package = getattr(row, "package", None)
+        if package in (None, "") and hasattr(row, "footprint"):
+            package = getattr(row, "footprint")
         out_rows.append([
-            getattr(row, "designator", ""),
-            getattr(row, "mid_x", ""),
-            getattr(row, "mid_y", ""),
-            getattr(row, "layer", ""),
-            getattr(row, "rotation", ""),
-            getattr(row, "footprint", ""),
+            _clean(getattr(row, "designator", "")),
+            _num_out(x),
+            _num_out(y),
+            _clean(getattr(row, "layer", "")),
+            _num_out(getattr(row, "rotation", None)),
+            _clean(package),
         ])
     return _csv_bytes(headers, out_rows)
+
+
+def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
+    """导出后回读 CPL，逐项核对位号/坐标/层别/角度/封装，防止静默丢字段。"""
+    errors: List[str] = []
+    original_rows = list(getattr(original, "rows", None) or [])
+    try:
+        parsed = parse_cpl_bytes(exported, "CPL.csv")
+    except Exception as exc:
+        return {"ok": False, "errors": [f"导出 CPL 回读失败：{exc}"],
+                "originalRows": len(original_rows), "exportedRows": 0}
+    exported_rows = list(parsed.rows or [])
+    if len(original_rows) != len(exported_rows):
+        errors.append(f"CPL 行数不一致：原始 {len(original_rows)}，导出 {len(exported_rows)}")
+    def _close(a: Any, b: Any) -> bool:
+        if a is None and b is None:
+            return True
+        if a is None or b is None:
+            return False
+        try:
+            return abs(float(a) - float(b)) <= max(1e-9, abs(float(a)) * 1e-9)
+        except (TypeError, ValueError):
+            return str(a) == str(b)
+    for idx, (src, dst) in enumerate(zip(original_rows, exported_rows), start=1):
+        ref = _clean(getattr(src, "designator", ""))
+        if _clean(getattr(dst, "designator", "")) != ref:
+            errors.append(f"第 {idx} 行位号不一致：{ref} -> {getattr(dst, 'designator', '')}")
+            continue
+        if not _close(getattr(src, "x", None), getattr(dst, "x", None)):
+            errors.append(f"{ref} 的 X 坐标不一致")
+        if not _close(getattr(src, "y", None), getattr(dst, "y", None)):
+            errors.append(f"{ref} 的 Y 坐标不一致")
+        if _clean(getattr(src, "layer", "")) != _clean(getattr(dst, "layer", "")):
+            errors.append(f"{ref} 的层别不一致")
+        if not _close(getattr(src, "rotation", None), getattr(dst, "rotation", None)):
+            errors.append(f"{ref} 的旋转角度不一致")
+        src_pkg = getattr(src, "package", "")
+        if src_pkg in (None, "") and hasattr(src, "footprint"):
+            src_pkg = getattr(src, "footprint")
+        if _clean(src_pkg) != _clean(getattr(dst, "package", "")):
+            errors.append(f"{ref} 的封装不一致")
+    # 明确单位必须保留；原始没有单位时不得在导出时自行猜测
+    if _clean(getattr(original, "x_unit", "")) != _clean(getattr(parsed, "x_unit", "")):
+        errors.append("CPL X 坐标单位未按原始声明保留")
+    if _clean(getattr(original, "y_unit", "")) != _clean(getattr(parsed, "y_unit", "")):
+        errors.append("CPL Y 坐标单位未按原始声明保留")
+    return {"ok": not errors, "errors": errors,
+            "originalRows": len(original_rows), "exportedRows": len(exported_rows)}
 
 
 def _unfinished_csv(preflight: Dict[str, Any]) -> bytes:
@@ -310,18 +440,43 @@ def _diff_report_html(
     return build_diff_html(result, previous_name or "上一版本 BOM", current_name or "当前版本 BOM")
 
 
+def _sanitize_estimate_like(node: Any) -> Any:
+    """递归替换所有成本估算明细（顶层 estimate 与 checklist.details 同源）。"""
+    if isinstance(node, dict):
+        keys = {str(k) for k in node.keys()}
+        looks_estimate = bool(
+            {"pricedRows", "totalRows"} <= keys
+            or "referenceTotal" in keys
+            or {"unitPrice", "lineTotal"} & keys
+            or "unpricedDesignators" in keys
+        )
+        if looks_estimate:
+            return {
+                "excluded": "对外生产交付包不包含内部参考价格与成本明细",
+                "pricedRows": node.get("pricedRows"),
+                "totalRows": node.get("totalRows"),
+            }
+        return {k: _sanitize_estimate_like(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_sanitize_estimate_like(v) for v in node]
+    return node
+
+
 def _sanitized_preflight(preflight: Dict[str, Any], mode: str) -> Dict[str, Any]:
-    """对外生产包中移除内部价格/成本估算明细，只保留状态与检查结论。"""
+    """对外生产包中移除内部价格/成本估算明细，只保留状态与检查结论。
+
+    同时处理顶层 ``estimate`` 与 ``checklist[].details`` 里的同源成本数据，
+    并对所有残留的成本/价格字段做结构化剥离，不依赖页面/模板自行忽略。
+    """
     data = json.loads(json.dumps(preflight, ensure_ascii=False))
     if mode != "production":
         return data
-    est = data.get("estimate")
-    if isinstance(est, dict):
-        data["estimate"] = {
-            "excluded": "对外生产交付包不包含内部参考价格与成本明细",
-            "pricedRows": est.get("pricedRows"),
-            "totalRows": est.get("totalRows"),
-        }
+    data = _sanitize_estimate_like(data)
+    data = _strip_sensitive_fields(data)
+    # 成本估算检查项在对外包中统一改为脱敏提示，不保留“参考单价/估算金额”等内部口径文案
+    for chk in data.get("checklist") or []:
+        if isinstance(chk, dict) and chk.get("key") == "estimate":
+            chk["message"] = "对外生产交付包不包含内部参考价格与成本估算明细"
     return data
 
 
@@ -332,7 +487,7 @@ def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) 
         return {"available": True, **verify_result}
     # 对外包只保留核对结论与问题，不下发完整来源证据链
     catalog = verify_result.get("catalog") or {}
-    return {
+    return _strip_sensitive_fields({
         "available": True,
         "verificationId": verify_result.get("verificationId") or "",
         "auditId": verify_result.get("auditId") or "",
@@ -351,7 +506,7 @@ def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) 
         "findings": verify_result.get("findings") or [],
         "items": verify_result.get("items") or [],
         "note": "对外生产交付包不包含完整采购来源证据链；完整内容仅在内部工程完整包提供。",
-    }
+    })
 
 
 def _readme_html(
@@ -369,7 +524,8 @@ def _readme_html(
     excluded = ""
     if mode == "production":
         excluded = ("<p><b>对外生产交付包已排除：</b>内部参考价格明细、成本估算明细、内部审核记录、"
-                    "供应链完整报价与内部证据链、采购历史；如需内部归档请生成内部工程完整包。</p>")
+                    "供应链完整报价与内部证据链、采购历史；<code>01_BOM/BOM_原始.csv</code> 已按允许导出字段"
+                    "生成脱敏副本（详见 <code>01_BOM/BOM_原始_脱敏说明.txt</code>）。如需内部归档请生成内部工程完整包。</p>")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>EasyBOM 交付说明</title>
 <style>body{{font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.6}}
@@ -407,6 +563,7 @@ def build_delivery_zip(
     fix_record: Optional[Dict[str, Any]] = None,
     previous_items: Optional[Sequence[BomItem]] = None,
     previous_bom_name: str = "",
+    bom_version: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
     """生成交付 ZIP 字节与 manifest 摘要。"""
     if mode not in PACKAGE_MODES:
@@ -415,10 +572,11 @@ def build_delivery_zip(
 
     items_list = list(items)
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    # 重新计算审计问题并过滤有效豁免（与 preflight 口径一致）
+    # 重新计算审计问题并只过滤“有效豁免”（invalid 豁免必须保留原始阻塞问题）
     raw_audit_issues = audit_items(items_list, rule_pack=rule_pack)
     waived_ids = {
-        x.get("findingId") for x in (preflight.get("waivedAuditIssues") or []) if x.get("findingId")
+        x.get("findingId") for x in (preflight.get("waivedAuditIssues") or [])
+        if x.get("findingId") and x.get("waiverValid") is True
     }
     from .preflight import finding_id_for_issue
     audit_issues = [x for x in raw_audit_issues if finding_id_for_issue(x) not in waived_ids]
@@ -438,19 +596,36 @@ def build_delivery_zip(
 
     files: Dict[str, bytes] = {}
 
+    # 对外包统一使用脱敏后的检查状态与参数核对结果生成各类报告，避免 HTML/PDF 间接带出内部价格字段
+    report_preflight = preflight if mode == "internal" else _sanitized_preflight(preflight, mode)
+    report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
+
     # 00_交付说明
-    files["00_交付说明/未完成检查清单.csv"] = _unfinished_csv(preflight)
+    files["00_交付说明/未完成检查清单.csv"] = _unfinished_csv(report_preflight)
     files["00_交付说明/检查状态.json"] = json.dumps(
-        _sanitized_preflight(preflight, mode), ensure_ascii=False, indent=2
+        report_preflight, ensure_ascii=False, indent=2
     ).encode("utf-8")
 
-    # 01_BOM
-    files["01_BOM/BOM_原始.csv"] = _raw_bom_bytes(bom_text, items_list)
+    # 01_BOM（对外包中的原始 BOM 为脱敏副本，不得原样带出价格/成本列）
+    files["01_BOM/BOM_原始.csv"] = _raw_bom_bytes(bom_text, items_list, mode)
+    if mode == "production":
+        files["01_BOM/BOM_原始_脱敏说明.txt"] = (
+            "对外生产交付包中的 BOM_原始.csv 为脱敏副本：已移除内部价格、成本、报价、"
+            "采购历史及币种相关列；器件位号、参数值、封装、料号、数量等生产信息保持原样。"
+        ).encode("utf-8")
     files["01_BOM/BOM_修订.csv"] = _production_bom_bytes(items_list)
     files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(items_list)
 
     # 02_贴片装配
     cpl_bytes = _cpl_bytes(cpl)
+    cpl_validation: Dict[str, Any] = {"present": cpl is not None, "ok": True, "errors": []}
+    if cpl_bytes is not None:
+        cpl_validation = _validate_cpl_export(cpl, cpl_bytes)
+        if not cpl_validation.get("ok"):
+            raise ValueError(
+                "CPL 导出回读校验失败，不能将交付包标记为完整成功：" +
+                "；".join(cpl_validation.get("errors") or [])
+            )
     files["02_贴片装配/装配差异.csv"] = _csv_bytes(
         ["级别", "规则", "位号", "说明", "建议"],
         _consistency_issue_rows(consistency_result, cpl_only=True),
@@ -464,7 +639,7 @@ def build_delivery_zip(
     # 03_采购
     files["03_采购/采购清单.csv"] = _procurement_list_csv(items_list)
     files["03_采购/供应链风险.csv"] = _supply_risk_csv(supply)
-    files["03_采购/参数核对结果.csv"] = _procurement_findings_csv(verify_result)
+    files["03_采购/参数核对结果.csv"] = _procurement_findings_csv(report_verify)
     if mode == "internal":
         files["03_采购/参考价格明细.csv"] = _price_detail_csv(items_list, supply, boards=boards)
     else:
@@ -481,18 +656,18 @@ def build_delivery_zip(
     except Exception:
         audit_html = _simple_note_html("BOM 审计报告", "BOM 审计报告生成失败，请查看 00_交付说明/检查状态.json。")
     files["04_审计报告/BOM审计报告.html"] = audit_html.encode("utf-8")
-    files["04_审计报告/参数核对报告.html"] = _parameter_report_html(verify_result).encode("utf-8")
+    files["04_审计报告/参数核对报告.html"] = _parameter_report_html(report_verify).encode("utf-8")
     files["04_审计报告/多源一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
     pdf_bytes = build_preflight_pdf(
-        preflight,
+        report_preflight,
         mode=mode,
         consistency_result=consistency_result,
-        verify_result=verify_result,
-        project_name=preflight.get("projectName") or bom_name or "",
+        verify_result=report_verify,
+        project_name=report_preflight.get("projectName") or bom_name or "",
         bom_name=bom_name,
-        variant=preflight.get("variant") or "",
-        revision=preflight.get("revision") or "",
-        generated_at=preflight.get("generatedAt") or generated_at,
+        variant=report_preflight.get("variant") or "",
+        revision=report_preflight.get("revision") or "",
+        generated_at=report_preflight.get("generatedAt") or generated_at,
     )
     files["04_审计报告/综合审计报告.pdf"] = pdf_bytes
 
@@ -501,6 +676,8 @@ def build_delivery_zip(
         change_record = dict(fix_record)
     else:
         change_record = _build_fix_record_preview(items_list, raw_audit_issues, bom_name)
+    if mode == "production":
+        change_record = _strip_sensitive_fields(change_record)
     files["05_工程变更/修复记录.json"] = json.dumps(change_record, ensure_ascii=False, indent=2).encode("utf-8")
     files["05_工程变更/变更摘要.csv"] = _change_summary_csv(change_record)
     files["05_工程变更/版本对比报告.html"] = _diff_report_html(
@@ -544,6 +721,8 @@ def build_delivery_zip(
         evidence["verificationFull"] = verify_result
         evidence["preflightFull"] = preflight
         evidence["sourceMeta"] = source_meta or {}
+    else:
+        evidence = _strip_sensitive_fields(evidence)
     files["06_证据/evidence.json"] = json.dumps(evidence, ensure_ascii=False, indent=2).encode("utf-8")
     files["06_证据/verification.json"] = json.dumps(
         _sanitized_verification(verify_result, mode), ensure_ascii=False, indent=2
@@ -572,7 +751,7 @@ def build_delivery_zip(
     # README 展示完整文件列表（含 manifest / SHA256SUMS），生成后再计算最终摘要
     manifest_meta = {"generatedAt": generated_at, "toolVersion": __version__}
     files["00_交付说明/README.html"] = _readme_html(
-        preflight, mode=mode,
+        report_preflight, mode=mode,
         files=sorted(files) + [MANIFEST_NAME, SUMS_NAME],
         manifest_meta=manifest_meta,
     ).encode("utf-8")
@@ -613,6 +792,8 @@ def build_delivery_zip(
             "missingChecks": len(preflight.get("missingChecks") or []),
         },
         "files": file_entries,
+        "cplValidation": cpl_validation,
+        "bomVersion": dict(bom_version or preflight.get("bomVersion") or {}),
         "excludedForProduction": sorted([
             "03_采购/参考价格明细.csv",
             "00_交付说明/内部审核记录.json",
@@ -648,6 +829,33 @@ def _is_unsafe_zip_path(name: str) -> bool:
     if ":" in normalized.split("/")[0]:
         return True
     return False
+
+
+def _find_sensitive_json_paths(obj: Any, prefix: str = "$") -> List[str]:
+    found: List[str] = []
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            cur = f"{prefix}.{key}"
+            if _is_sensitive_field(key):
+                found.append(cur)
+            found.extend(_find_sensitive_json_paths(value, cur))
+    elif isinstance(obj, list):
+        for idx, value in enumerate(obj):
+            found.extend(_find_sensitive_json_paths(value, f"{prefix}[{idx}]"))
+    return found
+
+
+def _csv_header_sensitive_hits(data: bytes) -> List[str]:
+    try:
+        text = data.decode("utf-8-sig", "ignore")
+        sample = next((line for line in text.splitlines() if line.strip()), "")
+        delimiter = "\t" if "\t" in sample else ","
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    except Exception:
+        return []
+    if not rows:
+        return []
+    return [str(h) for h in rows[0] if _is_sensitive_field(h)]
 
 
 def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
@@ -854,7 +1062,7 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             if pdf_size < 1000:
                 errors.append("04_审计报告/综合审计报告.pdf 内容过小，可能未正确生成")
 
-        # 对外生产交付包脱敏校验
+        # 对外生产交付包脱敏校验：既看文件名，也看实际 JSON/CSV 内容
         if mode == "production":
             for n in sorted(seen):
                 for marker in RESTRICTED_PRODUCTION_MARKERS:
@@ -863,6 +1071,28 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                         break
             if not manifest.get("excludedForProduction"):
                 warnings.append("manifest 未声明对外生产包排除项")
+            cpl_val = manifest.get("cplValidation")
+            if isinstance(cpl_val, dict) and cpl_val.get("ok") is False:
+                errors.append("CPL 导出回读校验未通过：" + "；".join(cpl_val.get("errors") or []))
+            for rel in (
+                "00_交付说明/检查状态.json",
+                "05_工程变更/修复记录.json",
+                "06_证据/evidence.json",
+                "06_证据/verification.json",
+            ):
+                if rel not in seen:
+                    continue
+                try:
+                    obj = json.loads(read_rel(rel).decode("utf-8"))
+                except Exception:
+                    continue
+                hits = _find_sensitive_json_paths(obj)
+                if hits:
+                    errors.append(f"对外生产交付包内容包含受限成本字段：{rel} -> {', '.join(hits[:8])}")
+            for rel in sorted(n for n in seen if n.startswith("01_BOM/") and n.endswith(".csv")):
+                hits = _csv_header_sensitive_hits(read_rel(rel))
+                if hits:
+                    errors.append(f"对外生产交付包 BOM 含受限成本列：{rel} -> {', '.join(hits)}")
         result["ok"] = not errors
         return result
 

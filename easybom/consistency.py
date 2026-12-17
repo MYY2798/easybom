@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import html as _html
 import json
+import math
 import re
 import tempfile
 from collections import Counter, OrderedDict
@@ -56,6 +57,7 @@ from .instances import (
 from .model import BomItem, _clean_text, split_designators
 from .parameters import (
     parse_capacitance,
+    parse_current,
     parse_inductance,
     parse_power,
     parse_resistance,
@@ -260,32 +262,111 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     return None
 
 
-def values_equivalent(a: Any, b: Any) -> bool:
-    """比较两个器件值是否等价：支持 4K7/4700Ω、100nF/0.1uF 等常见写法。"""
+_EQUIV_PARSERS = {
+    "resistance": parse_resistance,
+    "capacitance": parse_capacitance,
+    "inductance": parse_inductance,
+    "voltage": parse_voltage,
+    "current": parse_current,
+    "tolerance": parse_tolerance,
+    "power": parse_power,
+}
+
+
+def _detect_quantity(text: str) -> Optional[str]:
+    """从显式单位或常见紧凑写法推断物理量；无上下文纯三位数字不猜。"""
+    raw = _clean(text)
+    if not raw:
+        return None
+    if "精度" in raw or "tolerance" in raw.lower():
+        return "tolerance"
+    # 先剥离值尾部的 "±1%" / "1% (F)" 容差标记，避免把带公差的阻容值误判成精度
+    value_part = re.sub(
+        r"\s*[±]?\s*\d+(?:\.\d+)?\s*%(?:\s*\([^)]*\))?\s*$", "", raw
+    ).strip()
+    if not value_part:
+        return "tolerance" if ("%" in raw or "±" in raw) else None
+    s = value_part
+    if "%" in s and re.fullmatch(r"[±]?\s*\d+(?:\.\d+)?\s*%", s):
+        return "tolerance"
+    if re.search(r"(?i)(?:Ω|ω|ohm|欧姆|欧)", s):
+        return "resistance"
+    if re.search(r"\d\s*(?:p|n|u|µ|μ|m)?f\b", s, re.IGNORECASE) or re.search(
+        r"\d\s*(?:p|n|u|µ|μ)?F\s*$", s, re.IGNORECASE
+    ):
+        return "capacitance"
+    if re.search(r"\d\s*(?:p|n|u|µ|μ|m)?h\b", s, re.IGNORECASE) or re.search(
+        r"\d\s*H\s*$", s, re.IGNORECASE
+    ):
+        return "inductance"
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?\s*(?:mv|kv|v)\s*(?:dc|ac)?", s, re.IGNORECASE):
+        return "voltage"
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?\s*(?:ua|ma|a)", s, re.IGNORECASE):
+        return "current"
+    if re.fullmatch(r"\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?\s*w", s, re.IGNORECASE) or re.fullmatch(
+        r"\d+(?:\.\d+)?\s*(?:mw|w)", s, re.IGNORECASE
+    ):
+        return "power"
+    # 无显式 Ω 的紧凑电阻写法：4K7 / 4R7 / R47 / 10k / 4.7k / 10M / 4m7
+    if re.fullmatch(r"(?:[rR]\d+(?:\.\d+)?|\d+(?:\.\d+)?[rRkKmM]\d+|\d+(?:\.\d+)?[rRkKmM])", s):
+        return "resistance"
+    return None
+
+
+def _category_quantity(category: str = "", designator: str = "") -> Optional[str]:
+    cat = _clean(category)
+    if not cat and designator:
+        try:
+            from .model import infer_category
+            cat = _clean(infer_category([designator], "", "", ""))
+        except Exception:
+            cat = ""
+    low = cat.lower()
+    if "电阻" in cat or "resistor" in low:
+        return "resistance"
+    if "电容" in cat or "capacitor" in low:
+        return "capacitance"
+    if "电感" in cat or "inductor" in low:
+        return "inductance"
+    return None
+
+
+def _parse_equal(quantity: str, a: str, b: str) -> bool:
+    parser = _EQUIV_PARSERS.get(quantity)
+    if parser is None:
+        return False
+    try:
+        va, vb = parser(a), parser(b)
+    except Exception:
+        return False
+    if va is None or vb is None:
+        return False
+    # 相对误差判定，避免小量级下绝对容差把 100pF 与 101pF 误判为相等
+    return math.isclose(float(va), float(vb), rel_tol=1e-6, abs_tol=0.0)
+
+
+def values_equivalent(a: Any, b: Any, *, category: str = "", designator: str = "") -> bool:
+    """比较两个器件值是否等价：先定物理量，再同量纲解析比较。
+
+    返回 True 表示可确认等价；False 表示不同量纲/数值不一致/无法判定。
+    无法解析的参数不再默认视为一致，大小写 SI 前缀（M 与 m）保持语义。
+    """
     ta, tb = _clean(a), _clean(b)
     if not ta or not tb:
-        return True
-    if ta.lower() == tb.lower():
-        return True
-
-    def canon(text: str) -> str:
-        s = text.lower().replace("µ", "u").replace("μ", "u").replace("ω", "Ω".lower())
-        s = s.replace("ohm", "").replace("Ω".lower(), "").replace(" ", "")
-        s = s.replace("volts", "v").replace("farad", "f").replace("henry", "h")
-        return s
-
-    if canon(ta) == canon(tb):
-        return True
-    for parser in (parse_resistance, parse_capacitance, parse_inductance,
-                   parse_voltage, parse_tolerance, parse_power):
-        try:
-            va, vb = parser(ta), parser(tb)
-        except Exception:
-            va = vb = None
-        if va is not None and vb is not None and abs(va - vb) <= max(1e-12, abs(va) * 1e-6):
-            return True
-    # 一端能解析、另一端不能解析时，退回到去单位后的文本比较。
-    return canon(ta) == canon(tb)
+        return False
+    q_ctx = _category_quantity(category, designator)
+    if q_ctx:
+        return _parse_equal(q_ctx, ta, tb)
+    qa, qb = _detect_quantity(ta), _detect_quantity(tb)
+    if qa and qb:
+        if qa != qb:
+            return False
+        return _parse_equal(qa, ta, tb)
+    if qa or qb:
+        # 一端有明确量纲、另一端无法推断：无法判定，不自动视为一致
+        return False
+    # 无法解析具体物理量或数值时返回 False（无法确认等价，不默认放行）
+    return False
 
 
 def _norm_header(text: Any) -> str:
@@ -806,7 +887,9 @@ def check_consistency(
                 bom_val = next((r.get("value") for r in bom_refs[ref] if _clean(r.get("value"))), "")
                 if not sch_val or not bom_val:
                     continue
-                if not values_equivalent(sch_val, bom_val):
+                bom_row = bom_refs[ref][0] or {}
+                if not values_equivalent(sch_val, bom_val, designator=ref,
+                                          category=str(bom_row.get("category") or "")):
                     row = (bom_refs[ref][0] or {}).get("rowNumber", 0)
                     add_finding(
                         "schematic_bom_value_mismatch", "Error", [ref],

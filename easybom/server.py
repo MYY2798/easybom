@@ -36,6 +36,7 @@ HTTP 服务，浏览器打开就是可视化审计页，后续 EDA 扩展的 ifr
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -196,14 +197,24 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
         empty_change["changed"] = False
         current_payload_issues = [_issue_payload(i) for i in issues]
         issue_statuses = compute_issue_statuses([], current_payload_issues, stale=False)
+        original_text = str(text or "")
+        original_version = _make_version_meta(items, original_text, "original", source=str(key))
         entry = {
             "name": key,
             "auditId": audit_id,
             "context": dict(context or {}),
-            "items": items,
+            "items": list(items),
+            "workingItems": list(items),
+            "originalItems": copy.deepcopy(items),
             "issues": issues,
             "payload": payload,
             "text": text,
+            "originalText": original_text,
+            "originalVersion": original_version,
+            "workingVersion": dict(original_version),
+            "versionHistory": [original_version],
+            "issuesStale": False,
+            "parameterVerificationStale": False,
             "supply": dict(supply or {}),
             "lcsc": bool(lcsc),
             "rule_pack": str(rule_pack or ""),
@@ -282,6 +293,89 @@ def _active_session_or_error() -> Dict[str, Any]:
     return entry
 
 
+# ---------------------------------------------------------------------------
+# v0.6.7：BOM 版本统一（原始 / 工作 / 交付）与衍生结果失效
+# ---------------------------------------------------------------------------
+
+def _items_source_hash(items: Any) -> str:
+    payload = json.dumps(
+        [getattr(it, "raw", None) or vars(it) for it in (items or [])],
+        ensure_ascii=False, sort_keys=True, default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _text_bom_hash(text: str) -> str:
+    return hashlib.sha256(str(text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _make_version_meta(items: Any, csv_text: str, kind: str, *,
+                       parent_version_id: str = "", source: str = "",
+                       record_id: str = "") -> Dict[str, Any]:
+    canonical = str(csv_text or "")
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return {
+        "versionId": "BOM-" + digest[:10].upper(),
+        "kind": kind,
+        "sha256": digest,
+        "hash": digest[:16],
+        "sourceHash": _items_source_hash(items),
+        "parentVersionId": parent_version_id,
+        "source": source,
+        "recordId": record_id,
+        "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind: str, *,
+                         source: str = "", record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """切换当前工作版本，同时保留原始版本并使旧衍生结果失效。"""
+    previous = entry.get("workingVersion") or {}
+    meta = _make_version_meta(
+        items, csv_text, kind,
+        parent_version_id=str(previous.get("versionId") or ""),
+        source=source,
+        record_id=str((record or {}).get("transaction_id") or ""),
+    )
+    entry["items"] = list(items)
+    entry["workingItems"] = list(items)
+    entry["text"] = csv_text
+    entry["workingVersion"] = meta
+    entry.setdefault("versionHistory", []).append(meta)
+    # 修复/撤销后旧问题、参数核对、供应链、一致性、预检结果全部失效
+    entry["issuesStale"] = True
+    entry["consistencyResult"] = None
+    entry["preflightResult"] = None
+    entry["parameterVerificationStale"] = True
+    if isinstance(entry.get("supply"), dict) and entry["supply"]:
+        supply = dict(entry["supply"])
+        supply["stale"] = True
+        entry["supply"] = supply
+    entry["stale"] = bool(entry.get("stale"))
+    # 使当前会话关联的旧参数核对结果不可再通过 latest 取回
+    old_vid = str(entry.get("lastVerificationId") or "")
+    if old_vid:
+        _VERIFY_RESULTS.pop(old_vid, None)
+        for skey, sval in list(_VERIFY_LATEST.items()):
+            if sval == old_vid:
+                _VERIFY_LATEST.pop(skey, None)
+        entry["lastVerificationId"] = ""
+    return meta
+
+
+def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any, text: str = "") -> bool:
+    if not isinstance(verify_result, dict):
+        return False
+    source_hash = str(verify_result.get("sourceBomHash") or "").strip()
+    if not source_hash:
+        return False
+    if source_hash == _items_source_hash(items):
+        return True
+    if text and source_hash == _text_bom_hash(text):
+        return True
+    return False
+
+
 def _issue_payloads_from_entry(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     payload = entry.get("payload") or {}
     issues = payload.get("issues")
@@ -310,7 +404,13 @@ def _sync_snapshot_for_entry(entry: Dict[str, Any], raw_snapshot: Any,
     else:
         report = detect_changes(audited_index, latest_index)
         report["baseline"] = False
-        entry["stale"] = bool(report.get("changed"))
+        # 保留本次审计基线，后续同步只更新 latest snapshot/index，不能覆盖 audited*
+        if not entry.get("auditedSnapshot"):
+            entry["auditedSnapshot"] = audited_snapshot
+        if not entry.get("auditedIndex"):
+            entry["auditedIndex"] = audited_index
+        # 快照有变化先整体标记 Stale；BOM 是否可仅凭旧 BOM 重核解除由 recheck 按 affectsBom 判定
+        entry["stale"] = bool(entry.get("stale")) or bool(report.get("changed"))
     entry["projectSnapshot"] = snapshot
     entry["instanceIndex"] = latest_index
     entry["changeReport"] = report
@@ -405,6 +505,33 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
         if not items:
             raise ValueError("当前会话没有物料，请先审计 BOM")
 
+        # v0.6.7：快照已发生影响 BOM 的变化且未提供新 BOM 时，旧 BOM 不得借新快照“洗白”
+        current_report = entry.get("changeReport") or {}
+        affects_bom = bool(current_report.get("affectsBom") or current_report.get("bomAffecting"))
+        if new_items is None and affects_bom and (bool(entry.get("stale")) or bool(current_report.get("changed"))):
+            entry["stale"] = True
+            payload = dict(entry.get("payload") or {})
+            old_issues = list(payload.get("issues") or [])
+            payload["project"] = _project_payload(entry)
+            payload["issueStatuses"] = entry.get("issueStatuses") or {}
+            payload["stale"] = True
+            payload["requiresFreshBom"] = True
+            entry["payload"] = payload
+            payload["recheck"] = {
+                "mode": "stale_blocked",
+                "affectedDesignators": list(current_report.get("affectedDesignators") or []),
+                "changeReport": current_report,
+                "changeSummary": summarize_changes_for_ui(current_report),
+                "stale": True,
+                "requiresFreshBom": True,
+                "message": "工程快照发生影响 BOM 的变更，当前 BOM 已过期；请重新读取或上传最新 BOM 后再核对。",
+                "issueCount": len(old_issues),
+                "errorCount": sum(1 for i in old_issues if i.get("level") == "Error"),
+                "warningCount": sum(1 for i in old_issues if i.get("level") == "Warning"),
+                "infoCount": sum(1 for i in old_issues if i.get("level") == "Info"),
+            }
+            return payload
+
         # 如果只收到新 BOM 文本（没有新快照），用当前快照重建实例索引并比较差异
         latest_snapshot = entry.get("projectSnapshot") or {"projectName": entry.get("name") or "", "boards": []}
         latest_index = build_instance_index(items, latest_snapshot)
@@ -476,6 +603,7 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
         )
         entry.update({
             "items": items,
+            "workingItems": list(items),
             "issues": issues,
             "payload": payload,
             "text": str(req.get("bomText")) if new_items is not None else entry.get("text", ""),
@@ -487,7 +615,20 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
             "changeReport": change_report,
             "lastChangeReport": change_report,
             "stale": False,
+            "issuesStale": False,
+            "consistencyResult": None,
+            "preflightResult": None,
         })
+        if new_items is not None:
+            prev_meta = entry.get("workingVersion") or {}
+            new_meta = _make_version_meta(
+                items, str(req.get("bomText") or ""), "recheck",
+                parent_version_id=str(prev_meta.get("versionId") or ""),
+                source=str(req.get("bomName") or entry.get("name") or ""),
+            )
+            entry["workingVersion"] = new_meta
+            entry.setdefault("versionHistory", []).append(new_meta)
+            entry["parameterVerificationStale"] = True
         payload["project"] = _project_payload(entry)
         payload["issueStatuses"] = issue_statuses
         history = _HISTORY.setdefault(entry.get("name") or _session_key(entry.get("name", "")), [])
@@ -521,7 +662,25 @@ def set_issue_status(req: Dict[str, Any]) -> Dict[str, Any]:
     with _LOCK:
         waived = dict(entry.get("waivedIssues") or {})
         if status in {"waived", "waive", "豁免"}:
-            waived[finding] = {"note": str(req.get("note") or "人工标记豁免"), "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            rec = {
+                "note": str(req.get("note") or "人工标记豁免"),
+                "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "manualMark": True,
+            }
+            approved_by = str(req.get("approvedBy") or req.get("approver") or "").strip()
+            if approved_by:
+                rec["approvedBy"] = approved_by
+                rec["manualMark"] = False
+            if req.get("expiresAt"):
+                rec["expiresAt"] = str(req.get("expiresAt"))
+            if req.get("scope"):
+                rec["scope"] = str(req.get("scope"))
+            ctx_snapshot = entry.get("projectSnapshot") or {}
+            if ctx_snapshot.get("projectId") or (entry.get("context") or {}).get("projectId"):
+                rec["projectId"] = str(ctx_snapshot.get("projectId") or (entry.get("context") or {}).get("projectId"))
+            if entry.get("auditId"):
+                rec["auditId"] = str(entry.get("auditId"))
+            waived[finding] = rec
         else:
             waived.pop(finding, None)
         entry["waivedIssues"] = waived
@@ -619,6 +778,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
         params = req.get("params")
         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
+        verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
         with _LOCK:
             global _VERIFY_SEQ
             _VERIFY_SEQ += 1
@@ -627,9 +787,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             verify_result["auditId"] = scope
             _VERIFY_RESULTS[verify_id] = verify_result
             _VERIFY_LATEST[scope] = verify_id
+            if entry is not None:
+                entry["lastVerificationId"] = verify_id
     elif isinstance(req.get("catalog"), (dict, list)):
         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+        verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+    if verify_result is not None and not _verify_matches_current(verify_result, items, bom_text):
+        verify_result = None
 
     result = check_consistency(
         items, snapshot, parsed_cpl, verify_result,
@@ -668,10 +833,16 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         session_name = (entry or {}).get("name") or "当前BOM.csv"
         scope = _verification_scope()
         session_snapshot = (entry or {}).get("projectSnapshot")
-        session_supply = dict((entry or {}).get("supply") or {})
+        raw_session_supply = dict((entry or {}).get("supply") or {})
+        session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
         rule_pack = (entry or {}).get("rule_pack") or ""
         session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
         session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
+        session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
+        session_context = dict((entry or {}).get("context") or {}) if entry is not None else {}
+        session_audit_id = str((entry or {}).get("auditId") or "") if entry is not None else ""
+        session_stale = bool((entry or {}).get("stale")) if entry is not None else False
+        session_change_report = dict((entry or {}).get("changeReport") or {}) if entry is not None else {}
 
     bom_text = str(req.get("bomText") or "").strip()
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
@@ -727,6 +898,7 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+        verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
         with _LOCK:
             global _VERIFY_SEQ
             _VERIFY_SEQ += 1
@@ -735,6 +907,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             verify_result["auditId"] = scope
             _VERIFY_RESULTS[verify_id] = verify_result
             _VERIFY_LATEST[scope] = verify_id
+            if entry is not None:
+                entry["lastVerificationId"] = verify_id
     elif verification_id_req:
         with _LOCK:
             verify_result = _VERIFY_RESULTS.get(verification_id_req)
@@ -744,6 +918,12 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         with _LOCK:
             vid = _VERIFY_LATEST.get(scope, "")
             verify_result = _VERIFY_RESULTS.get(vid) if vid else None
+    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希不匹配一律不复用
+    if verify_result is not None and not _verify_matches_current(verify_result, items, bom_text):
+        verify_result = None
+        verification_stale_ignored = True
+    else:
+        verification_stale_ignored = False
 
     # 供应链结果：请求可显式传入，否则复用当前审计会话的查询结果（不主动联网）
     supply = req.get("supply") if isinstance(req.get("supply"), dict) else None
@@ -761,6 +941,18 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         waivers = req.get("waivers")
     else:
         waivers = session_waivers
+    project_stale = bool(
+        session_stale
+        and not bom_text
+        and (session_change_report.get("affectsBom") or session_change_report.get("bomAffecting"))
+    )
+    waiver_ctx = {
+        "projectId": str(
+            req.get("projectId") or session_context.get("projectId")
+            or ((session_snapshot or {}).get("projectId") if isinstance(session_snapshot, dict) else "") or ""
+        ),
+        "auditId": session_audit_id,
+    }
     result = preflight_bom(
         items,
         snapshot=snapshot,
@@ -778,9 +970,19 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         approved=approved,
         change_record=change_record,
         waivers=waivers,
+        waiver_context=waiver_ctx,
+        project_stale=project_stale,
     )
-    result["auditId"] = (entry or {}).get("auditId", "")
+    result["auditId"] = session_audit_id
     result["verificationId"] = (verify_result or {}).get("verificationId", "")
+    if verification_stale_ignored:
+        result["verificationStaleIgnored"] = True
+    if session_version and not bom_text:
+        result["bomVersion"] = dict(session_version)
+    elif bom_text:
+        result["bomVersion"] = _make_version_meta(items, bom_text, "request", source=bom_name)
+    if project_stale:
+        result["projectStale"] = True
     with _LOCK:
         if entry is not None:
             entry["preflightResult"] = result
@@ -805,19 +1007,25 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         entry = _active_entry()
         session_items = list((entry or {}).get("items") or [])
         session_text = str((entry or {}).get("text") or "")
+        session_original_text = str((entry or {}).get("originalText") or session_text)
+        session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
         session_name = (entry or {}).get("name") or "当前BOM.csv"
         session_snapshot = (entry or {}).get("projectSnapshot")
-        session_supply = dict((entry or {}).get("supply") or {})
+        raw_session_supply = dict((entry or {}).get("supply") or {})
+        session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
         rule_pack = (entry or {}).get("rule_pack") or ""
         session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
 
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
-    bom_text = str(req.get("bomText") or "").strip()
-    if bom_text:
-        items = _parse_items_from_text(bom_text, bom_name)
+    bom_text_req = str(req.get("bomText") or "").strip()
+    if bom_text_req:
+        items = _parse_items_from_text(bom_text_req, bom_name)
+        # 显式请求携带的 BOM 视为本次交付的原始输入
+        bom_text = bom_text_req
     else:
         items = session_items
-        bom_text = session_text
+        # 原始 BOM 永远保留：交付包的 BOM_原始 使用会话最初输入，BOM_修订/采购清单使用当前工作版本
+        bom_text = session_original_text
     if not items:
         raise ValueError("还没有审计结果，请先审计 BOM，或提供 bomText")
 
@@ -898,6 +1106,7 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         fix_record=fix_record,
         previous_items=previous_items,
         previous_bom_name=previous_bom_name,
+        bom_version=dict(result.get("bomVersion") or session_version),
     )
     project = (manifest.get("project") or {}).get("name") or ""
     # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线
@@ -1266,6 +1475,10 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
             ev["auditId"] = scope
         _VERIFY_RESULTS[verification_id] = result
         _VERIFY_LATEST[scope] = verification_id
+        if not text:
+            current_entry = _current()
+            if current_entry is not None:
+                current_entry["lastVerificationId"] = verification_id
         # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
         while len(_VERIFY_RESULTS) > 5:
             oldest = next(iter(_VERIFY_RESULTS))
@@ -1758,6 +1971,9 @@ def current_fixed_bom_csv(changes: Optional[List[str]] = None) -> str:
     """
     with _LOCK:
         entry = _current()
+        wv = entry.get("workingVersion") or {}
+        if changes is None and wv.get("kind") in {"fixed", "undo", "recheck"} and entry.get("text"):
+            return str(entry.get("text") or "")
         if changes is None and entry.get("lastFix"):
             return str(entry["lastFix"].get("csv") or "")
         items = list(entry.get("items") or [])
@@ -1833,16 +2049,23 @@ def apply_fix(changes: Any = None) -> Dict[str, Any]:
                                result_csv=csv_text, audit_id=audit_id)
     with _LOCK:
         entry = _current_ref()
+        version_meta = _set_working_version(
+            entry, fixed_items, csv_text, "fixed", source=source, record=record,
+        )
         entry["lastFix"] = {
             "record": record,
             "csv": csv_text,
-            "items": fixed_items,
+            "items": list(fixed_items),
+            "versionId": version_meta["versionId"],
+            "sha256": version_meta["sha256"],
+            "version": version_meta,
         }
         entry.setdefault("fixHistory", []).append({
             "action": "apply",
             "transactionId": record.get("transaction_id"),
             "selected": record.get("selectedCount", 0),
             "at": record.get("generatedAt"),
+            "versionId": version_meta["versionId"],
         })
     skipped = max(0, len([a for a in plan.get("actions") or [] if a.get("kind") == "auto"]) - int(record.get("selectedCount") or 0))
     return {
@@ -1851,6 +2074,8 @@ def apply_fix(changes: Any = None) -> Dict[str, Any]:
         "skipped": skipped,
         "record": record,
         "csv": csv_text,
+        "versionId": version_meta["versionId"],
+        "workingVersion": version_meta,
     }
 
 
@@ -1902,12 +2127,20 @@ def fix_undo(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     summary["csv"] = csv_text
     with _LOCK:
         entry = _current_ref()
+        record = (entry.get("lastFix") or {}).get("record") if isinstance((entry.get("lastFix") or {}).get("record"), dict) else None
+        version_meta = _set_working_version(
+            entry, result["items"], csv_text, "undo",
+            source=str(entry.get("name") or ""), record=record,
+        )
+        summary["versionId"] = version_meta["versionId"]
+        summary["workingVersion"] = version_meta
         entry["lastUndo"] = summary
         entry.setdefault("fixHistory", []).append({
             "action": "undo",
             "restored": result.get("restored", 0),
             "conflicts": result.get("conflictCount", 0),
             "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "versionId": version_meta["versionId"],
         })
     return summary
 
