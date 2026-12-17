@@ -307,6 +307,9 @@ def _detect_quantity(text: str) -> Optional[str]:
         r"\d+(?:\.\d+)?\s*(?:mw|w)", s, re.IGNORECASE
     ):
         return "power"
+    # 无显式 F 的紧凑电容写法：4u7 / 4n7 / 4p7（v0.6.7 复核修复）
+    if re.fullmatch(r"\d+(?:\.\d+)?[pnuµμ]\d+(?:[fF])?", s):
+        return "capacitance"
     # 无显式 Ω 的紧凑电阻写法：4K7 / 4R7 / R47 / 10k / 4.7k / 10M / 4m7
     if re.fullmatch(r"(?:[rR]\d+(?:\.\d+)?|\d+(?:\.\d+)?[rRkKmM]\d+|\d+(?:\.\d+)?[rRkKmM])", s):
         return "resistance"
@@ -345,6 +348,16 @@ def _parse_equal(quantity: str, a: str, b: str) -> bool:
     return math.isclose(float(va), float(vb), rel_tol=1e-6, abs_tol=0.0)
 
 
+def _is_compact_value_token(text: str) -> bool:
+    """判断是否为 4u7 / 4n7 这类带 SI 前缀但未写单位的紧凑数值写法。
+
+    这类写法本身可能对应电容或电感（取决于类别上下文）；仅当另一端已经给出
+    明确量纲时，才借用那个量纲的解析器核对，避免无上下文时乱猜。
+    """
+    s = _clean(text)
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?[pnuµμmMkKrR]\d+(?:[fFhH]|Ω|ohm)?", s))
+
+
 def values_equivalent(a: Any, b: Any, *, category: str = "", designator: str = "") -> bool:
     """比较两个器件值是否等价：先定物理量，再同量纲解析比较。
 
@@ -354,6 +367,10 @@ def values_equivalent(a: Any, b: Any, *, category: str = "", designator: str = "
     ta, tb = _clean(a), _clean(b)
     if not ta or not tb:
         return False
+    # v0.6.7 复核修复：完全相同的文本（如 STM32G431、同一料号）应直接判等价，
+    # 不能被“非 R/C/L 数值参数”误报为原理图/BOM 不一致；大小写敏感，不影响 M/m 区分。
+    if ta == tb:
+        return True
     q_ctx = _category_quantity(category, designator)
     if q_ctx:
         return _parse_equal(q_ctx, ta, tb)
@@ -362,8 +379,14 @@ def values_equivalent(a: Any, b: Any, *, category: str = "", designator: str = "
         if qa != qb:
             return False
         return _parse_equal(qa, ta, tb)
-    if qa or qb:
-        # 一端有明确量纲、另一端无法推断：无法判定，不自动视为一致
+    if qa and not qb:
+        # 一端有明确量纲、另一端是无单位紧凑写法（如 4u7 对 4700nF）：借用量纲核对
+        if _is_compact_value_token(tb):
+            return _parse_equal(qa, ta, tb)
+        return False
+    if qb and not qa:
+        if _is_compact_value_token(ta):
+            return _parse_equal(qb, ta, tb)
         return False
     # 无法解析具体物理量或数值时返回 False（无法确认等价，不默认放行）
     return False

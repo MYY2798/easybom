@@ -310,12 +310,13 @@ def test_server_project_snapshot_recheck_and_issue_status(base_url):
     assert set(r2["changeReport"]["affectedDesignators"]) == {"R2", "C1", "R3"}
     assert "本次工程修改涉及 3 个位号" in r2["changeSummary"]
 
-    # 增量复审：只重核 R2（新 BOM 把 R2 改成 20k/0805），结果必须与全量一致且清除 Stale
+    # 增量复审：新 BOM 把 R2 改成 20k/0805 并补齐快照新增的 R3，结果必须与全量一致且清除 Stale
     changed_bom = (
-        "位号,值,封装,制造商,料号,数量,分类\n"
-        "R1,10k,0603,YAGEO,RC0603-10K,1,电阻\n"
-        "R2,20k,0805,YAGEO,RC0603-10K,1,电阻\n"
-        "C1,100nF,0603,YAGEO,CC0603-100N,1,电容\n"
+        "位号,值,封装,制造商,料号,供应商料号,数量,分类\n"
+        "R1,10k,0603,YAGEO,RC0603-10K,,1,电阻\n"
+        "R2,20k,0805,YAGEO,RC0603-10K,,1,电阻\n"
+        "C1,100nF,0603,YAGEO,CC0603-100N,,1,电容\n"
+        "R3,1k,0603,YAGEO,RC0603-1K,C12345,1,电阻\n"
     )
     rechecked = _post_json(base_url + "/api/project/recheck", {
         "mode": "affected", "designators": ["R2"], "bomText": changed_bom, "bomName": "工程A.csv",
@@ -349,9 +350,9 @@ def test_server_project_snapshot_recheck_and_issue_status(base_url):
     assert latest_state["project"]["projectName"] == "工程B"
     isolated_a = _get_json(base_url + "/api/project/instances", headers={"X-EasyBOM-Audit-Id": audit_a})
     assert isolated_a["project"]["projectName"] == "测试工程"
-    # 工程B 版快照新增了 R3，所以实例是 3 个 BOM 位号 + 1 个仅工程器件
+    # 工程A 版快照与补齐后的新 BOM 均包含 R3，共 4 个实例且 R3 不再只是工程侧遗留器件
     assert isolated_a["index"]["summary"]["instanceCount"] == 4
-    assert "R3" in isolated_a["index"]["summary"]["projectOnlyDesignators"]
+    assert "R3" not in isolated_a["index"]["summary"]["projectOnlyDesignators"]
 
 
 def test_page_contains_v062_project_sync_controls(base_url):

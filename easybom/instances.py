@@ -531,6 +531,7 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "footprint": _clean(comp.get("footprint")),
                 "mpn": _clean(comp.get("mpn")),
                 "supplier_pn": _clean(comp.get("supplier_pn")),
+                "manufacturer": _clean(comp.get("manufacturer")),
                 "addIntoBom": comp.get("addIntoBom"),
             })
         else:
@@ -541,6 +542,9 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "footprint": _clean(comp.get("footprint")),
                 "layer": _clean(comp.get("layer")),
                 "x": comp.get("x"), "y": comp.get("y"), "rotation": comp.get("rotation"),
+                "mpn": _clean(comp.get("mpn")),
+                "supplier_pn": _clean(comp.get("supplier_pn")),
+                "manufacturer": _clean(comp.get("manufacturer")),
                 "addIntoBom": comp.get("addIntoBom"),
             })
 
@@ -610,6 +614,9 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "componentId": first_sch.get("componentId", ""),
                 "value": first_sch.get("value", ""),
                 "footprint": first_sch.get("footprint", ""),
+                "mpn": first_sch.get("mpn", ""),
+                "supplier_pn": first_sch.get("supplier_pn", ""),
+                "manufacturer": first_sch.get("manufacturer", ""),
                 "addIntoBom": first_sch.get("addIntoBom"),
             } if first_sch else None),
             "schematicCandidates": sch_cands,
@@ -621,6 +628,9 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 "layer": first_pcb.get("layer", ""),
                 "x": first_pcb.get("x"), "y": first_pcb.get("y"),
                 "rotation": first_pcb.get("rotation"),
+                "mpn": first_pcb.get("mpn", ""),
+                "supplier_pn": first_pcb.get("supplier_pn", ""),
+                "manufacturer": first_pcb.get("manufacturer", ""),
                 "addIntoBom": first_pcb.get("addIntoBom"),
             } if first_pcb else None),
             "pcbCandidates": pcb_cands,
@@ -788,12 +798,18 @@ def _instance_signature(inst: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "schematic.value": _clean(sch.get("value")),
         "schematic.footprint": _clean(sch.get("footprint")),
+        "schematic.mpn": _clean(sch.get("mpn")),
+        "schematic.supplier_pn": _clean(sch.get("supplier_pn")),
+        "schematic.manufacturer": _clean(sch.get("manufacturer")),
         "schematic.addIntoBom": _bool_field(sch.get("addIntoBom")),
         "pcb.footprint": _clean(pcb.get("footprint")),
         "pcb.layer": _clean(pcb.get("layer")),
         "pcb.x": _clean(pcb.get("x")),
         "pcb.y": _clean(pcb.get("y")),
         "pcb.rotation": _clean(pcb.get("rotation")),
+        "pcb.mpn": _clean(pcb.get("mpn")),
+        "pcb.supplier_pn": _clean(pcb.get("supplier_pn")),
+        "pcb.manufacturer": _clean(pcb.get("manufacturer")),
         "pcb.addIntoBom": _bool_field(pcb.get("addIntoBom")),
         "bom.value": _clean(bom.get("value")),
         "bom.footprint": _clean(bom.get("footprint")),
@@ -934,8 +950,13 @@ def issue_signature(issue: Any) -> Tuple[str, Tuple[str, ...], int, str]:
 def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Iterable[Any],
                            change_report: Optional[Dict[str, Any]] = None,
                            waived: Optional[Dict[str, Any]] = None,
-                           stale: bool = False) -> Dict[str, Any]:
-    """计算问题生命周期状态，并保留旧问题（Resolved/Removed）的记录。"""
+                           stale: bool = False,
+                           waiver_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """计算问题生命周期状态，并保留旧问题（Resolved/Removed）的记录。
+
+    v0.6.7 复核修复：豁免是否有效统一复用 preflight.normalize_waivers 的状态/
+    批准人/范围校验，不再只看“有说明+有批准人”。
+    """
     prev_list = [issue_to_dict(x) for x in previous_issues or []]
     curr_list = [issue_to_dict(x) for x in current_issues or []]
     prev_by_id = {finding_id_for(x): x for x in prev_list}
@@ -945,24 +966,39 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
     removed_refs = {norm_designator(x) for x in
                     ((change_report or {}).get("removedDesignators") or [])}
     waived = waived if isinstance(waived, dict) else {}
+    norm_waived: Dict[str, Dict[str, Any]] = {}
+    if waived:
+        try:
+            from .preflight import normalize_waivers
+            norm_waived = normalize_waivers(waived, context=waiver_context) or {}
+        except Exception:
+            norm_waived = {}
     statuses: Dict[str, Dict[str, Any]] = {}
 
     def refs_of(d: Dict[str, Any]) -> set:
         return {norm_designator(x) for x in d.get("designators") or [] if _clean(x)}
+
+    def _waiver_note(fid: str) -> Tuple[bool, str, bool]:
+        w = norm_waived.get(fid)
+        if not w:
+            return False, "", False
+        raw_note = _clean(w.get("note")) or "已标记豁免"
+        valid = bool(w.get("valid"))
+        if valid:
+            return True, raw_note, True
+        reasons = "；".join(str(x) for x in (w.get("invalidReasons") or []) if str(x))
+        note = raw_note + "（仅人工标记，非正式豁免" + (f"：{reasons}" if reasons else "") + "）"
+        return True, note, False
 
     # 同一规则+位号但文案变化的，视为 Changed（如 BOM 参数改后提示从 10k 变 100k）
     curr_by_rule_ref: Dict[Tuple[str, Tuple[str, ...]], Dict[str, Any]] = {
         (d["rule"], tuple(sorted(d["designators"]))): d for d in curr_list
     }
     for fid, d in curr_by_id.items():
-        w = waived.get(fid)
-        waiver_valid = False
-        if w:
+        has_w, w_note, waiver_valid = _waiver_note(fid)
+        if has_w:
             status = "Waived"
-            raw_note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
-            approver = _clean((w.get("approvedBy") or w.get("approver")) if isinstance(w, dict) else "") 
-            waiver_valid = bool(raw_note and approver)
-            note = raw_note if waiver_valid else raw_note + "（仅人工标记，非正式豁免）"
+            note = w_note
         else:
             prev = prev_by_id.get(fid)
             if prev is not None:
@@ -977,20 +1013,16 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
             "findingId": fid, "status": status, "note": note,
             "rule": d["rule"], "level": d["level"], "designators": d["designators"],
             "message": d["message"], "row": d["row"],
-            "waiverValid": waiver_valid if w else None,
+            "waiverValid": waiver_valid if has_w else None,
         }
 
     for fid, d in prev_by_id.items():
         if fid in curr_by_id:
             continue
-        w = waived.get(fid)
-        waiver_valid = False
-        if w:
+        has_w, w_note, waiver_valid = _waiver_note(fid)
+        if has_w:
             status = "Waived"
-            raw_note = _clean(w.get("note") if isinstance(w, dict) else w) or "已标记豁免"
-            approver = _clean((w.get("approvedBy") or w.get("approver")) if isinstance(w, dict) else "")
-            waiver_valid = bool(raw_note and approver)
-            note = raw_note if waiver_valid else raw_note + "（仅人工标记，非正式豁免）"
+            note = w_note
         else:
             refs = refs_of(d)
             if refs & removed_refs:
@@ -1005,7 +1037,7 @@ def compute_issue_statuses(previous_issues: Iterable[Any], current_issues: Itera
             "findingId": fid, "status": status, "note": note,
             "rule": d["rule"], "level": d["level"], "designators": d["designators"],
             "message": d["message"], "row": d["row"],
-            "waiverValid": waiver_valid if w else None,
+            "waiverValid": waiver_valid if has_w else None,
         }
 
     counts: Dict[str, int] = {}

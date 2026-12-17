@@ -46,6 +46,7 @@ ROOT_PREFIX = "EasyBOM_"
 # 对外生产交付包中禁止出现的内部文件/关键词（package-check 会强制校验）
 RESTRICTED_PRODUCTION_MARKERS = (
     "参考价格",
+    "参考价",
     "内部审核记录",
     "内部证据",
     "供应链报价",
@@ -109,8 +110,10 @@ def _items_csv(items: Sequence[BomItem], *, include_price: bool = False) -> byte
 
 _SENSITIVE_FIELD_TOKENS = (
     "price", "cost", "quote", "currency", "unitprice", "linetotal", "referencetotal",
-    "参考价格", "参考单价", "价格", "成本", "单价", "报价", "采购价", "采购历史",
-    "金额", "小计", "总价", "币种", "内部成本", "供应商报价",
+    # v0.6.7 复核修复：中文表头常写“参考价/成本价/售价”等简称，必须全部覆盖
+    "参考价格", "参考价", "参考单价", "价格", "成本价", "成本", "售价", "物料价",
+    "单价", "报价", "采购价", "采购单价", "采购历史", "金额", "小计", "总价",
+    "币种", "内部成本", "供应商报价", "含税单价", "未税单价",
 )
 
 
@@ -1074,14 +1077,9 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             cpl_val = manifest.get("cplValidation")
             if isinstance(cpl_val, dict) and cpl_val.get("ok") is False:
                 errors.append("CPL 导出回读校验未通过：" + "；".join(cpl_val.get("errors") or []))
-            for rel in (
-                "00_交付说明/检查状态.json",
-                "05_工程变更/修复记录.json",
-                "06_证据/evidence.json",
-                "06_证据/verification.json",
-            ):
-                if rel not in seen:
-                    continue
+            # v0.6.7 复核修复：对外生产包校验必须覆盖所有 JSON 与 CSV 文件，
+            # 不能只扫描 00/05/06 固定文件或 01_BOM，否则其他目录夹带成本列会漏检。
+            for rel in sorted(n for n in seen if n.endswith(".json")):
                 try:
                     obj = json.loads(read_rel(rel).decode("utf-8"))
                 except Exception:
@@ -1089,10 +1087,10 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                 hits = _find_sensitive_json_paths(obj)
                 if hits:
                     errors.append(f"对外生产交付包内容包含受限成本字段：{rel} -> {', '.join(hits[:8])}")
-            for rel in sorted(n for n in seen if n.startswith("01_BOM/") and n.endswith(".csv")):
+            for rel in sorted(n for n in seen if n.endswith(".csv")):
                 hits = _csv_header_sensitive_hits(read_rel(rel))
                 if hits:
-                    errors.append(f"对外生产交付包 BOM 含受限成本列：{rel} -> {', '.join(hits)}")
+                    errors.append(f"对外生产交付包 CSV 含受限成本列：{rel} -> {', '.join(hits)}")
         result["ok"] = not errors
         return result
 

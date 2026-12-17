@@ -411,6 +411,28 @@ _WAIVER_REVOKED_STATUS = {
     "已撤销", "已撤回", "作废", "停用", "取消",
 }
 
+# v0.6.7 复核修复：只有明确批准的状态才可生效；未批准/已拒绝/待审批等一律无效。
+_WAIVER_APPROVED_STATUS = {
+    "approved", "active", "valid", "accepted", "approve", "ok",
+    "批准", "已批准", "有效", "生效", "已生效", "通过", "已通过",
+}
+_WAIVER_NON_APPROVED_STATUS = {
+    "rejected", "denied", "declined", "pending", "draft", "expired", "invalid",
+    "已拒绝", "拒绝", "待批准", "待审批", "待确认", "草稿", "已过期", "无效",
+}
+_GLOBAL_SCOPE_VALUES = {"*", "all", "any", "global", "全局"}
+
+
+def _truthy_waiver_flag(value: Any) -> bool:
+    """统一解析布尔/字符串标志；未识别的值按 False 处理，不误放行。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "y", "on", "是", "已批准", "approved"}
+    return False
+
 
 def _waiver_expiry_status(raw_value: Any) -> str:
     """校验豁免有效期：返回 ok / expired / invalid。"""
@@ -488,26 +510,55 @@ def normalize_waivers(raw: Any, *, context: Optional[Dict[str, Any]] = None) -> 
             or rec.get("valid_until") or rec.get("expiry") or rec.get("expires") or rec.get("有效期至") or ""
         )
         reasons: List[str] = []
+        def _add_reason(reason: str) -> None:
+            if reason and reason not in reasons:
+                reasons.append(reason)
+
         if not note:
-            reasons.append("缺少说明")
+            _add_reason("缺少说明")
         if not approver:
-            reasons.append("缺少批准人")
-        status_text = _clean(rec.get("status") or rec.get("state") or "").lower()
-        if status_text in _WAIVER_REVOKED_STATUS or rec.get("revoked") is True or rec.get("withdrawn") is True:
-            reasons.append("豁免已撤销")
-        if "approved" in rec and rec.get("approved") is False:
-            reasons.append("豁免未批准")
+            _add_reason("缺少批准人")
+        status_raw = _clean(
+            rec.get("status") or rec.get("state") or rec.get("approvalStatus")
+            or rec.get("approval_status") or ""
+        )
+        status_text = status_raw.lower()
+        if status_text in _WAIVER_REVOKED_STATUS or any(
+            _truthy_waiver_flag(rec.get(key))
+            for key in ("revoked", "withdrawn", "cancelled", "canceled")
+        ):
+            _add_reason("豁免已撤销")
+        elif status_text:
+            # 显式状态必须命中批准白名单；rejected / pending / 未知状态都不得生效
+            if status_text not in _WAIVER_APPROVED_STATUS:
+                if status_text in _WAIVER_NON_APPROVED_STATUS:
+                    _add_reason(f"豁免未批准（状态：{status_raw}）")
+                else:
+                    _add_reason(f"豁免状态无法识别（{status_raw}），不得视为已批准")
+        if "approved" in rec and not _truthy_waiver_flag(rec.get("approved")):
+            _add_reason("豁免未批准")
+        # v0.6.7 复核修复：记录声明了工程/批次/适用范围时，缺少对应当前上下文即判无效，
+        # 避免同一 findingId 的工程专属豁免在无上下文调用中跨工程生效。
         expiry_state = _waiver_expiry_status(expires_raw)
         if expiry_state == "expired":
-            reasons.append("豁免已过期")
+            _add_reason("豁免已过期")
         elif expiry_state == "invalid":
-            reasons.append("豁免有效期格式无效")
-        if rec_project and ctx_project and rec_project.lower() != ctx_project.lower():
-            reasons.append("不属于当前工程")
-        if rec_audit and ctx_audit and rec_audit.lower() != ctx_audit.lower():
-            reasons.append("不属于当前审计批次")
-        if rec_scope and rec_scope.lower() not in {"*", "all", "any"} and ctx_scope and rec_scope.lower() != ctx_scope.lower():
-            reasons.append("适用范围不匹配")
+            _add_reason("豁免有效期格式无效")
+        if rec_project and rec_project.lower() not in _GLOBAL_SCOPE_VALUES:
+            if not ctx_project:
+                _add_reason("缺少当前工程上下文，无法确认工程专属豁免")
+            elif rec_project.lower() != ctx_project.lower():
+                _add_reason("不属于当前工程")
+        if rec_audit and rec_audit.lower() not in _GLOBAL_SCOPE_VALUES:
+            if not ctx_audit:
+                _add_reason("缺少当前审计批次上下文，无法确认工程专属豁免")
+            elif rec_audit.lower() != ctx_audit.lower():
+                _add_reason("不属于当前审计批次")
+        if rec_scope and rec_scope.lower() not in _GLOBAL_SCOPE_VALUES:
+            if not ctx_scope:
+                _add_reason("缺少当前适用范围上下文，无法确认工程专属豁免")
+            elif rec_scope.lower() != ctx_scope.lower():
+                _add_reason("适用范围不匹配")
         normalized_out[fid] = {
             "findingId": fid,
             "note": note,

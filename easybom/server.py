@@ -51,6 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
+from uuid import uuid4
 
 from . import __version__
 from . import ai as ai_adapter
@@ -90,7 +91,15 @@ from .instances import (
     quick_recheck,
     summarize_changes_for_ui,
 )
-from .consistency import CONSISTENCY_RULES, check_consistency, consistency_markdown, parse_cpl_bytes, parse_pcb_export_bytes
+from .consistency import (
+    CONSISTENCY_RULES,
+    check_consistency,
+    consistency_markdown,
+    parse_cpl_bytes,
+    parse_pcb_export_bytes,
+    values_equivalent,
+)
+from .cpl import _packages_compatible
 from .preflight import PREFLIGHT_PROFILES, preflight_bom, preflight_markdown
 
 # 只允许这几种后缀写临时文件；其余一律当 CSV 处理，避免路径注入。
@@ -222,6 +231,7 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "fixHistory": [],
             "lastFix": None,
             "lastUndo": None,
+            "effectiveChangeRecord": None,
             "at": stamp,
             # v0.6.2：工程快照 / 统一实例索引 / 变化同步 / 问题生命周期状态
             "projectSnapshot": base_snapshot,
@@ -376,6 +386,39 @@ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any,
     return False
 
 
+def _effective_change_record(entry: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """当前工作版本应随交付包展示的变更记录。
+
+    v0.6.7 复核修复：修复后再撤销时，不能继续把旧“已应用”记录塞进交付包；
+    apply_fix 写入 applied 记录，fix_undo 写入对应的 undone/reverted 记录，
+    recheck 导入新 BOM 后清空。
+    """
+    if entry is None:
+        return None
+    if "effectiveChangeRecord" in entry:
+        rec = entry.get("effectiveChangeRecord")
+        return rec if isinstance(rec, dict) else None
+    rec = (entry.get("lastFix") or {}).get("record") if isinstance(entry.get("lastFix"), dict) else None
+    return rec if isinstance(rec, dict) else None
+
+
+def _waiver_context_for_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """从会话提取豁免作用域校验所需上下文（工程/审计批次）。"""
+    if not isinstance(entry, dict):
+        return {}
+    snap = entry.get("projectSnapshot") or entry.get("auditedSnapshot") or {}
+    ctx = entry.get("context") or {}
+    out: Dict[str, Any] = {}
+    project_id = (snap.get("projectId") if isinstance(snap, dict) else "") \
+        or ctx.get("projectId") or ctx.get("project_id") or ""
+    audit_id = entry.get("auditId") or ctx.get("auditId") or ctx.get("audit_id") or ""
+    if str(project_id or "").strip():
+        out["projectId"] = str(project_id).strip()
+    if str(audit_id or "").strip():
+        out["auditId"] = str(audit_id).strip()
+    return out
+
+
 def _issue_payloads_from_entry(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     payload = entry.get("payload") or {}
     issues = payload.get("issues")
@@ -423,6 +466,7 @@ def _sync_snapshot_for_entry(entry: Dict[str, Any], raw_snapshot: Any,
     entry["issueStatuses"] = compute_issue_statuses(
         previous_payloads, current_payloads, change_report=status_report,
         waived=entry.get("waivedIssues"), stale=bool(entry.get("stale")),
+        waiver_context=_waiver_context_for_entry(entry),
     )
     entry["payload"]["project"] = _project_payload(entry)
     return report
@@ -486,6 +530,95 @@ def _parse_items_from_text(text: str, name: str = "BOM.csv") -> List[BomItem]:
         return items
 
 
+def _false_like_flag(value: Any) -> bool:
+    """判断快照 addIntoBom 是否明确为“不进 BOM”。"""
+    if isinstance(value, bool):
+        return value is False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip().lower() in {
+            "false", "0", "no", "n", "off", "否", "不贴", "不进bom", "exclude", "excluded",
+        }
+    return False
+
+
+def _bom_snapshot_mismatches(items: List[BomItem], snapshot: Any) -> List[str]:
+    """核对提交的新 BOM 是否确实对应最新工程快照。
+
+    v0.6.7 复核修复：recheck 不能因为请求里带了任意非空 bomText 就解除 stale；
+    只有 BOM 的位号、器件值、封装/料号等字段能与最新快照逐项对上，才允许清除过期状态。
+    无法证明一致（缺快照/缺位号/值或料号不同）时返回差异，调用方继续保持 stale。
+    """
+    if not isinstance(snapshot, dict) or not (snapshot.get("boards") or []):
+        return ["缺少最新工程快照，无法验证提交的 BOM 是否对应最新工程"]
+    try:
+        index = build_instance_index(items, snapshot)
+    except Exception as exc:  # 快照结构异常时同样不能放行
+        return [f"最新工程快照解析失败：{exc}"]
+    instances = list(index.get("instances") or [])
+    snap_instances = [x for x in instances
+                      if x.get("schematicCandidates") or x.get("pcbCandidates")]
+    if not snap_instances:
+        return ["最新工程快照没有可用于核对的器件，无法验证提交的 BOM 是否最新"]
+    problems: List[str] = []
+    for inst in snap_instances:
+        ref = str(inst.get("designator") or "")
+        sch_cands = list(inst.get("schematicCandidates") or [])
+        pcb_cands = list(inst.get("pcbCandidates") or [])
+        flags = [c.get("addIntoBom") for c in (sch_cands + pcb_cands)
+                 if c.get("addIntoBom") is not None]
+        if flags and all(_false_like_flag(f) for f in flags):
+            continue  # 快照明确声明不进 BOM 的器件不要求出现在 BOM
+        expected = bool(sch_cands) or any(not _false_like_flag(f) for f in flags)
+        bom = inst.get("bom")
+        if not bom:
+            if expected:
+                problems.append(f"位号 {ref} 在最新工程快照中存在，但提交的 BOM 缺少该位号")
+            continue
+        snap_values = [str(c.get("value") or "").strip() for c in sch_cands
+                       if str(c.get("value") or "").strip()]
+        bom_value = str(bom.get("value") or "").strip()
+        if snap_values:
+            snap_value = snap_values[0]
+            if not bom_value:
+                problems.append(f"位号 {ref} 在提交的 BOM 中缺少值（快照为 {snap_value}）")
+            elif not values_equivalent(
+                snap_value, bom_value,
+                category=str(bom.get("category") or ""), designator=ref,
+            ):
+                problems.append(
+                    f"位号 {ref} 的值与最新快照不一致：快照 {snap_value} / BOM {bom_value}"
+                )
+        snap_fps = [str(c.get("footprint") or "").strip()
+                    for c in (sch_cands + pcb_cands) if str(c.get("footprint") or "").strip()]
+        bom_fp = str(bom.get("footprint") or "").strip()
+        if snap_fps and bom_fp and not _packages_compatible(snap_fps[0], bom_fp):
+            problems.append(
+                f"位号 {ref} 的封装与最新快照不一致：快照 {snap_fps[0]} / BOM {bom_fp}"
+            )
+        for field, label in (("mpn", "制造商料号"), ("supplier_pn", "供应商料号"),
+                             ("manufacturer", "制造商")):
+            snap_val = next((str(c.get(field) or "").strip()
+                             for c in (sch_cands + pcb_cands)
+                             if str(c.get(field) or "").strip()), "")
+            bom_val = str(bom.get(field) or "").strip()
+            if snap_val and not bom_val:
+                problems.append(f"位号 {ref} 在提交的 BOM 中缺少{label}（快照为 {snap_val}）")
+            elif snap_val and bom_val and snap_val.upper() != bom_val.upper():
+                problems.append(
+                    f"位号 {ref} 的{label}与最新快照不一致：快照 {snap_val} / BOM {bom_val}"
+                )
+    snap_refs = {str(x.get("designator") or "") for x in snap_instances}
+    extra_refs = sorted({
+        str(x.get("designator") or "") for x in instances
+        if x.get("bom") and str(x.get("designator") or "") not in snap_refs
+    })
+    if extra_refs:
+        problems.append("提交的 BOM 包含最新工程快照中不存在的位号：" + "、".join(extra_refs))
+    return problems
+
+
 def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
     """POST /api/project/recheck：按受影响位号增量复审，或全量重新审计。
 
@@ -505,35 +638,48 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
         if not items:
             raise ValueError("当前会话没有物料，请先审计 BOM")
 
-        # v0.6.7：快照已发生影响 BOM 的变化且未提供新 BOM 时，旧 BOM 不得借新快照“洗白”
+        # v0.6.7：快照已发生影响 BOM 的变化时，旧 BOM 不得借新快照“洗白”；
+        # 第二次复核修复：即使请求带了 bomText，也必须验证它与最新快照的位号/值/封装/料号一致。
         current_report = entry.get("changeReport") or {}
         affects_bom = bool(current_report.get("affectsBom") or current_report.get("bomAffecting"))
-        if new_items is None and affects_bom and (bool(entry.get("stale")) or bool(current_report.get("changed"))):
-            entry["stale"] = True
-            payload = dict(entry.get("payload") or {})
-            old_issues = list(payload.get("issues") or [])
-            payload["project"] = _project_payload(entry)
-            payload["issueStatuses"] = entry.get("issueStatuses") or {}
-            payload["stale"] = True
-            payload["requiresFreshBom"] = True
-            entry["payload"] = payload
-            payload["recheck"] = {
-                "mode": "stale_blocked",
-                "affectedDesignators": list(current_report.get("affectedDesignators") or []),
-                "changeReport": current_report,
-                "changeSummary": summarize_changes_for_ui(current_report),
-                "stale": True,
-                "requiresFreshBom": True,
-                "message": "工程快照发生影响 BOM 的变更，当前 BOM 已过期；请重新读取或上传最新 BOM 后再核对。",
-                "issueCount": len(old_issues),
-                "errorCount": sum(1 for i in old_issues if i.get("level") == "Error"),
-                "warningCount": sum(1 for i in old_issues if i.get("level") == "Warning"),
-                "infoCount": sum(1 for i in old_issues if i.get("level") == "Info"),
-            }
-            return payload
+        latest_snapshot = entry.get("projectSnapshot") or {"projectName": entry.get("name") or "", "boards": []}
+        if affects_bom and (bool(entry.get("stale")) or bool(current_report.get("changed"))):
+            block_message = ""
+            bom_mismatches: List[str] = []
+            if new_items is None:
+                block_message = "工程快照发生影响 BOM 的变更，当前 BOM 已过期；请重新读取或上传最新 BOM 后再核对。"
+            else:
+                bom_mismatches = _bom_snapshot_mismatches(new_items, latest_snapshot)
+                if bom_mismatches:
+                    block_message = (
+                        "提交的 BOM 与最新工程快照不一致，仍按过期处理；请重新读取或上传最新 BOM 后再核对。"
+                    )
+            if block_message:
+                entry["stale"] = True
+                payload = dict(entry.get("payload") or {})
+                old_issues = list(payload.get("issues") or [])
+                payload["project"] = _project_payload(entry)
+                payload["issueStatuses"] = entry.get("issueStatuses") or {}
+                payload["stale"] = True
+                payload["requiresFreshBom"] = True
+                entry["payload"] = payload
+                payload["recheck"] = {
+                    "mode": "stale_blocked",
+                    "affectedDesignators": list(current_report.get("affectedDesignators") or []),
+                    "changeReport": current_report,
+                    "changeSummary": summarize_changes_for_ui(current_report),
+                    "stale": True,
+                    "requiresFreshBom": True,
+                    "bomMismatches": bom_mismatches,
+                    "message": block_message,
+                    "issueCount": len(old_issues),
+                    "errorCount": sum(1 for i in old_issues if i.get("level") == "Error"),
+                    "warningCount": sum(1 for i in old_issues if i.get("level") == "Warning"),
+                    "infoCount": sum(1 for i in old_issues if i.get("level") == "Info"),
+                }
+                return payload
 
         # 如果只收到新 BOM 文本（没有新快照），用当前快照重建实例索引并比较差异
-        latest_snapshot = entry.get("projectSnapshot") or {"projectName": entry.get("name") or "", "boards": []}
         latest_index = build_instance_index(items, latest_snapshot)
         audited_index = entry.get("auditedIndex") or entry.get("instanceIndex")
         change_report = entry.get("changeReport") or {}
@@ -600,6 +746,7 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
         issue_statuses = compute_issue_statuses(
             previous_payloads, payload.get("issues") or [],
             change_report=change_report, waived=entry.get("waivedIssues"), stale=False,
+            waiver_context=_waiver_context_for_entry(entry),
         )
         entry.update({
             "items": items,
@@ -629,6 +776,8 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
             entry["workingVersion"] = new_meta
             entry.setdefault("versionHistory", []).append(new_meta)
             entry["parameterVerificationStale"] = True
+            # 新 BOM 已刷新工作版本，旧修复/撤销记录不再代表当前版本
+            entry["effectiveChangeRecord"] = None
         payload["project"] = _project_payload(entry)
         payload["issueStatuses"] = issue_statuses
         history = _HISTORY.setdefault(entry.get("name") or _session_key(entry.get("name", "")), [])
@@ -688,6 +837,7 @@ def set_issue_status(req: Dict[str, Any]) -> Dict[str, Any]:
             entry.get("previousIssues") or [], _issue_payloads_from_entry(entry),
             change_report=entry.get("changeReport"), waived=waived,
             stale=bool(entry.get("stale")),
+            waiver_context=_waiver_context_for_entry(entry),
         )
         entry["payload"]["project"] = _project_payload(entry)
         entry["payload"]["issueStatuses"] = entry["issueStatuses"]
@@ -837,7 +987,7 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
         rule_pack = (entry or {}).get("rule_pack") or ""
         session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
-        session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
+        session_fix_record = _effective_change_record(entry)
         session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
         session_context = dict((entry or {}).get("context") or {}) if entry is not None else {}
         session_audit_id = str((entry or {}).get("auditId") or "") if entry is not None else ""
@@ -1014,7 +1164,7 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         raw_session_supply = dict((entry or {}).get("supply") or {})
         session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
         rule_pack = (entry or {}).get("rule_pack") or ""
-        session_fix_record = ((entry or {}).get("lastFix") or {}).get("record") if entry is not None else None
+        session_fix_record = _effective_change_record(entry)
 
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
     bom_text_req = str(req.get("bomText") or "").strip()
@@ -2060,6 +2210,8 @@ def apply_fix(changes: Any = None) -> Dict[str, Any]:
             "sha256": version_meta["sha256"],
             "version": version_meta,
         }
+        # 当前工作版本对应的变更记录（之后若撤销会被替换为 undone 记录）
+        entry["effectiveChangeRecord"] = record
         entry.setdefault("fixHistory", []).append({
             "action": "apply",
             "transactionId": record.get("transaction_id"),
@@ -2127,13 +2279,73 @@ def fix_undo(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     summary["csv"] = csv_text
     with _LOCK:
         entry = _current_ref()
-        record = (entry.get("lastFix") or {}).get("record") if isinstance((entry.get("lastFix") or {}).get("record"), dict) else None
+        old_record = (entry.get("lastFix") or {}).get("record") if isinstance((entry.get("lastFix") or {}).get("record"), dict) else None
+        if old_record is None and isinstance(record, dict):
+            old_record = record
         version_meta = _set_working_version(
             entry, result["items"], csv_text, "undo",
-            source=str(entry.get("name") or ""), record=record,
+            source=str(entry.get("name") or ""), record=old_record,
         )
+        # v0.6.7 复核修复：撤销后生成当前版本对应的 undone 记录，
+        # 避免交付包继续附带“已应用”的旧修复记录；冲突项保留 conflict 状态。
+        undo_record = None
+        if isinstance(old_record, dict):
+            undo_record = copy.deepcopy(old_record)
+            now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            details_by_id = {
+                str(d.get("change_id") or ""): d for d in (result.get("details") or [])
+                if isinstance(d, dict) and d.get("change_id")
+            }
+            kept_auto: List[Dict[str, Any]] = []
+            for ch in undo_record.get("changes") or []:
+                if not isinstance(ch, dict):
+                    continue
+                if ch.get("selected") is False or ch.get("apply_status") == "skipped":
+                    continue
+                cid = str(ch.get("change_id") or ch.get("changeId") or "")
+                detail = details_by_id.get(cid, {})
+                st = str(detail.get("status") or "")
+                if st == "conflict":
+                    ch["apply_status"] = "conflict"
+                    ch["undo_status"] = "conflict"
+                else:
+                    ch["apply_status"] = "undone"
+                    ch["undo_status"] = st or "restored"
+            for af in undo_record.get("autoFixes") or []:
+                if not isinstance(af, dict):
+                    continue
+                cid = str(af.get("changeId") or af.get("change_id") or "")
+                detail = details_by_id.get(cid, {})
+                if detail.get("status") == "conflict":
+                    kept = dict(af)
+                    kept["apply_status"] = "conflict"
+                    kept["undo_status"] = "conflict"
+                    kept_auto.append(kept)
+            conflict_count = int(result.get("conflictCount") or 0)
+            undo_record["autoFixes"] = kept_auto
+            undo_record["selectedCount"] = len(kept_auto)
+            undo_record["status"] = "reverted_with_conflict" if conflict_count else "undone"
+            undo_record["generatedAt"] = now_text
+            undo_record["result_hash"] = hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+            undo_tx = "TX-UNDO-" + datetime.now().strftime("%Y%m%d%H%M%S") + "-" + uuid4().hex[:6].upper()
+            undo_record["undoTransactionId"] = undo_tx
+            undo_record["undo"] = {
+                "transactionId": undo_tx,
+                "at": now_text,
+                "restored": int(result.get("restored") or 0),
+                "alreadyRestored": int(result.get("alreadyRestored") or 0),
+                "conflictCount": conflict_count,
+                "conflicts": list(result.get("conflicts") or []),
+                "note": "已按修改记录撤销当前 BOM；冲突项因存在后续人工修改而保留现值。",
+            }
+            undo_record["note"] = (
+                "本记录为修复撤销后的当前版本变更记录：可安全恢复项已标记 undone，"
+                "与人工修改冲突的项标记 conflict 并保留现值。" + " " + str(old_record.get("note") or "")
+            )
+        entry["effectiveChangeRecord"] = undo_record
         summary["versionId"] = version_meta["versionId"]
         summary["workingVersion"] = version_meta
+        summary["effectiveChangeRecord"] = undo_record
         entry["lastUndo"] = summary
         entry.setdefault("fixHistory", []).append({
             "action": "undo",

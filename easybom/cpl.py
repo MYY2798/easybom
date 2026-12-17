@@ -144,13 +144,17 @@ def _row_values(row: Any) -> List[Any]:
 
 
 def _header_unit(header: Any) -> str:
-    """从原始表头提取明确单位；未写或无法识别时返回空串，不做默认猜测。"""
+    """从原始表头提取明确单位；未写或无法识别时返回空串，不做默认猜测。
+
+    v0.6.7 复核修复：表头映射会把括号单位剥掉，因此这里必须识别贴片坐标常见的
+    英制写法 ``in`` / ``inches``，否则导出时 ``(in)`` 丢失而回读又误判为通过。
+    """
     text = _clean_text(header)
     if not text:
         return ""
-    m = re.search(r"(?i)[\(\[（]\s*(mm|mil|inch)\s*[\)\]）]", text)
+    m = re.search(r"(?i)[\(\[（]\s*(mm|mil|inches|inch|in)\s*[\)\]）]", text)
     if not m:
-        m = re.search(r"(?i)(?:^|[\s_])(mm|mil|inch)\s*$", text)
+        m = re.search(r"(?i)(?:^|[\s_])(mm|mil|inches|inch|in)\s*$", text)
     return m.group(1).lower() if m else ""
 
 

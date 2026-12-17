@@ -37,10 +37,10 @@ BOM = (
 )
 
 BOM_WITH_PRICE = (
-    "位号,值,封装,制造商,料号,供应商料号,数量,分类,单价,成本合计,采购历史\n"
-    "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,0.02,0.02,上次采购价0.02\n"
-    "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,0.02,0.02,上次采购价0.02\n"
-    "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,0.05,0.05,上次采购价0.05\n"
+    "位号,值,封装,制造商,料号,供应商料号,数量,分类,单价,成本合计,采购历史,参考价\n"
+    "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,0.02,0.02,上次采购价0.02,0.03\n"
+    "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,0.02,0.02,上次采购价0.02,0.03\n"
+    "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,0.05,0.05,上次采购价0.05,0.06\n"
 )
 
 
@@ -133,6 +133,19 @@ def test_cpl_roundtrip_reparse_preserves_units_and_validation_rejects_tamper():
     bad = b"Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\nR1,0,-2,Top,90,\n"
     res = _validate_cpl_export(parsed, bad)
     assert res["ok"] is False and any("X 坐标" in e for e in res["errors"])
+    # v0.6.7 复核修复：英制 in 单位不能被丢成无单位表头，回读也必须能发现单位缺失
+    from easybom.delivery import _cpl_bytes
+    parsed_in = parse_cpl_bytes(
+        b"Designator,Mid X (in),Mid Y (in),Layer,Rotation,Footprint\nR1,1.5,-2,Top,90,0603\n",
+        "cpl_in.csv",
+    )
+    assert parsed_in.x_unit == "in" and parsed_in.y_unit == "in"
+    exported_in = _cpl_bytes(parsed_in)
+    assert exported_in is not None
+    assert b"Mid X (in)" in exported_in and b"Mid Y (in)" in exported_in
+    assert _validate_cpl_export(parsed_in, exported_in)["ok"] is True
+    tampered_in = exported_in.replace(b"Mid X (in)", b"Mid X")
+    assert _validate_cpl_export(parsed_in, tampered_in)["ok"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -173,9 +186,16 @@ def test_values_equivalent_units_and_dimensions():
     assert values_equivalent("100pF", "101pF") is False
     # 无法解析/无法确认量纲时不得默认等价
     assert values_equivalent("10kΩ", "10") is False
-    assert values_equivalent("foo", "foo") is False
+    # v0.6.7 复核修复：完全相同的文本（非数值器件标识）应直接视为等价
+    assert values_equivalent("foo", "foo") is True
+    assert values_equivalent("STM32G431", "STM32G431") is True
+    assert values_equivalent("STM32G431", "STM32G441") is False
+    # 无类别上下文时，4u7 可借用另一端明确量纲（4700nF）核对
+    assert values_equivalent("4u7", "4700nF") is True
+    assert values_equivalent("4u7", "4.7uF") is True
     from easybom.consistency import _detect_quantity
     assert _detect_quantity("10kΩ ±1%") == "resistance"
+    assert _detect_quantity("4u7") == "capacitance"
 
 
 # ---------------------------------------------------------------------------
@@ -231,12 +251,34 @@ def test_waiver_validity_expiry_revocation_scope():
         "F3": {"note": "x", "approvedBy": "李工", "status": "revoked"},
         "F4": {"note": "x", "approvedBy": "李工", "projectId": "OTHER"},
         "F5": {"note": "only note"},
+        # v0.6.7 复核修复：未批准/拒绝/待审批/字符串布尔不得生效
+        "F6": {"note": "x", "approvedBy": "李工", "status": "rejected"},
+        "F7": {"note": "x", "approvedBy": "李工", "status": "pending"},
+        "F8": {"note": "x", "approvedBy": "李工", "approved": "false"},
+        "F9": {"note": "x", "approvedBy": "李工", "status": "approved"},
+        "F10": {"note": "x", "approvedBy": "李工", "status": "weird"},
+        "F11": {"note": "x", "approvedBy": "李工", "approved": "true"},
     }, context={"projectId": "PRJ-067"})
     assert w["F1"]["valid"] is True
     assert w["F2"]["valid"] is False and any("过期" in r for r in w["F2"]["invalidReasons"])
     assert w["F3"]["valid"] is False and w["F3"]["invalidReasons"]
     assert w["F4"]["valid"] is False and w["F4"]["invalidReasons"]
     assert w["F5"]["valid"] is False and w["F5"]["invalidReasons"]
+    assert w["F6"]["valid"] is False
+    assert w["F7"]["valid"] is False
+    assert w["F8"]["valid"] is False
+    assert w["F9"]["valid"] is True and w["F11"]["valid"] is True
+    assert w["F10"]["valid"] is False
+    # 工程/批次专属豁免缺少当前上下文时必须判无效；显式全局记录才可跨范围
+    no_ctx = normalize_waivers({
+        "G1": {"note": "x", "approvedBy": "李工", "projectId": "PRJ-067"},
+        "G2": {"note": "x", "approvedBy": "李工", "projectId": "*"},
+        "G3": {"note": "x", "approvedBy": "李工", "auditId": "AUD-1"},
+        "G4": {"note": "x", "approvedBy": "李工", "scope": "SCOPE-1"},
+    })
+    assert no_ctx["G1"]["valid"] is False and any("工程上下文" in r for r in no_ctx["G1"]["invalidReasons"])
+    assert no_ctx["G2"]["valid"] is True
+    assert no_ctx["G3"]["valid"] is False and no_ctx["G4"]["valid"] is False
 
 
 def test_invalid_waiver_does_not_suppress_issue_in_preflight_or_delivery(tmp_path):
@@ -299,7 +341,8 @@ def test_production_package_strips_internal_price_and_cost_fields(tmp_path):
         fix_text = zf.read(next(n for n in names if n.endswith("05_工程变更/修复记录.json"))).decode("utf-8")
         evidence_text = zf.read(next(n for n in names if n.endswith("06_证据/evidence.json"))).decode("utf-8")
     assert "单价" not in raw_bom and "成本" not in raw_bom and "采购历史" not in raw_bom
-    assert "0.02" not in raw_bom and "0.05" not in raw_bom
+    assert "参考价" not in raw_bom
+    assert "0.02" not in raw_bom and "0.05" not in raw_bom and "0.03" not in raw_bom and "0.06" not in raw_bom
     for text in (status_text, fix_text, evidence_text):
         assert "unitPrice" not in text and "referenceTotal" not in text and "unit_price" not in text
     assert "0.02" not in status_text
@@ -339,11 +382,32 @@ def test_apply_fix_updates_working_version_and_invalidates_old_results():
     undo = server.fix_undo()
     assert undo.get("versionId") != working.get("versionId")
     assert entry.get("workingVersion", {}).get("kind") == "undo"
+    # v0.6.7 复核修复：撤销后的当前版本变更记录不得再显示已应用
+    effective = entry.get("effectiveChangeRecord") or {}
+    assert effective.get("status") == "undone"
+    assert effective.get("undo", {}).get("restored", 0) >= 1
+    assert all(ch.get("apply_status") != "applied" for ch in (effective.get("changes") or []))
+    # 实际交付包里的修复记录与撤销后的 BOM 版本保持一致
+    data, _manifest, _filename = server.run_package_request({"mode": "production"})
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        fix_text = zf.read(next(n for n in zf.namelist() if n.endswith("05_工程变更/修复记录.json"))).decode("utf-8")
+    fix_obj = json.loads(fix_text)
+    assert fix_obj.get("status") == "undone"
+    assert all(ch.get("apply_status") != "applied" for ch in (fix_obj.get("changes") or []))
 
 
 # ---------------------------------------------------------------------------
 # 08 工程快照变更后旧 BOM 失效
 # ---------------------------------------------------------------------------
+
+NEW_BOM_B = (
+    "位号,值,封装,制造商,料号,供应商料号,数量,分类\n"
+    "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻\n"
+    "R2,20k,0603,YAGEO,RC0603-20K,C25804,1,电阻\n"
+    "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容\n"
+    "R3,1k,0603,YAGEO,RC0603-1K,C25804,1,电阻\n"
+)
+
 
 def test_snapshot_bom_affecting_change_blocks_old_bom_recheck(tmp_path):
     server.audit_text(BOM, "snap-test.csv",
@@ -361,6 +425,63 @@ def test_snapshot_bom_affecting_change_blocks_old_bom_recheck(tmp_path):
     entry = server._active_entry()
     assert (entry.get("auditedSnapshot") or {}).get("digest") == old_digest
     assert entry.get("stale") is True
+
+
+def test_snapshot_recheck_rejects_old_bom_text_and_accepts_matching_new_bom():
+    server.audit_text(BOM, "snap-bomtext.csv",
+                      context={"projectName": "测试工程", "projectId": "PRJ-067",
+                               "boards": _snapshot("A")["boards"]})
+    entry = server._active_entry()
+    old_digest = (entry.get("auditedSnapshot") or entry.get("projectSnapshot") or {}).get("digest")
+    server.sync_project_snapshot({"snapshot": _snapshot("B")})
+    # v0.6.7 复核修复：附带旧 BOM 文本也不能解除 stale
+    old_res = server.recheck_project({"bomText": BOM, "bomName": "board.csv"})
+    assert old_res.get("stale") is True
+    assert old_res.get("requiresFreshBom") is True
+    assert old_res.get("recheck", {}).get("mode") == "stale_blocked"
+    assert old_res.get("recheck", {}).get("bomMismatches")
+    assert (server._active_entry().get("auditedSnapshot") or {}).get("digest") == old_digest
+    assert server._active_entry().get("stale") is True
+    # 与最新快照一致的新 BOM（R2=20k 且新增 R3=1k）才可清除 stale
+    new_res = server.recheck_project({"bomText": NEW_BOM_B, "bomName": "board.csv"})
+    assert new_res.get("recheck", {}).get("mode") != "stale_blocked"
+    assert new_res.get("recheck", {}).get("stale") is False
+    assert server._active_entry().get("stale") is False
+    assert (server._active_entry().get("auditedSnapshot") or {}).get("digest") != old_digest
+
+
+def test_snapshot_component_part_number_changes_affect_bom(tmp_path):
+    items = _items(tmp_path)
+    base = _snapshot("A")
+
+    def with_field(version: str, field: str, value: str) -> dict:
+        snap = _snapshot(version)
+        for board in snap["boards"]:
+            for page in board.get("pages") or []:
+                for comp in page.get("components") or []:
+                    if comp.get("designator") == "R2":
+                        comp[field] = value
+        return server.normalize_snapshot(snap)
+
+    idx0 = server.build_instance_index(items, server.normalize_snapshot(base))
+    # 原理图/快照侧料号、供应商料号、制造商变化都会进入签名并影响 BOM 失效判定
+    for field, old_val, new_val in (
+        ("mpn", "PN-A", "PN-B"),
+        ("supplier_pn", "SPN-A", "SPN-B"),
+        ("manufacturer", "YAGEO", "MURATA"),
+    ):
+        snap_a = with_field("A", field, old_val)
+        snap_b = with_field("A", field, new_val)
+        idx_a = server.build_instance_index(items, snap_a)
+        idx_b = server.build_instance_index(items, snap_b)
+        report = detect_changes(idx_a, idx_b)
+        assert report.get("affectsBom") is True, (field, report)
+        changed = next(ch for ch in report.get("changes") or [] if ch.get("designator") == "R2")
+        assert f"schematic.{field}" in (changed.get("fields") or {})
+    # 从基线到改动快照同样敏感
+    snap_b = with_field("A", "mpn", "PN-B")
+    idx_b = server.build_instance_index(items, snap_b)
+    assert detect_changes(idx0, idx_b).get("affectsBom") is True
 
 
 def test_snapshot_pcb_only_change_is_not_bom_affecting(tmp_path):
