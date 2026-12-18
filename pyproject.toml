@@ -27,3 +27,10 @@ Homepage = "https://github.com/MYY2798/easybom"
 
 [tool.setuptools]
 packages = ["easybom"]
+
+[tool.pytest.ini_options]
+# 只收集正式测试目录。output/ 下可能留有历史工程副本、验收临时工程和
+# 独立 git worktree（例如 output/_base_repo、output/_review_baseline），
+# 直接执行 pytest 时不能把它们里面的测试文件一并收集，否则会重复跑、
+# 甚至导入旧版本源码造成“看起来全绿其实测的是旧代码”。
+testpaths = ["tests"]

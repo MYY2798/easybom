@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from io import StringIO
@@ -59,9 +60,18 @@ _VALID_LAYERS = {
 }
 
 _NUM_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
-# 坐标单元格可以是纯数字，也可以带单位（真实嘉立创 EDA V4.1.128 导出为 60.706mm / 2390mil）。
-# 这里只接受完整数值 + 可选单位，避免把 60.706mm 之类的字符串误当成无单位数值。
-_COORD_CELL_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
+# 生产坐标必须是「完整数值 + 可选单位」：允许整数、小数、前导点（.5）与尾点（12.），
+# 不允许在字符串里搜索第一个数字——否则 .5 会被读成 5、-.5 丢负号、12.3.4 被截成 12.3。
+_COORD_CELL_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z]*)$")
+# 常见 Unicode 负号/破折号统一成 ASCII 负号，避免 −12.5 被当成正数。
+_MINUS_TRANSLATION = str.maketrans({
+    "\u2212": "-",  # MINUS SIGN
+    "\u2013": "-",  # EN DASH
+    "\u2014": "-",  # EM DASH
+    "\uff0d": "-",  # FULLWIDTH HYPHEN-MINUS
+    "\ufe63": "-",  # SMALL HYPHEN-MINUS
+})
+_EXPONENT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
 _UNIT_ALIASES = {
     "mm": "mm",
     "mil": "mil",
@@ -93,6 +103,8 @@ class CplRow:
     # 单元格内显式写出的单位（mm/mil/in），未写时为空串；列最终单位见 CplParseResult
     x_unit: str = ""
     y_unit: str = ""
+    # 坐标单元格无法构成完整数值时的中文说明（含行号/位号/轴/原值）；由一致性检查按行报 Error
+    coord_error: str = ""
 
 
 @dataclass
@@ -107,6 +119,11 @@ class CplParseResult:
     # 生产交付包要求单位明确（见 delivery._validate_cpl_export）。
     x_unit: str = ""
     y_unit: str = ""
+    # v0.6.7 最终收尾（任务 E）：X/Y 两轴单位不一致时不静默换算，也不当作可直接生产的坐标文件。
+    # 解析仍然成功（便于诊断与人工核对），但 axis_unit_conflict 为真时一致性检查报 Error、
+    # 交付包校验拒绝（见 delivery._validate_cpl_export / check_delivery_package）。
+    axis_unit_conflict: bool = False
+    unit_message: str = ""
 
 
 def _norm_header(text: Any) -> str:
@@ -179,47 +196,67 @@ def _header_unit(header: Any) -> str:
     return _normalize_unit(m.group(1)) if m else ""
 
 
-def _parse_coord_cell(value: Any, axis: str, row_number: int) -> Tuple[Optional[float], str]:
-    """解析单个 X/Y 坐标单元格，返回 (数值, 单元格单位)。
+def _coord_error_prefix(row_number: int, axis: str, designator: str) -> str:
+    """统一错误定位前缀：行号 + 位号（若已知）+ 坐标轴。"""
+    prefix = f"坐标文件第 {row_number} 行"
+    if designator:
+        prefix += f"（位号 {designator}）"
+    return f"{prefix} {axis} 坐标"
+
+
+def _parse_coord_cell(value: Any, axis: str, row_number: int,
+                     designator: str = "") -> Tuple[Optional[float], str, str]:
+    """解析单个 X/Y 坐标单元格，返回 (数值, 单元格单位, 错误说明)。
 
     - 真实嘉立创 EDA 导出的 TSV/CSV 会把单位写在坐标里（如 ``60.706mm``、``2390mil``），
       表头只有 ``Mid X``；单位必须随数值一起提取，不能只拿数字后丢掉。
-    - 空值/纯文本无法解析时保持旧行为返回 (None, "")，交给一致性检查报 invalid_coordinate；
-      但若出现无法识别的单位后缀（如 ``60cm``）则直接报错，避免静默按无单位处理。
+    - v0.6.7 最终收尾（任务 A）：生产坐标改为「完整字符串解析」。旧实现用正则在字符串里
+      搜第一个数字，会把 ``.5`` 读成 5、``-.5`` 读成正 5、``−12.5`` 读成正 12.5、
+      ``12.3.4`` 截成 12.3，属于静默产生错误生产坐标，必须改为整串匹配。
+    - 无法构成完整数值时返回 (None, "", 错误说明)，由一致性检查按行报 Error（含行号/位号/轴/原值）；
+      只有「看起来带单位但单位不认识」（如 60cm）才直接抛错，避免整列量纲被猜测。
+    - 空单元格返回 (None, "", "")，仍由 invalid_coordinate 报告缺坐标。
     """
-    text = _clean_text(value).replace("，", ".")
+    raw = _clean_text(value)
+    text = raw.translate(_MINUS_TRANSLATION)
+    # 去掉全角空格，但不做任何"容错截断"
+    text = text.replace("\u3000", " ").strip()
     if not text:
-        return None, ""
-    match = _COORD_CELL_RE.match(text)
-    if match:
-        try:
-            number = float(match.group(1))
-        except ValueError:
-            return None, ""
-        raw_unit = match.group(2).lower()
-        if not raw_unit:
-            return number, ""
-        unit = _normalize_unit(raw_unit)
-        if not unit:
-            raise ValueError(
-                f"坐标文件第 {row_number} 行 {axis} 坐标单位「{match.group(2)}」无法识别；"
-                "仅支持 mm、mil、in（inch/inches 视作 in），请统一后重新导出。"
-            )
-        return number, unit
-    # 兼容旧数据中数字前后带轻微修饰的写法；没有数字时返回未解析
-    num_match = _NUM_RE.search(text)
-    if not num_match:
-        return None, ""
-    tail = text[num_match.end():].strip()
-    if re.search(r"[A-Za-z]", tail):
-        raise ValueError(
-            f"坐标文件第 {row_number} 行 {axis} 坐标「{text}」包含无法识别的单位或后缀；"
-            "请使用明确的 mm、mil 或 in。"
+        return None, "", ""
+    prefix = _coord_error_prefix(row_number, axis, designator)
+    if "," in text or "，" in text:
+        return None, "", (
+            f"{prefix}「{raw}」含逗号；不支持把逗号当作小数点或千分位分隔符，"
+            "请改用英文句点（例如 1.25）后重新导出。"
         )
-    try:
-        return float(num_match.group(0)), ""
-    except ValueError:
-        return None, ""
+    if _EXPONENT_RE.match(text):
+        return None, "", (
+            f"{prefix}「{raw}」是科学计数法；坐标必须写成普通十进制数字（例如 0.00125），"
+            "请改用十进制小数重新导出。"
+        )
+    match = _COORD_CELL_RE.match(text)
+    if not match:
+        return None, "", (
+            f"{prefix}「{raw}」不是合法的数值坐标；只接受完整的十进制数字"
+            "（可带正负号、可带 mm/mil/in 单位），不接受字母、斜杠或多个小数点。"
+        )
+    number = float(match.group(1))
+    if not math.isfinite(number):
+        # NaN / Infinity / 溢出成 inf 的巨长数字都不是有效生产坐标
+        return None, "", (
+            f"{prefix}「{raw}」不是有限数值（NaN/Infinity 不能作为生产坐标），请检查原始导出。"
+        )
+    raw_unit = match.group(2)
+    if not raw_unit:
+        return number, "", ""
+    unit = _normalize_unit(raw_unit)
+    if not unit:
+        # 单位写法无法识别（60cm / 10mmabc 等）：整列量纲不可确认，直接拒绝解析
+        raise ValueError(
+            f"{prefix}「{raw}」的单位「{raw_unit}」无法识别；"
+            "仅支持 mm、mil、in（inch/inches 视作 in），请统一后重新导出。"
+        )
+    return number, unit, ""
 
 
 def _resolve_axis_unit(axis: str, header_unit: str,
@@ -349,8 +386,11 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         if not refs:
             skipped += 1
             continue
-        x, cell_x_unit = _parse_coord_cell(cell(raw_row, "x"), "X", offset)
-        y, cell_y_unit = _parse_coord_cell(cell(raw_row, "y"), "Y", offset)
+        # 位号用于错误定位：多器件共用一行时按首个位号提示
+        ref_label = refs[0] if len(refs) == 1 else "/".join(refs)
+        x, cell_x_unit, x_error = _parse_coord_cell(cell(raw_row, "x"), "X", offset, ref_label)
+        y, cell_y_unit, y_error = _parse_coord_cell(cell(raw_row, "y"), "Y", offset, ref_label)
+        coord_error = "；".join(msg for msg in (x_error, y_error) if msg)
         if x is not None:
             x_unit_samples.append((offset, cell_x_unit))
         if y is not None:
@@ -370,9 +410,20 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
                 rotation=rotation, rotation_raw=rotation_raw,
                 package=package, source_row=offset, raw=dict(raw),
                 x_unit=cell_x_unit, y_unit=cell_y_unit,
+                coord_error=coord_error,
             ))
     x_unit = _resolve_axis_unit("X", header_x_unit, x_unit_samples)
     y_unit = _resolve_axis_unit("Y", header_y_unit, y_unit_samples)
+    # 任务 E：两轴单位各自都明确、但彼此不同（如 X 轴 mm、Y 轴 mil）时，
+    # 说明这份导出混用了量纲。这里不做任何换算，只标记冲突并给出可读说明，
+    # 由一致性检查与交付校验决定阻断（诊断可以看，生产不能直接交付）。
+    axis_unit_conflict = bool(x_unit and y_unit and x_unit != y_unit)
+    unit_message = ""
+    if axis_unit_conflict:
+        unit_message = (
+            f"坐标文件 X 轴单位为 {x_unit}、Y 轴单位为 {y_unit}，两轴单位不一致；"
+            "EasyBOM 不做静默换算，这份坐标不能直接作为生产 CPL，请统一单位后重新导出。"
+        )
     return CplParseResult(
         rows=rows,
         has_layer="layer" in mapping,
@@ -382,6 +433,8 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         source=name,
         x_unit=x_unit,
         y_unit=y_unit,
+        axis_unit_conflict=axis_unit_conflict,
+        unit_message=unit_message,
     )
 
 
@@ -539,12 +592,21 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
             ))
 
     # 3) 坐标、角度、层别字段可解析性
+    # 任务 E：X/Y 两轴单位不一致时，坐标数值本身不能直接用于贴片（mm/mil 混用会错位），
+    # 这里报 Error 明确阻断，且不提供任何自动换算。
+    if getattr(cpl, "axis_unit_conflict", False):
+        issues.append(_issue(
+            "Error", "cpl_axis_unit_mismatch", [],
+            getattr(cpl, "unit_message", "") or "坐标文件 X/Y 两轴单位不一致，不能直接作为生产坐标。",
+            "在 EDA 导出时把 X、Y 统一为同一单位（mm 或 mil）后重新导出坐标文件。",
+        ))
     for row in cpl.rows:
         if row.x is None or row.y is None:
+            detail = getattr(row, "coord_error", "") or ""
             issues.append(_issue(
                 "Error", "invalid_coordinate", [row.designator],
-                f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
-                "检查坐标文件格式与单位，重新从 EDA 导出带 X/Y 的坐标文件。",
+                detail or f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
+                "按原始导出核对这一行的 X/Y 数值与单位；修正或从 EDA 重新导出坐标文件。",
                 row.source_row,
             ))
         if cpl.has_rotation and row.rotation_raw and row.rotation is None:

@@ -172,6 +172,55 @@ def _scrub_sensitive_text_tree(node: Any) -> Any:
     return node
 
 
+# 自由文本列名（备注/描述一类）；对外生产包不能把这些列的原文带进报告、JSON 或 PDF
+_FREE_TEXT_KEY_RE = re.compile(
+    r"备注|注释|说明|描述|comment|remark|note|description|memo", re.I
+)
+_REMARK_PLACEHOLDER = "（内部备注已脱敏）"
+
+
+def _remark_secrets(items: Sequence[BomItem]) -> List[str]:
+    """收集 BOM 里的自由文本备注原文，用于对外包正文的整段替换。
+
+    只收集长度 >= 6 的备注：``10k``、``0603`` 这类短值本质是参数，
+    若一并替换会把正常报告改花，反而掩盖真实信息。
+    """
+    values: set[str] = set()
+    for it in items or []:
+        comment = _clean(getattr(it, "comment", ""))
+        if len(comment) >= 6:
+            values.add(comment)
+        raw = getattr(it, "raw", None) or {}
+        for key, val in raw.items():
+            if _FREE_TEXT_KEY_RE.search(str(key)):
+                text = _clean(val)
+                if len(text) >= 6:
+                    values.add(text)
+    # 长的先替换，避免短串先命中把长串切碎
+    return sorted(values, key=len, reverse=True)
+
+
+def _scrub_remarks(value: Any, secrets: Sequence[str]) -> str:
+    text = str(value if value is not None else "")
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, _REMARK_PLACEHOLDER)
+    return text
+
+
+def _scrub_remarks_tree(node: Any, secrets: Sequence[str]) -> Any:
+    """递归把结构化数据里出现的备注原文替换为占位符（对外生产包专用）。"""
+    if not secrets:
+        return node
+    if isinstance(node, dict):
+        return {k: _scrub_remarks_tree(v, secrets) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_scrub_remarks_tree(v, secrets) for v in node]
+    if isinstance(node, str):
+        return _scrub_remarks(node, secrets)
+    return node
+
+
 # 对外生产 BOM 中不保留自由文本备注/描述列，避免备注中的价格或采购历史外泄
 _PRODUCTION_FREE_TEXT_BOM_HEADERS = {
     "comment", "comments", "remark", "remarks", "note", "notes",
@@ -357,6 +406,16 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
         if _clean(getattr(dst, "designator", "")) != ref:
             errors.append(f"第 {idx} 行位号不一致：{ref} -> {getattr(dst, 'designator', '')}")
             continue
+        # 任务 A：坐标格式非法（coord_error）或 X/Y 只解析出一半时，绝不能带着这份坐标进入生产交付包。
+        # 整行 X/Y 都为空按旧行为保留导出（一致性检查已报 invalid_coordinate），
+        # 但“写了一个值却解析不出来”属于静默风险，必须阻断。
+        src_x = getattr(src, "x", None)
+        src_y = getattr(src, "y", None)
+        coord_error = str(getattr(src, "coord_error", "") or "")
+        if coord_error or ((src_x is None) != (src_y is None)):
+            detail = coord_error or "X/Y 只解析出一个坐标"
+            errors.append(f"{ref} 的坐标不完整，不能生成生产 CPL：{detail}")
+            continue
         if not _close(getattr(src, "x", None), getattr(dst, "x", None)):
             errors.append(f"{ref} 的 X 坐标不一致")
         if not _close(getattr(src, "y", None), getattr(dst, "y", None)):
@@ -386,6 +445,13 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
             errors.append(f"CPL {axis} 坐标单位未按原始声明保留：原始 {orig_unit}，导出 {exp_unit}")
     _check_unit("X", getattr(original, "x_unit", ""), getattr(parsed, "x_unit", ""))
     _check_unit("Y", getattr(original, "y_unit", ""), getattr(parsed, "y_unit", ""))
+    # 任务 E：X/Y 两轴单位都明确但彼此不同（如 X=mm、Y=mil）时，不做静默换算，
+    # 也不允许把这份坐标当作生产 CPL 交付——贴片厂按单一量纲读表会整体错位。
+    if getattr(original, "axis_unit_conflict", False) or getattr(parsed, "axis_unit_conflict", False):
+        errors.append(
+            getattr(original, "unit_message", "")
+            or "CPL X/Y 两轴单位不一致，不能作为生产交付坐标；请统一单位后重新导出。"
+        )
     return {"ok": not errors, "errors": errors,
             "originalRows": len(original_rows), "exportedRows": len(exported_rows)}
 
@@ -710,18 +776,25 @@ def build_delivery_zip(
         consistency_result if mode == "internal"
         else _scrub_sensitive_text_tree(consistency_result)
     )
+    # 对外生产包：备注原文可能被审计问题消息引用（如 comment_value_mismatch），
+    # 必须在生成 JSON / HTML / PDF 之前整段替换，否则内部备注会随报告外泄。
+    remark_secrets = [] if mode == "internal" else _remark_secrets(items_list)
+    if remark_secrets:
+        report_consistency = _scrub_remarks_tree(report_consistency, remark_secrets)
 
     files: Dict[str, bytes] = {}
 
     # 对外包统一使用脱敏后的检查状态与参数核对结果生成各类报告，避免 HTML/PDF 间接带出内部价格字段
     report_preflight = preflight if mode == "internal" else _sanitized_preflight(preflight, mode)
+    if remark_secrets:
+        report_preflight = _scrub_remarks_tree(report_preflight, remark_secrets)
     report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
-    # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息
+    # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息与备注原文
     audit_issues_report = audit_issues if mode == "internal" else [
         _dataclass_replace(
             issue,
-            message=_scrub_sensitive_text(issue.message),
-            suggestion=_scrub_sensitive_text(issue.suggestion),
+            message=_scrub_remarks(_scrub_sensitive_text(issue.message), remark_secrets),
+            suggestion=_scrub_remarks(_scrub_sensitive_text(issue.suggestion), remark_secrets),
         )
         for issue in audit_issues
     ]
@@ -1197,6 +1270,12 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                 if not _normalize_unit(parsed_pkg_cpl.x_unit) or not _normalize_unit(parsed_pkg_cpl.y_unit):
                     errors.append(
                         f"交付包 CPL 坐标单位未确认：{cpl_rel} 表头与单元格均未保留 mm/mil/in 单位"
+                    )
+                # 任务 E：两轴单位不一致的坐标文件不能作为生产 CPL（不静默换算）
+                elif getattr(parsed_pkg_cpl, "axis_unit_conflict", False):
+                    errors.append(
+                        f"交付包 CPL 两轴单位不一致：{cpl_rel} -> "
+                        + (getattr(parsed_pkg_cpl, "unit_message", "") or "X/Y 单位不同")
                     )
             except Exception as exc:
                 errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")

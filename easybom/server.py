@@ -368,15 +368,37 @@ def _invalidate_entry_verification(entry: Optional[Dict[str, Any]]) -> None:
     entry["parameterVerificationStale"] = True
 
 
+def _verification_belongs_to_session(result: Optional[Dict[str, Any]],
+                                     entry: Optional[Dict[str, Any]]) -> bool:
+    """判断一条参数核对结果是否属于当前审计会话（任务 C/D）。
+
+    隔离规则：
+    - 没有活动会话（CLI 单次核对）时不限制；
+    - 结果带 ``sessionAuditId`` 时必须与会话 auditId 相同；
+    - 旧结果没有会话绑定字段时，只有当前会话确实把它记成 lastVerificationId 才算本会话结果。
+    这样即使两个工程 BOM 完全相同（来源哈希一致），也不会互相复用核对证据。
+    """
+    if not isinstance(result, dict):
+        return False
+    if entry is None:
+        return True
+    bound = str(result.get("sessionAuditId") or "")
+    if not bound:
+        return str(entry.get("lastVerificationId") or "") == str(result.get("verificationId") or "")
+    return bound == str(entry.get("auditId") or "")
+
+
 def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Optional[Dict[str, Any]]:
     """取当前会话可自动复用的最近参数核对结果；已失效时不回退旧结果。"""
     with _LOCK:
         if entry is not None:
             vid = str(entry.get("lastVerificationId") or "")
-            if vid:
-                return _VERIFY_RESULTS.get(vid)
-            if entry.get("verificationInvalidated"):
+            # 任务 C：当前会话没有自己的核对结果（或已失效）时必须返回空。
+            # 旧实现会回退到 scope / 全局最近结果，导致工程 B 看到工程 A 的核对证据。
+            if not vid or entry.get("verificationInvalidated"):
                 return None
+            result = _VERIFY_RESULTS.get(vid)
+            return result if _verification_belongs_to_session(result, entry) else None
         vid = _VERIFY_LATEST.get(scope, "")
         return _VERIFY_RESULTS.get(vid) if vid else None
 
@@ -412,18 +434,29 @@ def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind:
 
 
 def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any, text: str = "",
-                            working_version_id: str = "") -> bool:
+                            working_version_id: str = "", *,
+                            entry: Optional[Dict[str, Any]] = None,
+                            require_version_binding: bool = False) -> bool:
     """判断参数核对结果是否仍对应当前 BOM。
 
     除了来源哈希，还会核对绑定的工作版本 ID：有些修复只改数量文本写法，
     legacy 来源哈希可能不变，此时必须靠版本 ID 识别结果已过期。
+
+    v0.6.7 最终收尾（任务 C/D）：
+    - 传入 ``entry`` 时会检查结果是否属于该审计会话，避免跨工程复用；
+    - ``require_version_binding=True``（存在活动会话的生产链路）要求结果必须绑定
+      当前工作版本，无法确认版本关联的历史结果不再作为当前有效证据。
     """
     if not isinstance(verify_result, dict):
         return False
+    if entry is not None and not _verification_belongs_to_session(verify_result, entry):
+        return False
+    bound_version = str(verify_result.get("workingVersionId") or "")
     if working_version_id:
-        bound_version = str(verify_result.get("workingVersionId") or "")
-        if bound_version and bound_version != working_version_id:
+        if bound_version != working_version_id:
             return False
+    elif require_version_binding and not bound_version:
+        return False
     source_hash = str(verify_result.get("sourceBomHash") or "").strip()
     if not source_hash:
         return False
@@ -977,6 +1010,8 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
 
     verify_result: Optional[Dict[str, Any]] = None
+    # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
+    verify_fresh = False
     verification_id_req = str(req.get("verificationId") or "").strip()
     if verification_id_req:
         with _LOCK:
@@ -996,31 +1031,29 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
         params = req.get("params")
+        # 任务 B：计算前固定会话/版本快照，计算完成后在锁内复核再登记（与 /api/verify 同一路径）
+        verify_ctx = _verification_session_ctx()
         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
-        if not bom_text:
-            verify_result["workingVersionId"] = working_version_id
-        with _LOCK:
-            global _VERIFY_SEQ
-            _VERIFY_SEQ += 1
-            verify_id = f"VF-{_VERIFY_SEQ:04d}"
-            verify_result["verificationId"] = verify_id
-            verify_result["auditId"] = scope
-            _VERIFY_RESULTS[verify_id] = verify_result
-            _VERIFY_LATEST[scope] = verify_id
-            if entry is not None and not bom_text:
-                entry["lastVerificationId"] = verify_id
-                entry["verificationInvalidated"] = False
-                entry["parameterVerificationStale"] = False
+        bind_verify = verify_ctx["entry"] is not None and (
+            not bom_text or _text_matches_session(verify_ctx, bom_text, bom_name)
+        )
+        if bind_verify:
+            verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
+        verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
+        verify_fresh = True
     elif isinstance(req.get("catalog"), (dict, list)):
         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
         if not bom_text:
             verify_result["workingVersionId"] = working_version_id
-    if verify_result is not None and not _verify_matches_current(
+        verify_fresh = True
+    if verify_result is not None and not verify_fresh and not _verify_matches_current(
         verify_result, items, bom_text,
-        working_version_id=working_version_id if not bom_text else "",
+        working_version_id=working_version_id,
+        entry=entry,
+        require_version_binding=entry is not None,
     ):
         verify_result = None
 
@@ -1118,6 +1151,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
 
     # 参数核对：优先使用本次请求携带的目录；否则按显式 verificationId 或当前标签页最近一次核对复用
     verify_result: Optional[Dict[str, Any]] = None
+    # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
+    verify_fresh = False
     verification_id_req = str(req.get("verificationId") or "").strip()
     catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
     if isinstance(catalog_b64, str) and catalog_b64:
@@ -1126,22 +1161,17 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as exc:
             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
+        # 任务 B：与 /api/verify 使用同一套“先固定会话/版本、再复核登记”的路径
+        verify_ctx = _verification_session_ctx()
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
-        if not bom_text:
-            verify_result["workingVersionId"] = working_version_id
-        with _LOCK:
-            global _VERIFY_SEQ
-            _VERIFY_SEQ += 1
-            verify_id = f"VF-{_VERIFY_SEQ:04d}"
-            verify_result["verificationId"] = verify_id
-            verify_result["auditId"] = scope
-            _VERIFY_RESULTS[verify_id] = verify_result
-            _VERIFY_LATEST[scope] = verify_id
-            if entry is not None and not bom_text:
-                entry["lastVerificationId"] = verify_id
-                entry["verificationInvalidated"] = False
-                entry["parameterVerificationStale"] = False
+        bind_verify = verify_ctx["entry"] is not None and (
+            not bom_text or _text_matches_session(verify_ctx, bom_text, bom_name)
+        )
+        if bind_verify:
+            verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
+        verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
+        verify_fresh = True
     elif verification_id_req:
         with _LOCK:
             verify_result = _VERIFY_RESULTS.get(verification_id_req)
@@ -1149,10 +1179,14 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
     elif req.get("useLatestVerify", True) is not False:
         verify_result = _latest_verification_for(entry, scope)
-    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用
-    if verify_result is not None and not _verify_matches_current(
+    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用。
+    # 任务 C/D：复用结果还必须属于当前审计会话，并绑定当前工作版本；无法确认版本关联的
+    # 历史结果不作为生产交付证据（现场计算的结果不受此限）。
+    if verify_result is not None and not verify_fresh and not _verify_matches_current(
         verify_result, items, bom_text,
-        working_version_id=working_version_id if not bom_text else "",
+        working_version_id=working_version_id,
+        entry=entry,
+        require_version_binding=entry is not None,
     ):
         verify_result = None
         verification_stale_ignored = True
@@ -1625,6 +1659,94 @@ def _verification_scope() -> str:
     return str(getattr(_REQ, "audit_id", "") or "").strip()
 
 
+def _verification_session_ctx() -> Dict[str, Any]:
+    """锁内抓取本次核对依据的会话 / 工作版本快照（任务 B）。
+
+    参数核对是纯计算，可能持续数秒；期间用户可能自动修复、撤销或重新导入，
+    使当前会话的工作版本发生变化。旧实现“锁外计算、锁内按当时的会话登记”，
+    会把旧 BOM 的核对结果写成新版本的有效结果。这里固定计算所依据的版本，
+    登记时再校验一次。
+    """
+    with _LOCK:
+        entry = _active_entry()
+        return {
+            "entry": entry,
+            "auditId": str((entry or {}).get("auditId") or ""),
+            "versionId": _entry_version_id(entry),
+            "scope": _verification_scope(),
+            "items": list((entry or {}).get("items") or []),
+            "text": str((entry or {}).get("text") or ""),
+        }
+
+
+def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv") -> bool:
+    """判断请求携带的 BOM 文本是否就是当前会话的工作版本（任务 D）。
+
+    前端默认会把当前 BOM 文本一起提交；只有确认文本等于当前工作版本，
+    才能把核对结果绑定为会话当前证据，否则只作为独立文本证据。
+    """
+    if ctx.get("entry") is None or not str(text or "").strip():
+        return False
+    session_text = str(ctx.get("text") or "")
+    if session_text and _text_bom_hash(text) == _text_bom_hash(session_text):
+        return True
+    try:
+        parsed = _parse_items_from_text(text, name)
+    except Exception:
+        return False
+    return _items_source_hash(parsed) == _items_source_hash(ctx.get("items"))
+
+
+def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
+                           bind_entry: bool) -> Dict[str, Any]:
+    """锁内登记核对结果；会话或工作版本已变化时只保留证据，不登记为当前有效结果。
+
+    ``bind_entry=False`` 表示这次核对基于独立文本（无法确认与当前工作版本一致），
+    只作为可检索证据，不覆盖会话的 lastVerificationId。
+    """
+    global _VERIFY_SEQ
+    with _LOCK:
+        _VERIFY_SEQ += 1
+        verification_id = f"VF-{_VERIFY_SEQ:04d}"
+        result["verificationId"] = verification_id
+        result["auditId"] = ctx.get("scope", "")
+        result["sessionAuditId"] = ctx.get("auditId", "")
+        entry = ctx.get("entry")
+        same_entry = entry is not None and _active_entry() is entry
+        same_version = bool(same_entry and _entry_version_id(entry) == ctx.get("versionId"))
+        for ev in result.get("evidence") or []:
+            ev["verificationId"] = verification_id
+            ev["auditId"] = ctx.get("scope", "")
+        result["registeredAsCurrent"] = bool(bind_entry and same_version)
+        if bind_entry and not same_version and entry is not None:
+            # 计算期间 BOM 已变化：结果仍然保留（可追溯这次到底算了什么），
+            # 但不能成为当前版本的有效证据，也不能覆盖新版本已有的核对结果。
+            result["stale"] = True
+            reasons: List[str] = []
+            if not same_entry:
+                reasons.append("核对期间审计会话已切换")
+            elif not same_version:
+                reasons.append("核对期间 BOM 工作版本已变化（自动修复/撤销/重新导入）")
+            result["staleReasons"] = reasons
+        _VERIFY_RESULTS[verification_id] = result
+        if result["registeredAsCurrent"]:
+            _VERIFY_LATEST[ctx.get("scope", "")] = verification_id
+            entry["lastVerificationId"] = verification_id
+            entry["verificationInvalidated"] = False
+            entry["parameterVerificationStale"] = False
+        elif entry is None:
+            # 无会话的独立核对：保持“最近一次结果”可检索的旧行为
+            _VERIFY_LATEST[ctx.get("scope", "")] = verification_id
+        # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
+        while len(_VERIFY_RESULTS) > 5:
+            oldest = next(iter(_VERIFY_RESULTS))
+            _VERIFY_RESULTS.pop(oldest, None)
+            for key, value in list(_VERIFY_LATEST.items()):
+                if value == oldest:
+                    _VERIFY_LATEST.pop(key, None)
+    return result
+
+
 def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
     """执行 /api/verify：在请求体给 bomText 或复用当前审计会话的物料。
 
@@ -1713,60 +1835,37 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
         source="页面上传参数目录" if catalog_payload else "页面上传 JSON 参数目录",
     )
     text = str(req.get("bomText") or "").strip()
+    # 任务 B：计算前先固定本次核对依据的会话与工作版本，计算完成后再校验是否仍然一致
+    ctx = _verification_session_ctx()
+    bind_entry = False
     if text:
         name = str(req.get("name") or "粘贴的BOM.csv")
         bom_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        # 前端默认会把当前 BOM 文本一起提交；只有确认这段文本就是当前工作版本时，
+        # 才把结果登记为会话当前证据（否则只作为独立文本证据保存）。
+        if ctx["entry"] is not None:
+            bind_entry = _text_matches_session(ctx, text, name)
         result = verify_bom_text(text, catalog, params, name=name)
     else:
-        with _LOCK:
-            items = list(_current().get("items") or [])
-            session_name = _current().get("name") or "当前BOM"
+        # 直接复用会话物料：必须用同一份快照计算，避免计算期间工作版本被替换
+        items = list(ctx.get("items") or [])
         if not items:
             raise ValueError("还没有审计结果，请先导入并审计 BOM，或提供 bomText")
-        name = str(req.get("name") or session_name)
-        bom_hash = hashlib.sha256(
-            json.dumps([getattr(it, "raw", None) or vars(it) for it in items],
-                       ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
-        ).hexdigest()[:16]
+        name = str(req.get("name") or (_current().get("name") or "当前BOM"))
+        bom_hash = _items_source_hash(items)
+        bind_entry = ctx["entry"] is not None
         result = verify_items(items, catalog, params, name=name)
 
     catalog_hash = hashlib.sha256(catalog_hash_source.encode("utf-8")).hexdigest()[:16]
-    scope = _verification_scope()
-    global _VERIFY_SEQ
-    with _LOCK:
-        # _current() 只返回浅拷贝，写 lastVerificationId 必须用 _current_ref() 指向真实会话对象。
-        # v0.6.7 真机修复：原来用 _current() 写副本，导致会话上从未保存过 lastVerificationId，
-        # 修复/撤销时清理不到旧核对结果，交付包也继续挂载旧 verificationId。
-        current_entry = _current_ref() if not text else None
-        _VERIFY_SEQ += 1
-        verification_id = f"VF-{_VERIFY_SEQ:04d}"
-        result["verificationId"] = verification_id
-        result["auditId"] = scope
-        result["createdAt"] = result.get("generatedAt") or ""
-        result["sourceBomHash"] = bom_hash
-        result["sourceCatalogHash"] = catalog_hash
-        result["rulesetVersion"] = "1.0"
-        result["parserVersion"] = "0.6.1"
-        if current_entry:
-            # 把核对结果绑定到当前工作版本 ID，防止“只改数量文本但来源哈希不变”时被误复用
-            result["workingVersionId"] = _entry_version_id(current_entry)
-        for ev in result.get("evidence") or []:
-            ev["verificationId"] = verification_id
-            ev["auditId"] = scope
-        _VERIFY_RESULTS[verification_id] = result
-        _VERIFY_LATEST[scope] = verification_id
-        if current_entry:
-            current_entry["lastVerificationId"] = verification_id
-            current_entry["verificationInvalidated"] = False
-            current_entry["parameterVerificationStale"] = False
-        # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
-        while len(_VERIFY_RESULTS) > 5:
-            oldest = next(iter(_VERIFY_RESULTS))
-            _VERIFY_RESULTS.pop(oldest, None)
-            for key, value in list(_VERIFY_LATEST.items()):
-                if value == oldest:
-                    _VERIFY_LATEST.pop(key, None)
-    return result
+    result["createdAt"] = result.get("generatedAt") or ""
+    result["sourceBomHash"] = bom_hash
+    result["sourceCatalogHash"] = catalog_hash
+    result["rulesetVersion"] = "1.0"
+    result["parserVersion"] = "0.6.1"
+    if bind_entry:
+        # 把核对结果绑定到计算时的工作版本 ID，防止“只改数量文本但来源哈希不变”时被误复用
+        result["workingVersionId"] = ctx.get("versionId", "")
+    return _register_verification(result, ctx, bind_entry=bind_entry)
 
 
 def latest_verification() -> Optional[Dict[str, Any]]:
@@ -1775,16 +1874,15 @@ def latest_verification() -> Optional[Dict[str, Any]]:
         entry = _active_entry()
         if entry is not None:
             vid = str(entry.get("lastVerificationId") or "")
-            if vid:
-                return _VERIFY_RESULTS.get(vid)
-            if entry.get("verificationInvalidated"):
+            # 任务 C：只认“本会话 + 本工作版本”的核对结果。
+            # 旧实现会在没有结果时回退到 _VERIFY_LATEST 的任意最近一条，
+            # 造成工程 B（甚至还没核对过）看到工程 A 的核对证据。
+            if not vid or entry.get("verificationInvalidated"):
                 return None
+            result = _VERIFY_RESULTS.get(vid)
+            return result if _verification_belongs_to_session(result, entry) else None
         vid = _VERIFY_LATEST.get(_verification_scope(), "")
-        result = _VERIFY_RESULTS.get(vid) if vid else None
-        if result is None and _VERIFY_LATEST:
-            latest_values = list(_VERIFY_LATEST.values())
-            result = _VERIFY_RESULTS.get(latest_values[-1])
-        return result
+        return _VERIFY_RESULTS.get(vid) if vid else None
 
 
 def get_verification(verification_id: str) -> Optional[Dict[str, Any]]:
