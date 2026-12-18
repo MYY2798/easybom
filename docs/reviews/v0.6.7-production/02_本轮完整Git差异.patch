@@ -1,0 +1,3913 @@
+diff --git a/easybom/cli.py b/easybom/cli.py
+index 6f3df9f..9cf9bde 100644
+--- a/easybom/cli.py
++++ b/easybom/cli.py
+@@ -255,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
+     )
+     cpl.add_argument("bom", help="BOM CSV/XLSX 文件")
+     cpl.add_argument("cpl", help="贴片坐标文件 CSV/XLSX（需含位号、X、Y 列）")
++    cpl.add_argument("--snapshot", help="可选：project-snapshot 导出的工程快照 JSON；提供后追加快照↔CPL 坐标/旋转/层别校验")
+     cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
+     cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
+ 
+@@ -279,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
+     # v0.6.3 多源工程一致性：原理图 / PCB / BOM / CPL / 采购目录联合检查
+     cons = subparsers.add_parser(
+         "consistency",
+-        help="多源工程一致性联合检查（原理图/PCB/BOM/CPL/采购目录，14 条跨源规则与一致性矩阵）",
++        help="多源工程一致性联合检查（原理图/PCB/BOM/CPL/采购目录，15 条跨源规则与一致性矩阵）",
+     )
+     cons.add_argument("bom", help="BOM CSV/XLSX 文件")
+     cons.add_argument("--snapshot", help="project-snapshot 导出的工程快照 JSON（含原理图与 PCB 器件）")
+@@ -738,22 +739,88 @@ def main(argv: Sequence[str] | None = None) -> int:
+ 
+     if args.command in {"cpl-check", "cpl"}:
+         import json as _json
+-        from .cpl import check_bom_cpl, cpl_markdown, cpl_result_to_dict, parse_cpl
++        from .cpl import (
++            COORDINATE_MISMATCH_SUGGESTION,
++            check_bom_cpl,
++            classify_bom_item,
++            compare_cpl_to_pcb,
++            cpl_markdown,
++            cpl_result_to_dict,
++            parse_cpl,
++            snapshot_validation_brief,
++            snapshot_validation_summary,
++        )
++        from .instances import normalize_snapshot
++        from .rules import AuditIssue, summarize_issues
+ 
+         bom_path = Path(args.bom)
+         cpl_path = Path(args.cpl)
+         items = load_bom(bom_path)
+         parsed_cpl = parse_cpl(cpl_path)
+         raw_result = check_bom_cpl(items, parsed_cpl)
++        cpl_snapshot_validation: Dict[str, Any] = {}
++        if getattr(args, "snapshot", None):
++            try:
++                raw_snapshot = _json.loads(Path(args.snapshot).read_text(encoding="utf-8-sig"))
++            except (OSError, _json.JSONDecodeError) as exc:
++                print(f"[EasyBOM] 工程快照读取失败：{exc}", file=sys.stderr)
++                return 2
++            boards = normalize_snapshot(raw_snapshot).get("boards") or []
++            non_smt_refs = {
++                str(ref).upper()
++                for it in items if classify_bom_item(it) != "smt"
++                for ref in (it.designators or [])
++            }
++            cpl_snapshot_validation = compare_cpl_to_pcb(
++                boards, parsed_cpl, excluded_designators=non_smt_refs
++            )
++            if cpl_snapshot_validation.get("status") == "FAILED":
++                for it in cpl_snapshot_validation.get("issues") or []:
++                    if it.get("severity") != "error":
++                        continue
++                    code = it.get("code") or ""
++                    if code in {"invalid_cpl_coordinate", "duplicate_cpl_designator", "cpl_only_designators"}:
++                        continue
++                    ev = it.get("evidence") or {}
++                    row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
++                    raw_result["issues"].append(AuditIssue(
++                        level="Error",
++                        rule="pcb_cpl_side_mismatch" if code == "layer_mismatch" else "pcb_cpl_coordinate_mismatch",
++                        designators=[it.get("designator")] if it.get("designator") else [],
++                        message=it.get("message") or "",
++                        suggestion=COORDINATE_MISMATCH_SUGGESTION,
++                        row_number=row_no,
++                    ))
++                raw_result["counts"] = summarize_issues(raw_result["issues"])
++                raw_result["ok"] = int(raw_result["counts"].get("Error") or 0) == 0
++        else:
++            cpl_snapshot_validation = compare_cpl_to_pcb([], parsed_cpl)
+         if args.output and Path(args.output).suffix.lower() == ".json":
+             result = cpl_result_to_dict(raw_result, bom_path.name, cpl_path.name)
++            result["cplSnapshotValidation"] = snapshot_validation_summary(cpl_snapshot_validation)
+             _write_output(_json.dumps(result, ensure_ascii=False, indent=2), args.output)
+         else:
+-            _write_output(cpl_markdown(raw_result, bom_path.name, cpl_path.name), args.output)
++            md = cpl_markdown(raw_result, bom_path.name, cpl_path.name)
++            snap_status = str(cpl_snapshot_validation.get("status") or "")
++            if snap_status:
++                block = ["", "## 快照 ↔ CPL 坐标校验", "",
++                         f"- 状态：{snap_status}",
++                         f"- 一致位号：{cpl_snapshot_validation.get('matched', 0)}，"
++                         f"不一致位号：{cpl_snapshot_validation.get('mismatched', 0)}，"
++                         f"比对位号：{cpl_snapshot_validation.get('compared', 0)}"]
++                unit_info = cpl_snapshot_validation.get("unit") or {}
++                block.append(f"- 单位：快照 {unit_info.get('snapshot') or '未声明'}，"
++                             f"CPL {unit_info.get('cpl') or {}}")
++                if snap_status in {"FAILED", "UNVERIFIED"}:
++                    block.append(f"- 说明：{snapshot_validation_brief(cpl_snapshot_validation) or cpl_snapshot_validation.get('reason', '')}")
++                md = md.rstrip() + "\n" + "\n".join(block) + "\n"
++            _write_output(md, args.output)
+         counts = raw_result.get("counts") or {}
+         print(
+             f"[EasyBOM] BOM↔CPL 检查：Error {counts.get('Error', 0)}，"
+-            f"Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}",
++            f"Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}"
++            + (f"；快照↔CPL：{cpl_snapshot_validation.get('status', '')}"
++               if getattr(args, "snapshot", None) else ""),
+             file=sys.stderr,
+         )
+         if args.strict and counts.get("Error", 0) > 0:
+diff --git a/easybom/consistency.py b/easybom/consistency.py
+index b2eba2a..ac58518 100644
+--- a/easybom/consistency.py
++++ b/easybom/consistency.py
+@@ -4,8 +4,8 @@
+ - 复用 v0.6.2 的统一器件实例模型（``instances.build_instance_index``）与 v0.5 的
+   BOM↔CPL 检查（``cpl.check_bom_cpl``），把原理图、PCB、BOM、CPL、采购核对结果
+   汇总到一张“位号 × 数据源”一致性矩阵，并输出联合核对报告与规则证据；
+-- 14 条跨源规则覆盖器件缺漏、封装/参数/层别冲突、装配变体、生产版本、来源过期
+-  与实例歧义；已有 CPL 规则直接复用，不把同一个缺陷重复报告；
++- 15 条跨源规则覆盖器件缺漏、封装/参数/层别冲突、PCB↔CPL 坐标偏差、装配变体、生产版本、
++  来源过期与实例歧义；已有 CPL 规则直接复用，不把同一个缺陷重复报告；
+ - 数据源缺失时不会当成通过：对应规则记入“跳过原因”，结论状态变为 INCOMPLETE，
+   避免用户误以为工程已经完整检查。
+ 
+@@ -27,13 +27,20 @@ from pathlib import Path
+ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+ 
+ from .cpl import (
++    COORDINATE_MISMATCH_SUGGESTION,
+     CplParseResult,
+     CplRow,
++    _header_unit,
++    _normalize_unit,
+     _packages_compatible,
+     _read_cpl_rows,
+     check_bom_cpl,
++    classify_bom_item,
++    compare_cpl_to_pcb,
++    coordinate_mismatch_message,
+     map_cpl_headers,
+     parse_cpl,
++    snapshot_validation_summary,
+ )
+ from .instances import (
+     ASSEMBLY_DNP,
+@@ -67,7 +74,7 @@ from .parameters import (
+ 
+ CONSISTENCY_VERSION = "1.0"
+ 
+-# 14 条跨源一致性规则：顺序固定，供矩阵、报告与测试稳定引用。
++# 15 条跨源一致性规则：顺序固定，供矩阵、报告与测试稳定引用。
+ CONSISTENCY_RULES: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
+     ("schematic_missing_in_bom", {
+         "title": "原理图器件未进入 BOM", "level": "Error", "column": "bom",
+@@ -109,6 +116,11 @@ CONSISTENCY_RULES: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
+         "title": "PCB 与坐标文件装配面冲突", "level": "Error", "column": "cpl",
+         "description": "同一器件在 PCB 与坐标文件中的贴装面（Top/Bottom）不一致。",
+     }),
++    ("pcb_cpl_coordinate_mismatch", {
++        "title": "PCB 与坐标文件坐标不一致", "level": "Error", "column": "cpl",
++        "description": "同一器件在工程快照 PCB 坐标与坐标文件（CPL）坐标换算到毫米后偏差超过容差（默认 0.05 mm），"
++                       "通常表示工程里移动了器件但 CPL 还是旧版本。",
++    }),
+     ("assembly_variant_mismatch", {
+         "title": "装配版本不一致", "level": "Error", "column": "",
+         "description": "工程快照与各来源文件声明的装配变体不一致。",
+@@ -203,6 +215,7 @@ RULE_SHORT_LABELS = {
+     "pcb_missing_in_cpl": "缺少坐标",
+     "cpl_missing_in_pcb": "CPL 未知器件",
+     "pcb_cpl_side_mismatch": "贴片面冲突",
++    "pcb_cpl_coordinate_mismatch": "坐标不一致",
+     "bom_missing_in_cpl": "缺少坐标",
+     "cpl_missing_in_bom": "CPL 多余位号",
+     "duplicate_cpl_ref": "坐标重复",
+@@ -434,6 +447,15 @@ def parse_pcb_export(path: Path, source_name: str = "") -> Dict[str, Any]:
+     if header_idx is None:
+         raise ValueError("没有识别到 PCB 元件清单表头：至少需要位号（Designator/位号）列。")
+ 
++    # v0.6.7 补强：若 PCB 导出清单表头明确写了坐标单位（如 Mid X (mm) / Mid Y (mm)），
++    # 则把单位随导出结果带给快照，供 CPL 坐标↔快照坐标比对使用；表头未写或两轴不同则留空不猜。
++    header_row = raw_rows[header_idx]
++    x_col = mapping.get("x")
++    y_col = mapping.get("y")
++    pcb_x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
++    pcb_y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
++    pcb_unit = pcb_x_unit if (pcb_x_unit and pcb_x_unit == pcb_y_unit) else ""
++
+     def cell(row: List[Any], field: str) -> Any:
+         idx = mapping.get(field)
+         return row[idx] if idx is not None and idx < len(row) else ""
+@@ -478,6 +500,7 @@ def parse_pcb_export(path: Path, source_name: str = "") -> Dict[str, Any]:
+         "name": source_name or name or p.name,
+         "source": "pcb_export",
+         "components": components,
++        "unit": _normalize_unit(pcb_unit) or pcb_unit,
+         "skippedRows": skipped,
+         "rowCount": len(components),
+     }
+@@ -527,6 +550,7 @@ def merge_pcb_export(snapshot: Optional[Dict[str, Any]], pcb_export: Optional[Di
+             "docId": "PCB-EXPORT",
+             "name": pcb_export.get("name") or "PCB 导出",
+             "uuid": "",
++            "unit": pcb_export.get("unit") or "",
+             "components": list(pcb_export.get("components") or []),
+         },
+     })
+@@ -1012,7 +1036,61 @@ def check_consistency(
+         else:
+             skip("pcb_cpl_side_mismatch", "缺少 PCB 或 CPL 数据")
+ 
+-    # ---- 11. assembly_variant_mismatch ----
++    # ---- 11. pcb_cpl_coordinate_mismatch（v0.6.7 第四轮评审任务 01：快照坐标 ↔ CPL 坐标/旋转/层别） ----
++    cpl_snapshot_validation: Dict[str, Any] = {}
++    if "pcb_cpl_coordinate_mismatch" in enabled_rules:
++        # 核心比对只算一次：/api/consistency、/api/preflight、/api/package 与 CLI 均复用同一结果。
++        # BOM 明确标为 DNP/选装/手焊/测试点结构件/0 数量的位号不参与生产坐标核对（任务 02）。
++        non_smt_refs = {
++            str(ref).upper()
++            for it in (items or []) if classify_bom_item(it) != "smt"
++            for ref in (getattr(it, "designators", None) or [])
++        }
++        cpl_snapshot_validation = compare_cpl_to_pcb(
++            (norm_snapshot or {}).get("boards") or [], cpl,
++            excluded_designators=non_smt_refs,
++        )
++        if not cpl_available:
++            skip("pcb_cpl_coordinate_mismatch", "缺少 CPL 坐标文件")
++        elif not pcb_available:
++            skip("pcb_cpl_coordinate_mismatch", "缺少 PCB 数据")
++        else:
++            core_status = str(cpl_snapshot_validation.get("status") or "")
++            core_issues = list(cpl_snapshot_validation.get("issues") or [])
++            # 位置/旋转/板卡位号歧义归本规则；层别冲突由 pcb_cpl_side_mismatch 报，
++            # 重复位号/非法坐标/缺位号由 check_bom_cpl 复用规则报，避免同一缺陷重复计数。
++            rule_codes = {"position_mismatch", "rotation_mismatch", "ambiguous_designator", "board_designator_mismatch"}
++            rule_issues = [i for i in core_issues if i.get("code") in rule_codes]
++            if rule_issues:
++                evaluated.add("pcb_cpl_coordinate_mismatch")
++                for it in rule_issues:
++                    ref = _clean(it.get("designator"))
++                    ev = dict(it.get("evidence") or {})
++                    row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
++                    evidence = {
++                        "code": it.get("code"),
++                        "board": it.get("board") or ev.get("board") or "",
++                        "toleranceMm": (cpl_snapshot_validation.get("tolerance") or {}).get("positionMm"),
++                        "rotationToleranceDeg": (cpl_snapshot_validation.get("tolerance") or {}).get("rotationDeg"),
++                        "toleranceSource": (cpl_snapshot_validation.get("tolerance") or {}).get("source"),
++                        **ev,
++                    }
++                    add_finding(
++                        "pcb_cpl_coordinate_mismatch", "Error", [ref] if ref else [],
++                        it.get("message") or f"位号 {ref} 与坐标文件不一致，超过位置/旋转容差。",
++                        COORDINATE_MISMATCH_SUGGESTION,
++                        column="cpl", row=row_no, evidence=evidence,
++                    )
++            elif core_status == "PASSED":
++                evaluated.add("pcb_cpl_coordinate_mismatch")
++            elif core_status == "FAILED":
++                # 只有层别/重复位号/非法坐标/缺位号等既有规则已覆盖的阻塞项：不重复报 Error
++                skip("pcb_cpl_coordinate_mismatch", "坐标与旋转无新增不一致；其余不一致已由既有 CPL/PCB 规则报告")
++            else:  # UNVERIFIED / NOT_APPLICABLE
++                skip("pcb_cpl_coordinate_mismatch",
++                     _clean(cpl_snapshot_validation.get("reason")) or "未能完成快照↔CPL 坐标一致性校验")
++
++    # ---- 12. assembly_variant_mismatch ----
+     if "assembly_variant_mismatch" in enabled_rules:
+         variant_declared: Dict[str, str] = {}
+         if norm_snapshot and _clean(norm_snapshot.get("variant")):
+@@ -1033,7 +1111,7 @@ def check_consistency(
+                     "确认本次打样/生产对应的装配变体，重新从同一版本导出 BOM、PCB 与坐标文件。",
+                     evidence={"declared": variant_declared},
+                 )
+-    # ---- 12. manufacturing_revision_mismatch ----
++    # ---- 13. manufacturing_revision_mismatch ----
+     if "manufacturing_revision_mismatch" in enabled_rules:
+         rev_declared: Dict[str, str] = {}
+         if norm_snapshot and _clean(norm_snapshot.get("revision")):
+@@ -1055,7 +1133,7 @@ def check_consistency(
+                     evidence={"declared": rev_declared},
+                 )
+ 
+-    # ---- 13. source_document_stale ----
++    # ---- 14. source_document_stale ----
+     if "source_document_stale" in enabled_rules:
+         if not has_explicit_meta:
+             skip("source_document_stale", "缺少来源文件元数据（revision/generatedAt/snapshotDigest）")
+@@ -1084,7 +1162,7 @@ def check_consistency(
+                         evidence={"source": src, "reasons": reasons, "meta": dict(m)},
+                     )
+ 
+-    # ---- 14. component_identity_ambiguous ----
++    # ---- 15. component_identity_ambiguous ----
+     if "component_identity_ambiguous" in enabled_rules:
+         if norm_snapshot and instances and (sch_available or pcb_available):
+             evaluated.add("component_identity_ambiguous")
+@@ -1122,7 +1200,7 @@ def check_consistency(
+             skipped.setdefault(rule, "当前检查模板未启用")
+ 
+     # ------------------------------------------------------------------
+-    # 采购核对结果映射到矩阵（不重复进 14 条规则计数）
++    # 采购核对结果映射到矩阵（不重复进 15 条规则计数）
+     # ------------------------------------------------------------------
+     verify_by_ref: Dict[str, List[Dict[str, Any]]] = {}
+     verify_findings: List[Dict[str, Any]] = []
+@@ -1275,7 +1353,8 @@ def check_consistency(
+         ("pcb_bom", "PCB ↔ BOM 封装核对",
+          ["pcb_bom_package_mismatch"], ["pcb", "bom"]),
+         ("cpl", "PCB/BOM ↔ CPL 贴装一致性",
+-         ["pcb_missing_in_cpl", "cpl_missing_in_pcb", "pcb_cpl_side_mismatch"], ["cpl"]),
++         ["pcb_missing_in_cpl", "cpl_missing_in_pcb", "pcb_cpl_side_mismatch",
++          "pcb_cpl_coordinate_mismatch"], ["cpl"]),
+         ("version", "装配版本、生产版本与来源时效",
+          ["assembly_variant_mismatch", "manufacturing_revision_mismatch", "source_document_stale"],
+          ["bom"]),
+@@ -1455,6 +1534,8 @@ def check_consistency(
+             for rule, count in sorted(reused_rules.items())
+         ],
+         "procurement": proc_summary,
++        # v0.6.7 第四轮评审任务 01：独立的 CPL↔快照坐标一致性结果（PASSED/FAILED/UNVERIFIED/NOT_APPLICABLE）
++        "cplSnapshotValidation": snapshot_validation_summary(cpl_snapshot_validation),
+         "conclusion": conclusion,
+         "checklist": checklist,
+         "checklistCounts": check_counts,
+diff --git a/easybom/cpl.py b/easybom/cpl.py
+index 63ac519..8100e6f 100644
+--- a/easybom/cpl.py
++++ b/easybom/cpl.py
+@@ -2,6 +2,8 @@
+ 
+ 定位是**辅助核对生产文件**，不是完整 DFM 引擎：
+ - 只核对位号是否一致、应贴/不贴是否一致、坐标/角度/层别是否可解析、封装是否明显冲突；
++- v0.6.7 补强：提供 ``compare_cpl_to_pcb`` 把 CPL 坐标与工程快照 PCB 坐标换算到 mm 后比对
++  （默认容差 0.05 mm），用于发现“工程里移动了器件但 CPL 还是旧的”；
+ - 手焊直插件、测试点、安装孔、DNP/选装件按原因跳过，并在结果里说明跳过了多少，
+   不静默忽略；
+ - 不判断坐标是否在板框内、不判断角度方向是否正确（缺少板框和器件封装旋转基准）。
+@@ -43,6 +45,9 @@ CPL_HEADER_ALIASES: Dict[str, List[str]] = {
+     "package": [
+         "package", "footprint", "package/footprint", "封装", "封装名", "pattern",
+     ],
++    # v0.6.7 补强（任务 01）：部分导出会在坐标文件带板卡列；有该列时按（板卡, 位号）匹配，
++    # 没有该列且工程为多板同名位号时不做静默覆盖，而是报歧义并置 UNVERIFIED。
++    "board": ["board", "board name", "boardname", "board id", "板卡", "板名", "板卡名"],
+ }
+ 
+ # 明确属于非贴片/非 SMT 的类别；连接器不在这里一刀切，因为很多 Type-C/HDR 是贴片件。
+@@ -80,6 +85,30 @@ _UNIT_ALIASES = {
+     "inches": "in",
+ }
+ 
++# v0.6.7 补强：坐标换算到毫米的系数（与 _UNIT_ALIASES 归一后的单位配套）。
++# 嘉立创 EDA 专业版 PCB 内部坐标实测为 mil（2390 mil ≈ 60.706 mm），CPL 可能是 mm 或 mil，
++# 必须统一换算到 mm 后再比较，不能直接拿原始数字相减。
++UNIT_TO_MM: Dict[str, float] = {"mm": 1.0, "mil": 0.0254, "in": 25.4}
++
++# CPL 坐标 ↔ 工程快照 PCB 坐标的允许偏差（毫米），来源可追溯、不拍脑袋放宽：
++# - F1 真实嘉立创 EDA 专业版 V4.1.128 导出实测（base/mod 快照 vs mm/mil 两版 CPL，26 位号）：
++#   最大偏差 0.018 mm（C1/C2，快照内部整数 mil 与 CPL 导出量化/舍入差异），其余位号 ≤ 0.0012 mm；
++# - 真实器件移动 R1 79 mil = 2.007 mm，远大于该容差；
++# - 因此取 0.05 mm（≈1.97 mil，约 2.8 倍实测最大偏差），既能吸收导出量化误差，又能稳定检出真实移位。
++COORD_TOLERANCE_MM = 0.05
++COORD_TOLERANCE_SOURCE = (
++    "F1 真实 EDA 导出实测 26 位号快照↔CPL 最大偏差 0.018 mm（快照/CPL 导出量化与舍入）；"
++    "取约 2.8 倍余量 0.05 mm（≈1.97 mil），远小于真实器件移位（R1 79 mil = 2.007 mm）"
++)
++# 旋转角度容差（度）：先对 360 取模（0° 与 360° 等价、-90° 与 270° 等价），再吸收浮点误差
++# （快照实测 -90.00000000000001 与 CPL 270° 差 1e-14 度）。
++ROTATION_TOLERANCE_DEG = 0.01
++
++COORDINATE_MISMATCH_SUGGESTION = (
++    "在 EDA 中确认该位号的当前 PCB 位置/旋转/层别后重新导出坐标文件（CPL），"
++    "再重新执行多源一致性检查、预检与打包。"
++)
++
+ 
+ def _normalize_unit(text: Any) -> str:
+     """把单位写法归一为 mm / mil / in；无法识别返回空串。"""
+@@ -105,6 +134,8 @@ class CplRow:
+     y_unit: str = ""
+     # 坐标单元格无法构成完整数值时的中文说明（含行号/位号/轴/原值）；由一致性检查按行报 Error
+     coord_error: str = ""
++    # 可选的板卡列（多板工程按板卡身份 + 位号匹配，避免同名位号静默覆盖）
++    board: str = ""
+ 
+ 
+ @dataclass
+@@ -124,6 +155,9 @@ class CplParseResult:
+     # 交付包校验拒绝（见 delivery._validate_cpl_export / check_delivery_package）。
+     axis_unit_conflict: bool = False
+     unit_message: str = ""
++    # v0.6.7 补强（任务 01）：从表头识别出的坐标基准语义（坐标系/原点/旋转/层别约定），
++    # 只有与工程快照声明的 coordinate 基准兼容时才允许换算到 mm 做 PASSED/FAILED 判定。
++    basis: Dict[str, Any] = field(default_factory=dict)
+ 
+ 
+ def _norm_header(text: Any) -> str:
+@@ -374,6 +408,32 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+     y_col = mapping.get("y")
+     header_x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
+     header_y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
++    # v0.6.7 补强（任务 01）：从表头识别坐标基准语义，只有与快照声明兼容时才允许判定 PASSED/FAILED
++    def _hdr(field_name: str) -> str:
++        idx = mapping.get(field_name)
++        return _clean_text(header_row[idx]) if idx is not None and idx < len(header_row) else ""
++    _x_hdr, _y_hdr = _hdr("x"), _hdr("y")
++    _norm_hdr_key = lambda s: re.sub(r"[\s_\-./()（）]+", "", s.lower())
++    _xk, _yk = _norm_hdr_key(_x_hdr), _norm_hdr_key(_y_hdr)
++    _center = any(t in _xk or t in _yk for t in ("mid", "pos", "center", "中心"))
++    _rot_hdr = _hdr("rotation")
++    _rot_low = _rot_hdr.lower()
++    _has_rot = "rotation" in mapping
++    _rot_unit = "deg" if _has_rot and any(t in _rot_low for t in ("deg", "rotation", "angle", "角度", "旋转")) else ""
++    cpl_basis = {
++        "system": "cartesian-2d" if _center else "",
++        "frame": "board-absolute" if _center else "",
++        "origin": "board-origin" if _center else "",
++        "yAxis": "up" if _center else "",
++        "rotationUnit": _rot_unit,
++        "rotationDirection": "ccw" if _rot_unit else "",
++        "rotationConvention": "mod360" if _has_rot else "",
++        "layerConvention": "top-bottom" if "layer" in mapping else "",
++        "xHeader": _x_hdr,
++        "yHeader": _y_hdr,
++        "rotationHeader": _rot_hdr,
++        "layerHeader": _hdr("layer"),
++    }
+ 
+     rows: List[CplRow] = []
+     skipped = 0
+@@ -399,6 +459,7 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+         rotation_raw = _clean_text(cell(raw_row, "rotation"))
+         rotation = _parse_number(rotation_raw)
+         package = _clean_text(cell(raw_row, "package"))
++        board_name = _clean_text(cell(raw_row, "board"))
+         raw = {
+             _clean_text(h): (raw_row[i] if i < len(raw_row) else "")
+             for i, h in enumerate(raw_rows[header_idx])
+@@ -411,6 +472,7 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+                 package=package, source_row=offset, raw=dict(raw),
+                 x_unit=cell_x_unit, y_unit=cell_y_unit,
+                 coord_error=coord_error,
++                board=board_name,
+             ))
+     x_unit = _resolve_axis_unit("X", header_x_unit, x_unit_samples)
+     y_unit = _resolve_axis_unit("Y", header_y_unit, y_unit_samples)
+@@ -435,9 +497,557 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+         y_unit=y_unit,
+         axis_unit_conflict=axis_unit_conflict,
+         unit_message=unit_message,
++        basis=cpl_basis,
+     )
+ 
+ 
++def _num_or_none(value: Any) -> Optional[float]:
++    """把快照里的坐标/角度值转成有限 float；非数字/NaN/Inf 返回 None。"""
++    if isinstance(value, bool) or value is None:
++        return None
++    if isinstance(value, (int, float)):
++        num = float(value)
++    else:
++        text = _clean_text(value)
++        if not text:
++            return None
++        try:
++            num = float(text)
++        except ValueError:
++            return None
++    return num if math.isfinite(num) else None
++
++
++_SIDE_ALIASES = {
++    "top": "Top", "t": "Top", "front": "Top", "顶层": "Top", "顶面": "Top", "正面": "Top",
++    "top layer": "Top", "1": "Top",
++    "bottom": "Bottom", "b": "Bottom", "back": "Bottom", "底层": "Bottom", "底面": "Bottom",
++    "背面": "Bottom", "bottom layer": "Bottom", "2": "Bottom",
++}
++
++
++def _normalize_side(value: Any) -> str:
++    """贴装面归一：Top/Bottom；无法识别返回空串。"""
++    return _SIDE_ALIASES.get(_clean_text(value).lower(), "")
++
++
++def _angle_diff_deg(a: float, b: float) -> float:
++    """按 mod 360 约定求两角最小差：0° 与 360°、-90° 与 270° 判等价。"""
++    diff = abs((a % 360.0) - (b % 360.0))
++    return min(diff, 360.0 - diff)
++
++
++# 快照侧与 CPL 侧必须同时明确声明且彼此一致的坐标基准语义字段（任务 01 要求 2/4/9/10）。
++_SNAPSHOT_BASIS_REQUIRED = (
++    "system", "frame", "origin", "yAxis",
++    "rotationUnit", "rotationDirection", "rotationConvention", "layerConvention",
++)
++_CPL_BASIS_REQUIRED = (
++    "system", "frame", "origin", "yAxis",
++    "rotationUnit", "rotationDirection", "rotationConvention", "layerConvention",
++)
++
++
++def _new_snapshot_validation(tolerance_mm: float, rotation_tol: float) -> Dict[str, Any]:
++    """初始化 cplSnapshotValidation 结果骨架（字段与评审要求对齐）。"""
++    return {
++        "status": "NOT_APPLICABLE",
++        "checked": False,
++        "matched": 0,
++        "mismatched": 0,
++        "unverifiedCount": 0,
++        "issues": [],
++        "unit": {"snapshot": [], "cpl": {"x": "", "y": ""}},
++        "tolerance": {
++            "positionMm": float(tolerance_mm),
++            "rotationDeg": float(rotation_tol),
++            "source": COORD_TOLERANCE_SOURCE,
++        },
++        "reason": "",
++        "compared": 0,
++        "comparedDesignators": [],
++        "matchedDesignators": [],
++        "mismatchedDesignators": [],
++        "ambiguousDesignators": [],
++        "uncomparedBoards": [],
++        "onlyInSnapshot": [],
++        "onlyInCpl": [],
++        "ignoredDesignators": [],
++        "coordinateBasis": {"snapshot": {}, "cpl": {}},
++    }
++
++
++def _fail_validation(result: Dict[str, Any], status: str, reason: str,
++                     issue: Optional[Dict[str, Any]] = None, code: str = "unverified") -> Dict[str, Any]:
++    """设置终态；issues 保留原因，方便接口/交付包直接展示未通过原因。"""
++    result["status"] = status
++    result["checked"] = status in {"PASSED", "FAILED"}
++    result["reason"] = reason
++    if issue is not None:
++        result["issues"].append(issue)
++    return result
++
++
++def compare_cpl_to_pcb(
++    boards: Any,
++    cpl: Optional[CplParseResult],
++    *,
++    tolerance_mm: float = COORD_TOLERANCE_MM,
++    rotation_tolerance_deg: float = ROTATION_TOLERANCE_DEG,
++    excluded_designators: Any = None,
++) -> Dict[str, Any]:
++    """CPL 坐标 ↔ 工程快照 PCB 坐标的独立校验（返回 cplSnapshotValidation）。
++
++    背景（F2 真机验收缺口）：在 EDA 里移动 PCB 器件（R1 79 mil = 2.007 mm）后，旧 CPL
++    的位号/层别/角度都没变，``check_bom_cpl`` 与导出回读全部通过，贴片厂却会贴错位置。
++    这里以工程快照的 PCB 坐标为独立基准，统一换算到 mm 后检查 X/Y、旋转、层别。
++
++    规则（对应第四轮评审任务 01）：
++    - 只有快照明确声明坐标单位 + 坐标基准（坐标系/原点/y 轴/旋转约定/层别约定），且 CPL
++      表头能确认同一套基准时才判定 PASSED/FAILED；否则明确 UNVERIFIED，不冒充通过；
++    - 单位只接受快照/CPL 明确声明的 mm/mil/in，绝不按坐标数值大小猜单位；
++    - 按（板卡身份, 位号）匹配；多板同名位号未提供板卡列时不做静默覆盖，记 FAILED 并报歧义；
++    - 位置容差按真实导出精度推导（见 COORD_TOLERANCE_SOURCE），旋转按 mod 360 比较；
++    - CPL 缺坐标/坐标非法、快照缺旋转/层别等不会被静默忽略，而是记入 issues。
++    """
++    tol = float(tolerance_mm)
++    rot_tol = float(rotation_tolerance_deg)
++    result = _new_snapshot_validation(tol, rot_tol)
++    # 任务 02：BOM 明确排除的 DNP/选装/手焊/测试点结构件/0 数量位号不参与生产坐标核对，
++    # 既不因缺坐标误阻断合法任务，也不把它们算进 matched/mismatched。
++    excluded = {_clean_text(x).upper() for x in (excluded_designators or []) if _clean_text(x)}
++    result["ignoredDesignators"] = sorted(excluded)
++    if cpl is None or not getattr(cpl, "rows", None):
++        return _fail_validation(result, "NOT_APPLICABLE", "未提供 CPL 坐标文件，无需做快照坐标一致性校验")
++    cpl_x_unit = _normalize_unit(getattr(cpl, "x_unit", ""))
++    cpl_y_unit = _normalize_unit(getattr(cpl, "y_unit", ""))
++    result["unit"]["cpl"] = {"x": cpl_x_unit, "y": cpl_y_unit}
++    cpl_basis_raw = getattr(cpl, "basis", None)
++    cpl_basis = {
++        key: _clean_text((cpl_basis_raw or {}).get(key)).lower() if isinstance(cpl_basis_raw, dict) else ""
++        for key in _CPL_BASIS_REQUIRED
++    }
++    # 归一 cpl 基准取值（与快照侧 canonical 保持一致）
++    _cpl_basis_alias = {
++        "rotationUnit": {"degree": "deg", "degrees": "deg"},
++        "rotationDirection": {"counterclockwise": "ccw", "counter-clockwise": "ccw"},
++        "rotationConvention": {"mod-360": "mod360"},
++        "layerConvention": {"top/bottom": "top-bottom"},
++    }
++    for key, aliases in _cpl_basis_alias.items():
++        if cpl_basis.get(key) in aliases:
++            cpl_basis[key] = aliases[cpl_basis[key]]
++    result["coordinateBasis"]["cpl"] = dict(cpl_basis)
++    if not boards:
++        return _fail_validation(
++            result, "NOT_APPLICABLE",
++            "未提供工程快照 PCB 数据，无法执行 CPL 坐标 ↔ 快照坐标校验",
++        )
++    if not isinstance(boards, (list, tuple)):
++        return _fail_validation(result, "UNVERIFIED", "工程快照 boards 结构非法，无法执行坐标一致性校验")
++
++    # ---- 1) 收集快照侧板卡、坐标基准与元件 ----
++    usable_boards: List[Dict[str, Any]] = []
++    board_basis_missing: List[str] = []
++    comp_count = 0
++    snap_units: set = set()
++    for idx, board in enumerate(boards):
++        if not isinstance(board, dict):
++            continue
++        pcb = board.get("pcb") if isinstance(board.get("pcb"), dict) else {}
++        comps = [c for c in (pcb.get("components") or []) if isinstance(c, dict)]
++        if not comps:
++            continue
++        comp_count += len(comps)
++        board_name = _clean_text(board.get("name") or board.get("boardId") or f"BOARD-{idx + 1}")
++        coord_raw = pcb.get("coordinate") if isinstance(pcb.get("coordinate"), dict) else {}
++        coord = {
++            key: _clean_text(coord_raw.get(key)).lower() for key in _SNAPSHOT_BASIS_REQUIRED
++        }
++        for key, aliases in _cpl_basis_alias.items():
++            if coord.get(key) in aliases:
++                coord[key] = aliases[coord[key]]
++        unit = _normalize_unit(coord_raw.get("unit") or pcb.get("unit") or pcb.get("pcbUnit") or pcb.get("coordUnit") or "")
++        missing = [key for key in _SNAPSHOT_BASIS_REQUIRED if not coord.get(key)]
++        if not unit:
++            missing.insert(0, "unit")
++        if missing:
++            board_basis_missing.append(f"{board_name}（缺 {'/'.join(missing)}）")
++        else:
++            snap_units.add(unit)
++        usable_boards.append({
++            "name": board_name,
++            "id": _clean_text(board.get("boardId") or ""),
++            "pcb_name": _clean_text(pcb.get("name") or ""),
++            "unit": unit,
++            "coord": coord,
++            "components": comps,
++            "basis_ok": not missing and unit in UNIT_TO_MM,
++        })
++    if comp_count == 0:
++        return _fail_validation(result, "NOT_APPLICABLE", "工程快照没有 PCB 元件，无法执行坐标一致性校验")
++
++    # 快照基准：至少一块板有完整声明才记录，供上层展示
++    snap_basis_sample: Dict[str, str] = {}
++    for b in usable_boards:
++        if b["basis_ok"]:
++            snap_basis_sample = dict(b["coord"], unit=b["unit"])
++            break
++    result["coordinateBasis"]["snapshot"] = snap_basis_sample
++    result["unit"]["snapshot"] = sorted(snap_units)
++
++    # 坐标基准无法确认 → 明确 UNVERIFIED（需求 4/10），不按数值猜单位
++    if board_basis_missing:
++        reason = (
++            "工程快照未声明/未完整声明 PCB 坐标基准，无法确认单位与坐标/旋转语义（"
++            + "；".join(board_basis_missing[:4])
++            + ("…" if len(board_basis_missing) > 4 else "")
++            + "）；不按坐标数值猜测单位，坐标一致性未验证（UNVERIFIED）。"
++        )
++        return _fail_validation(
++            result, "UNVERIFIED", reason,
++            issue={"code": "snapshot_basis_unverified", "severity": "unverified", "designator": "", "board": "",
++                   "message": reason, "evidence": {"boards": board_basis_missing}},
++        )
++    if not cpl_x_unit or not cpl_y_unit:
++        reason = "CPL 坐标单位未确认（表头与单元格均无单位），坐标一致性未验证（UNVERIFIED）。"
++        return _fail_validation(
++            result, "UNVERIFIED", reason,
++            issue={"code": "cpl_unit_unverified", "severity": "unverified", "designator": "", "board": "",
++                   "message": reason, "evidence": {"cplUnits": result["unit"]["cpl"]}},
++        )
++    if getattr(cpl, "axis_unit_conflict", False):
++        reason = getattr(cpl, "unit_message", "") or "CPL X/Y 两轴单位不一致，坐标一致性未验证（UNVERIFIED）。"
++        return _fail_validation(
++            result, "UNVERIFIED", reason,
++            issue={"code": "cpl_axis_unit_conflict", "severity": "unverified", "designator": "", "board": "",
++                   "message": reason, "evidence": {"cplUnits": result["unit"]["cpl"]}},
++        )
++    # 基准语义逐项比对（任何缺失/不一致都不允许判 PASSED，只给 UNVERIFIED）
++    basis_diffs: List[str] = []
++    for key in _CPL_BASIS_REQUIRED:
++        sv = snap_basis_sample.get(key, "")
++        cv = cpl_basis.get(key, "")
++        if not cv:
++            basis_diffs.append(f"CPL 缺少 {key}")
++        elif sv != cv:
++            basis_diffs.append(f"{key} 不一致（快照={sv or '未声明'}，CPL={cv}）")
++    if basis_diffs:
++        reason = "坐标基准无法确认兼容：" + "；".join(basis_diffs) + "；坐标一致性未验证（UNVERIFIED）。"
++        return _fail_validation(
++            result, "UNVERIFIED", reason,
++            issue={"code": "coordinate_basis_incompatible", "severity": "unverified", "designator": "", "board": "",
++                   "message": reason,
++                   "evidence": {"snapshotBasis": snap_basis_sample, "cplBasis": cpl_basis, "diffs": basis_diffs}},
++        )
++
++    # ---- 2) 建索引：按板卡身份 + 位号 ---- 
++    def _norm_board_key(v: str) -> str:
++        return re.sub(r"[\s_\-]+", "", _clean_text(v).lower())
++
++    entries_by_ref: Dict[str, List[Dict[str, Any]]] = {}
++    for b in usable_boards:
++        board_keys = {_norm_board_key(b["name"]), _norm_board_key(b["id"]), _norm_board_key(b["pcb_name"])}
++        board_keys.discard("")
++        for comp in b["components"]:
++            ref = _clean_text(comp.get("designator")).upper()
++            if not ref:
++                continue
++            entries_by_ref.setdefault(ref, []).append({
++                "board": b["name"],
++                "boardKeys": board_keys,
++                "unit": b["unit"],
++                "x": _num_or_none(comp.get("x")),
++                "y": _num_or_none(comp.get("y")),
++                "rotation": _num_or_none(comp.get("rotation")),
++                "rotationRaw": comp.get("rotation"),
++                "layer": _normalize_side(comp.get("layer")),
++                "layerRaw": comp.get("layer"),
++            })
++
++    cpl_by_ref: Dict[str, List[CplRow]] = {}
++    for row in cpl.rows:
++        ref = _clean_text(getattr(row, "designator", "")).upper()
++        if ref:
++            cpl_by_ref.setdefault(ref, []).append(row)
++
++    issues: List[Dict[str, Any]] = result["issues"]
++    matched_refs: List[str] = []
++    mismatched_refs: List[str] = []
++    unverified_refs: List[str] = []
++    compared_refs: List[str] = []
++    only_in_snapshot = sorted(set(entries_by_ref) - set(cpl_by_ref) - excluded)
++    only_in_cpl = sorted(set(cpl_by_ref) - set(entries_by_ref) - excluded)
++    result["onlyInSnapshot"] = only_in_snapshot
++    result["onlyInCpl"] = only_in_cpl
++
++    def add_issue(code: str, severity: str, ref: str, board: str, message: str, evidence: Dict[str, Any]) -> None:
++        issues.append({
++            "code": code, "severity": severity, "designator": ref, "board": board,
++            "message": message, "evidence": evidence,
++        })
++
++    if only_in_snapshot:
++        add_issue(
++            "snapshot_only_designators", "unverified", "", "",
++            f"工程快照有 {len(only_in_snapshot)} 个 PCB 位号未出现在 CPL 中：{'、'.join(only_in_snapshot[:8])}"
++            + ("…" if len(only_in_snapshot) > 8 else "") + "；坐标一致性无法完整确认。",
++            {"designators": only_in_snapshot},
++        )
++    if only_in_cpl:
++        add_issue(
++            "cpl_only_designators", "error", "", "",
++            f"CPL 有 {len(only_in_cpl)} 个位号在工程快照 PCB 中找不到：{'、'.join(only_in_cpl[:8])}"
++            + ("…" if len(only_in_cpl) > 8 else "") + "；坐标文件可能来自旧版本或其它工程。",
++            {"designators": only_in_cpl},
++        )
++
++    # ---- 3) 逐位号比对 X/Y、旋转、层别 ----
++    for ref in sorted(set(entries_by_ref) & set(cpl_by_ref)):
++        if ref in excluded:
++            continue
++        entries = entries_by_ref[ref]
++        rows = cpl_by_ref[ref]
++        if len(rows) != 1:
++            add_issue(
++                "duplicate_cpl_designator", "error", ref, "",
++                f"CPL 中位号 {ref} 出现 {len(rows)} 次，无法确定以哪一行为准，坐标一致性校验失败。",
++                {"rows": [r.source_row for r in rows]},
++            )
++            mismatched_refs.append(ref)
++            continue
++        row = rows[0]
++        row_board = _clean_text(getattr(row, "board", ""))
++        if row_board:
++            row_key = _norm_board_key(row_board)
++            cand = [e for e in entries if row_key in e["boardKeys"]]
++            if len(cand) != 1:
++                add_issue(
++                    "board_designator_mismatch", "error", ref, row_board,
++                    f"CPL 位号 {ref} 标注板卡「{row_board}」，但工程快照中没有唯一匹配的板卡，无法确认对应器件。",
++                    {"cplRow": row.source_row, "cplBoard": row_board,
++                     "snapshotBoards": sorted({e["board"] for e in entries})},
++                )
++                mismatched_refs.append(ref)
++                continue
++            entry = cand[0]
++        else:
++            if len(entries) > 1:
++                boards_text = "、".join(sorted({e["board"] for e in entries}))
++                result["ambiguousDesignators"].append(ref)
++                add_issue(
++                    "ambiguous_designator", "error", ref, "",
++                    f"位号 {ref} 在多块 PCB 板（{boards_text}）中同名出现，且 CPL 未提供板卡列；"
++                    "不允许静默覆盖，坐标一致性校验失败。",
++                    {"boards": sorted({e["board"] for e in entries}), "cplRow": row.source_row},
++                )
++                mismatched_refs.append(ref)
++                continue
++            entry = entries[0]
++
++        compared_refs.append(ref)
++        ref_issues_start = len(issues)
++        board_name = entry["board"]
++        pcb_unit = entry["unit"]
++        pcb_x, pcb_y = entry["x"], entry["y"]
++        cpl_x, cpl_y = row.x, row.y
++        coord_error = _clean_text(getattr(row, "coord_error", ""))
++        # 3.1 X/Y 坐标（必须同时存在且为有限数值；0/负数有效，空值不能当 0）
++        if pcb_x is None or pcb_y is None:
++            add_issue(
++                "snapshot_missing_coordinate", "unverified", ref, board_name,
++                f"位号 {ref} 工程快照 PCB 坐标缺失（x={entry.get('x')!r} 不可用或为空），无法完成坐标比对。",
++                {"pcb": {"x": entry.get("x"), "y": entry.get("y"), "unit": pcb_unit}},
++            )
++        if coord_error or cpl_x is None or cpl_y is None:
++            missing_axes = []
++            if cpl_x is None:
++                missing_axes.append("X")
++            if cpl_y is None:
++                missing_axes.append("Y")
++            detail = coord_error or ("缺少 " + "/".join(missing_axes) + " 坐标" if missing_axes else "坐标无法解析")
++            add_issue(
++                "invalid_cpl_coordinate", "error", ref, board_name,
++                f"CPL 第 {row.source_row} 行位号 {ref} 坐标不完整或非法：{detail}。"
++                "生产 CPL 的 X 与 Y 必须同时存在且为有限合法数值（0/负数有效，空值不能当作 0）。",
++                {"cpl": {"row": row.source_row, "x": cpl_x, "y": cpl_y, "coordError": coord_error}},
++            )
++        if pcb_x is not None and pcb_y is not None and cpl_x is not None and cpl_y is not None and not coord_error:
++            pcb_x_mm = pcb_x * UNIT_TO_MM[pcb_unit]
++            pcb_y_mm = pcb_y * UNIT_TO_MM[pcb_unit]
++            cpl_x_mm = cpl_x * UNIT_TO_MM[cpl_x_unit]
++            cpl_y_mm = cpl_y * UNIT_TO_MM[cpl_y_unit]
++            dx = abs(cpl_x_mm - pcb_x_mm)
++            dy = abs(cpl_y_mm - pcb_y_mm)
++            if dx > tol + 1e-9 or dy > tol + 1e-9:
++                add_issue(
++                    "position_mismatch", "error", ref, board_name,
++                    f"位号 {ref} 位置坐标不一致：工程快照 ({pcb_x:g}, {pcb_y:g}) {pcb_unit}"
++                    f" ≈ ({pcb_x_mm:.4f}, {pcb_y_mm:.4f}) mm，CPL 第 {row.source_row} 行为 "
++                    f"({cpl_x:g}, {cpl_y:g}) {cpl_x_unit} ≈ ({cpl_x_mm:.4f}, {cpl_y_mm:.4f}) mm，"
++                    f"ΔX={dx:.4f} mm、ΔY={dy:.4f} mm，超过位置容差 {tol:g} mm；"
++                    "可能工程里移动过器件但 CPL 未重新导出，或坐标文件来自旧版本。",
++                    {
++                        "pcb": {"x": pcb_x, "y": pcb_y, "unit": pcb_unit,
++                                "xMm": round(pcb_x_mm, 4), "yMm": round(pcb_y_mm, 4), "board": board_name},
++                        "cpl": {"x": cpl_x, "y": cpl_y, "xUnit": cpl_x_unit, "yUnit": cpl_y_unit,
++                                "xMm": round(cpl_x_mm, 4), "yMm": round(cpl_y_mm, 4), "row": row.source_row},
++                        "dxMm": round(dx, 4), "dyMm": round(dy, 4),
++                        "distanceMm": round(math.hypot(dx, dy), 4),
++                        "toleranceMm": tol,
++                    },
++                )
++        # 3.2 旋转（按 mod 360 比较，0° 与 360° 等价）
++        snap_rot = entry["rotation"]
++        cpl_rot = _num_or_none(getattr(row, "rotation", None))
++        if snap_rot is None or not _clean_text(getattr(row, "rotation_raw", "")):
++            missing_side = "工程快照" if snap_rot is None else "CPL"
++            add_issue(
++                "missing_rotation", "unverified", ref, board_name,
++                f"位号 {ref} {missing_side} 缺少可解析的旋转角，无法完成旋转一致性核对。",
++                {"pcbRotation": entry.get("rotationRaw"), "cplRotation": row.rotation_raw, "row": row.source_row},
++            )
++        elif cpl_rot is None:
++            add_issue(
++                "missing_rotation", "unverified", ref, board_name,
++                f"位号 {ref} CPL 旋转角「{row.rotation_raw}」无法解析，无法完成旋转一致性核对。",
++                {"pcbRotation": entry.get("rotationRaw"), "cplRotation": row.rotation_raw, "row": row.source_row},
++            )
++        else:
++            rd = _angle_diff_deg(snap_rot, cpl_rot)
++            if rd > rot_tol + 1e-9:
++                add_issue(
++                    "rotation_mismatch", "error", ref, board_name,
++                    f"位号 {ref} 旋转角不一致：工程快照为 {snap_rot:g}°，CPL 第 {row.source_row} 行为 "
++                    f"{cpl_rot:g}°（按 mod 360 比较相差 {rd:.4f}°，超过容差 {rot_tol:g}°）。",
++                    {"pcbRotation": snap_rot, "cplRotation": cpl_rot,
++                     "pcbRotationMod360": round(snap_rot % 360.0, 4),
++                     "cplRotationMod360": round(cpl_rot % 360.0, 4),
++                     "diffDeg": round(rd, 4), "toleranceDeg": rot_tol, "row": row.source_row},
++                )
++        # 3.3 层别（Top/Bottom）
++        snap_side = entry["layer"]
++        cpl_side = _normalize_side(row.layer)
++        if not snap_side or not cpl_side:
++            missing_side = "工程快照" if not snap_side else "CPL"
++            add_issue(
++                "missing_layer", "unverified", ref, board_name,
++                f"位号 {ref} {missing_side} 层别缺失或无法识别（快照「{entry.get('layerRaw') or ''}」，"
++                f"CPL「{row.layer or ''}」），无法完成层别一致性核对。",
++                {"pcbLayer": entry.get("layerRaw"), "cplLayer": row.layer, "row": row.source_row},
++            )
++        elif snap_side != cpl_side:
++            add_issue(
++                "layer_mismatch", "error", ref, board_name,
++                f"位号 {ref} 贴装面不一致：工程快照为 {snap_side} 面，CPL 第 {row.source_row} 行为 {cpl_side} 面。",
++                {"pcbLayer": snap_side, "cplLayer": cpl_side, "row": row.source_row},
++            )
++
++        ref_issues = issues[ref_issues_start:]
++        if any(i["severity"] == "error" for i in ref_issues):
++            mismatched_refs.append(ref)
++        elif ref_issues:
++            unverified_refs.append(ref)
++        else:
++            matched_refs.append(ref)
++
++    result["compared"] = len(compared_refs)
++    result["comparedDesignators"] = compared_refs
++    result["matched"] = len(matched_refs)
++    result["mismatched"] = len(mismatched_refs)
++    result["unverifiedCount"] = len(unverified_refs)
++    result["matchedDesignators"] = matched_refs
++    result["mismatchedDesignators"] = mismatched_refs
++
++    error_issues = [i for i in issues if i["severity"] == "error"]
++    unverified_issues = [i for i in issues if i["severity"] == "unverified"]
++    if error_issues:
++        first = error_issues[0]["message"]
++        more = f"（另有 {len(error_issues) - 1} 项）" if len(error_issues) > 1 else ""
++        result["status"] = "FAILED"
++        result["checked"] = True
++        result["reason"] = first + more
++        return result
++    if unverified_issues or not compared_refs:
++        if not compared_refs:
++            result["reason"] = "CPL 与工程快照没有可共同比对的位号，坐标一致性未验证（UNVERIFIED）。"
++        else:
++            result["reason"] = unverified_issues[0]["message"]
++        result["status"] = "UNVERIFIED"
++        result["checked"] = False
++        return result
++    result["status"] = "PASSED"
++    result["checked"] = True
++    result["reason"] = ""
++    return result
++
++
++def snapshot_validation_summary(check: Optional[Dict[str, Any]], *, max_issues: int = 20) -> Dict[str, Any]:
++    """裁剪成可写入 manifest / HTTP 响应的 cplSnapshotValidation 摘要（保留必需字段）。"""
++    data = check if isinstance(check, dict) else {}
++    issues = list(data.get("issues") or [])
++    status = _clean_text(data.get("status")).upper()
++    if status not in {"PASSED", "FAILED", "UNVERIFIED", "NOT_APPLICABLE"}:
++        status = "NOT_APPLICABLE"
++    return {
++        "status": status,
++        "checked": bool(data.get("checked")) if status in {"PASSED", "FAILED"} else False,
++        "matched": int(data.get("matched") or 0),
++        "mismatched": int(data.get("mismatched") or 0),
++        "unverifiedCount": int(data.get("unverifiedCount") or 0),
++        "issues": issues[:max_issues],
++        "issueCount": len(issues),
++        "unit": data.get("unit") or {"snapshot": [], "cpl": {"x": "", "y": ""}},
++        "tolerance": data.get("tolerance") or {
++            "positionMm": COORD_TOLERANCE_MM, "rotationDeg": ROTATION_TOLERANCE_DEG,
++            "source": COORD_TOLERANCE_SOURCE,
++        },
++        "reason": str(data.get("reason") or ""),
++        "compared": int(data.get("compared") or 0),
++        "mismatchedDesignators": list(data.get("mismatchedDesignators") or []),
++        "ambiguousDesignators": list(data.get("ambiguousDesignators") or []),
++        "onlyInSnapshot": list(data.get("onlyInSnapshot") or []),
++        "onlyInCpl": list(data.get("onlyInCpl") or []),
++        "ignoredDesignators": list(data.get("ignoredDesignators") or []),
++        "coordinateBasis": data.get("coordinateBasis") or {"snapshot": {}, "cpl": {}},
++    }
++
++
++def snapshot_validation_brief(check: Dict[str, Any], *, max_items: int = 4) -> str:
++    """把 FAILED/UNVERIFIED 的坐标校验结果压成一句阻断/提示说明（报错与 finding 共用）。"""
++    issues = list(check.get("issues") or [])
++    errors = [i for i in issues if i.get("severity") == "error"] or issues
++    parts = [str(i.get("message") or "").strip() for i in errors[:max_items] if i.get("message")]
++    text = "；".join(parts)
++    if len(errors) > max_items:
++        text += f"（另有 {len(errors) - max_items} 项）"
++    return text
++
++
++def coordinate_mismatch_message(mismatch: Dict[str, Any], tolerance_mm: float = COORD_TOLERANCE_MM) -> str:
++    """兼容旧调用：把 position_mismatch 证据整理成中文说明。"""
++    pcb = mismatch.get("pcb") or {}
++    cpl = mismatch.get("cpl") or {}
++    ref = _clean_text(mismatch.get("designator")) or "（未知位号）"
++    return (
++        f"位号 {ref} 工程快照 PCB 坐标为 ({pcb.get('x')}, {pcb.get('y')}) {pcb.get('unit')}"
++        f" ≈ ({pcb.get('xMm')}, {pcb.get('yMm')}) mm，坐标文件为 ({cpl.get('x')}, {cpl.get('y')}) "
++        f"{cpl.get('xUnit') or ''} ≈ ({cpl.get('xMm')}, {cpl.get('yMm')}) mm，"
++        f"ΔX={mismatch.get('dxMm')} mm、ΔY={mismatch.get('dyMm')} mm，超过容差 {tolerance_mm:g} mm；"
++        "可能是工程里移动过器件但 CPL 未重新导出，或坐标文件来自旧版本。"
++    )
++
++
++def coordinate_check_summary(check: Optional[Dict[str, Any]], *, max_mismatches: int = 20) -> Dict[str, Any]:
++    """兼容旧命名：转调 snapshot_validation_summary。"""
++    return snapshot_validation_summary(check, max_issues=max_mismatches)
++
++
++def coordinate_mismatch_text(check: Dict[str, Any]) -> str:
++    """兼容旧命名：转调 snapshot_validation_brief。"""
++    return snapshot_validation_brief(check)
++
++
+ def _leading_prefix(designator: str) -> str:
+     match = re.match(r"^([A-Za-z]+)", designator or "")
+     return match.group(1).upper() if match else ""
+@@ -601,11 +1211,21 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
+             "在 EDA 导出时把 X、Y 统一为同一单位（mm 或 mil）后重新导出坐标文件。",
+         ))
+     for row in cpl.rows:
+-        if row.x is None or row.y is None:
++        # 任务 02：只要求“实际进入生产贴装”的位号 X/Y 完整；BOM 明确标为 DNP/选装/手焊/测试点结构件/
++        # 0 数量的非贴装器件不因缺坐标误阻断合法任务（它们已在上面给出对应 Warning/Info）。
++        role = roles.get(row.designator)
++        non_placed = (
++            row.designator in bom_by_ref
++            and role in {"dnp", "optional", "through_hole", "test_or_mechanical", "zero_qty"}
++        )
++        if (row.x is None or row.y is None) and not non_placed:
+             detail = getattr(row, "coord_error", "") or ""
+             issues.append(_issue(
+                 "Error", "invalid_coordinate", [row.designator],
+-                detail or f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
++                detail or (
++                    f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）；"
++                    "生产 CPL 要求 X、Y 同时存在且为有限合法数值（0/负数有效，空值不能当作 0）。"
++                ),
+                 "按原始导出核对这一行的 X/Y 数值与单位；修正或从 EDA 重新导出坐标文件。",
+                 row.source_row,
+             ))
+diff --git a/easybom/delivery.py b/easybom/delivery.py
+index db54f55..2311129 100644
+--- a/easybom/delivery.py
++++ b/easybom/delivery.py
+@@ -30,7 +30,7 @@ import re
+ import zipfile
+ 
+ from .consistency import check_consistency, consistency_html, parse_cpl, parse_cpl_bytes, parse_pcb_export
+-from .cpl import _normalize_unit
++from .cpl import _normalize_unit, classify_bom_item, snapshot_validation_brief, snapshot_validation_summary
+ from .model import BomItem
+ from .preflight import preflight_bom
+ from .pdf_report import build_preflight_pdf
+@@ -178,46 +178,82 @@ _FREE_TEXT_KEY_RE = re.compile(
+ )
+ _REMARK_PLACEHOLDER = "（内部备注已脱敏）"
+ 
++# 任务 05：字段级脱敏时受保护的生产物料字段。备注可能恰好等于正常 MPN、型号子串、
++# 阻容参数值（10k/100nF 等），无差别全局字符串替换会把交付包里的正常生产信息改坏。
++# 这些字段（及其列表元素）保持原样，只清洗自由文本/说明性字段。
++_REMARK_PROTECTED_KEYS = {
++    "designator", "designators", "ref", "refs", "reference", "referencedesignator",
++    "mpn", "manufacturer", "mfr", "manufacturerpartnumber",
++    "supplierpn", "supplierpartnumber", "lcsc", "lcscpart", "supplier",
++    "footprint", "package", "value", "category", "family", "assemblystatus",
++    "quantity", "quantityraw", "unitprice", "unit",
++    "expected", "actual", "required", "normalized", "raw", "parameter", "parameterkey",
++    "bomversion", "workingversionid", "versionid", "sha256", "hash",
++    "sourcebomhash", "sourcecataloghash", "verificationid", "auditid", "projectid",
++}
++
++
++def _remark_key_compact(key: Any) -> str:
++    return re.sub(r"[\s_\-./()（）\[\]]+", "", str(key or "").lower())
++
++
++def _is_remark_protected_key(key: Any) -> bool:
++    compact = _remark_key_compact(key)
++    return compact in _REMARK_PROTECTED_KEYS
++
+ 
+ def _remark_secrets(items: Sequence[BomItem]) -> List[str]:
+-    """收集 BOM 里的自由文本备注原文，用于对外包正文的整段替换。
++    """收集 BOM 自由文本备注原文（含 <6 字短备注、中文短备注与多物料相同备注）。
+ 
+-    只收集长度 >= 6 的备注：``10k``、``0603`` 这类短值本质是参数，
+-    若一并替换会把正常报告改花，反而掩盖真实信息。
++    这里不再按长度过滤：短备注只在“备注/说明/消息”等非生产字段中做边界匹配替换，
++    受保护的物料字段（型号、参数值、位号、封装等）不会被改动。
+     """
+     values: set[str] = set()
+     for it in items or []:
+         comment = _clean(getattr(it, "comment", ""))
+-        if len(comment) >= 6:
++        if comment:
+             values.add(comment)
+         raw = getattr(it, "raw", None) or {}
+         for key, val in raw.items():
+             if _FREE_TEXT_KEY_RE.search(str(key)):
+                 text = _clean(val)
+-                if len(text) >= 6:
++                if text:
+                     values.add(text)
+     # 长的先替换，避免短串先命中把长串切碎
+     return sorted(values, key=len, reverse=True)
+ 
+ 
+ def _scrub_remarks(value: Any, secrets: Sequence[str]) -> str:
++    """在非生产字段文本中按 token 边界替换备注原文。
++
++    边界约束避免把备注 ``RC0603`` 命中到正常型号 ``RC0603-10K`` 中间；完整出现
++    的备注原文仍会替换为占位符。中文短备注在引号/标点/空格分隔处同样可替换。
++    """
+     text = str(value if value is not None else "")
+     for secret in secrets:
+-        if secret and secret in text:
+-            text = text.replace(secret, _REMARK_PLACEHOLDER)
++        if not secret:
++            continue
++        pattern = re.compile(
++            r"(?<![A-Za-z0-9_\-])" + re.escape(secret) + r"(?![A-Za-z0-9_\-])"
++        )
++        text = pattern.sub(_REMARK_PLACEHOLDER, text)
+     return text
+ 
+ 
+-def _scrub_remarks_tree(node: Any, secrets: Sequence[str]) -> Any:
+-    """递归把结构化数据里出现的备注原文替换为占位符（对外生产包专用）。"""
++def _scrub_remarks_tree(node: Any, secrets: Sequence[str], *, protect: bool = False) -> Any:
++    """字段级备注脱敏：递归清洗非受保护字段，正常生产参数字段保持原样。"""
+     if not secrets:
+         return node
+     if isinstance(node, dict):
+-        return {k: _scrub_remarks_tree(v, secrets) for k, v in node.items()}
++        out: Dict[str, Any] = {}
++        for k, v in node.items():
++            child_protect = _is_remark_protected_key(k)
++            out[k] = _scrub_remarks_tree(v, secrets, protect=child_protect)
++        return out
+     if isinstance(node, list):
+-        return [_scrub_remarks_tree(v, secrets) for v in node]
++        return [_scrub_remarks_tree(v, secrets, protect=protect) for v in node]
+     if isinstance(node, str):
+-        return _scrub_remarks(node, secrets)
++        return node if protect else _scrub_remarks(node, secrets)
+     return node
+ 
+ 
+@@ -380,9 +416,17 @@ def _cpl_bytes(cpl: Any) -> Optional[bytes]:
+     return _csv_bytes(headers, out_rows)
+ 
+ 
+-def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
+-    """导出后回读 CPL，逐项核对位号/坐标/层别/角度/封装，防止静默丢字段。"""
++def _validate_cpl_export(original: Any, exported: bytes,
++                         excluded_designators: Optional[set] = None) -> Dict[str, Any]:
++    """导出后回读 CPL，逐项核对位号/坐标/层别/角度/封装，防止静默丢字段。
++
++    v0.6.7 第四轮评审任务 02：凡进入生产 CPL 的记录，X 和 Y 必须同时存在且为有限合法数值。
++    0、负数、小数都是合法值；空值不能当作 0；单轴空、双轴空、非法文本一律阻断。
++    ``excluded_designators`` 是 BOM 中明确标为 DNP/选装/手焊/结构件的位号：
++    它们本来就不参与贴装，不因缺少坐标误阻断合法任务；但若给出了坐标仍按正常一致性核对。
++    """
+     errors: List[str] = []
++    excluded = {_clean(x).upper() for x in (excluded_designators or set()) if _clean(x)}
+     original_rows = list(getattr(original, "rows", None) or [])
+     try:
+         parsed = parse_cpl_bytes(exported, "CPL.csv")
+@@ -406,20 +450,38 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
+         if _clean(getattr(dst, "designator", "")) != ref:
+             errors.append(f"第 {idx} 行位号不一致：{ref} -> {getattr(dst, 'designator', '')}")
+             continue
+-        # 任务 A：坐标格式非法（coord_error）或 X/Y 只解析出一半时，绝不能带着这份坐标进入生产交付包。
+-        # 整行 X/Y 都为空按旧行为保留导出（一致性检查已报 invalid_coordinate），
+-        # 但“写了一个值却解析不出来”属于静默风险，必须阻断。
++        # 任务 02：生产 CPL 强制坐标完整性。此前“整行 X/Y 都为空”被保留导出（只靠一致性检查报错），
++    # 现改为：只要不是 BOM 明确排除的 DNP/非贴装位号，X/Y 任一为空/非法/单轴缺失都阻断；
++    # 0、负数、小数是合法坐标，不在此阻断。
+         src_x = getattr(src, "x", None)
+         src_y = getattr(src, "y", None)
+         coord_error = str(getattr(src, "coord_error", "") or "")
+-        if coord_error or ((src_x is None) != (src_y is None)):
+-            detail = coord_error or "X/Y 只解析出一个坐标"
++        is_excluded = ref.upper() in excluded
++        axis_missing = []
++        if src_x is None:
++            axis_missing.append("X")
++        if src_y is None:
++            axis_missing.append("Y")
++        if not is_excluded and (coord_error or axis_missing):
++            if coord_error:
++                detail = coord_error
++            elif len(axis_missing) == 2:
++                detail = "X 和 Y 都为空（空值不能当作 0）"
++            else:
++                detail = f"{axis_missing[0]} 轴为空（生产 CPL 要求 X、Y 同时存在）"
+             errors.append(f"{ref} 的坐标不完整，不能生成生产 CPL：{detail}")
+             continue
++        if not is_excluded:
++            for axis_name, val in (("X", src_x), ("Y", src_y)):
++                if isinstance(val, float) and not (val == val and abs(val) != float("inf")):
++                    errors.append(f"{ref} 的 {axis_name} 坐标不是有限合法数值：{val!r}")
+         if not _close(getattr(src, "x", None), getattr(dst, "x", None)):
+             errors.append(f"{ref} 的 X 坐标不一致")
+         if not _close(getattr(src, "y", None), getattr(dst, "y", None)):
+             errors.append(f"{ref} 的 Y 坐标不一致")
++        if not is_excluded and (getattr(dst, "x", None) is None or getattr(dst, "y", None) is None
++                                or getattr(dst, "coord_error", "")):
++            errors.append(f"{ref} 导出回读后 X/Y 坐标缺失或非法（导出不能丢坐标）")
+         if _clean(getattr(src, "layer", "")) != _clean(getattr(dst, "layer", "")):
+             errors.append(f"{ref} 的层别不一致")
+         if not _close(getattr(src, "rotation", None), getattr(dst, "rotation", None)):
+@@ -789,6 +851,9 @@ def build_delivery_zip(
+     if remark_secrets:
+         report_preflight = _scrub_remarks_tree(report_preflight, remark_secrets)
+     report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
++    if remark_secrets:
++        # 任务 05：参数证据也按字段级脱敏，但 mpn/expected/actual/value 等正常生产字段受保护
++        report_verify = _scrub_remarks_tree(report_verify, remark_secrets)
+     # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息与备注原文
+     audit_issues_report = audit_issues if mode == "internal" else [
+         _dataclass_replace(
+@@ -817,15 +882,30 @@ def build_delivery_zip(
+     files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(report_items)
+ 
+     # 02_贴片装配
++    # 任务 02：BOM 明确排除的非 SMT 位号（DNP/选装/手焊/测试点结构件/0 数量）不因缺坐标误阻断；
++    # 其余应贴 SMT 位号进入生产 CPL 时 X/Y 必须同时存在且为有限合法数值。
++    excluded_designators = {
++        str(ref).upper()
++        for it in items_list if classify_bom_item(it) != "smt"
++        for ref in (it.designators or [])
++    }
+     cpl_bytes = _cpl_bytes(cpl)
+     cpl_validation: Dict[str, Any] = {"present": cpl is not None, "ok": True, "errors": []}
++    snapshot_validation = consistency_result.get("cplSnapshotValidation") or snapshot_validation_summary({})
+     if cpl_bytes is not None:
+-        cpl_validation = _validate_cpl_export(cpl, cpl_bytes)
++        cpl_validation = _validate_cpl_export(cpl, cpl_bytes, excluded_designators=excluded_designators)
+         if not cpl_validation.get("ok"):
+             raise ValueError(
+                 "CPL 导出回读校验失败，不能将交付包标记为完整成功：" +
+                 "；".join(cpl_validation.get("errors") or [])
+             )
++        # 任务 01：明确发现旧 CPL 与当前工程快照坐标/旋转不一致时，阻止它作为生产资料交付
++        if str(snapshot_validation.get("status") or "") == "FAILED":
++            raise ValueError(
++                "CPL 与工程快照坐标一致性校验失败（cplSnapshotValidation=FAILED），"
++                "旧坐标不能作为生产资料交付：" + snapshot_validation_brief(snapshot_validation)
++                + "；请在 EDA 中重新导出当前工程的 CPL 后再重新预检与打包。"
++            )
+     files["02_贴片装配/装配差异.csv"] = _csv_bytes(
+         ["级别", "规则", "位号", "说明", "建议"],
+         _consistency_issue_rows(report_consistency, cpl_only=True),
+@@ -878,6 +958,8 @@ def build_delivery_zip(
+         change_record = _build_fix_record_preview(items_list, raw_audit_issues, bom_name)
+     if mode == "production":
+         change_record = _scrub_sensitive_text_tree(_strip_sensitive_fields(change_record))
++        if remark_secrets:
++            change_record = _scrub_remarks_tree(change_record, remark_secrets)
+     files["05_工程变更/修复记录.json"] = json.dumps(change_record, ensure_ascii=False, indent=2).encode("utf-8")
+     files["05_工程变更/变更摘要.csv"] = _change_summary_csv(change_record)
+     files["05_工程变更/版本对比报告.html"] = _diff_report_html(
+@@ -896,6 +978,8 @@ def build_delivery_zip(
+         "consistencyCounts": consistency_result.get("counts") or {},
+         "consistencyStatus": (consistency_result.get("conclusion") or {}).get("status") or "",
+         "consistencyFailedRules": [r.get("rule") for r in consistency_result.get("failedRules") or []],
++        # 任务 01：独立记录 CPL↔快照坐标校验结果（PASSED / FAILED / UNVERIFIED / NOT_APPLICABLE）
++        "cplSnapshotValidation": snapshot_validation,
+         "verification": {
+             "available": verify_result is not None,
+             "verificationId": (verify_result or {}).get("verificationId", "") if verify_result else "",
+@@ -993,6 +1077,8 @@ def build_delivery_zip(
+         },
+         "files": file_entries,
+         "cplValidation": cpl_validation,
++        # 任务 01：与 cplValidation（导出回读）并列的独立快照坐标校验结果，不混用布尔语义
++        "cplSnapshotValidation": snapshot_validation,
+         "bomVersion": dict(bom_version or preflight.get("bomVersion") or {}),
+         "excludedForProduction": sorted([
+             "03_采购/参考价格明细.csv",
+@@ -1263,6 +1349,19 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
+                 errors.append("04_审计报告/综合审计报告.pdf 内容过小，可能未正确生成")
+ 
+         # 交付包若包含 CPL，必须能从文件本身确认坐标单位；不能只信 manifest 里的 ok 布尔值。
++        # 任务 02：同时逐行重新解析包内 CPL，核对每条实际进入生产的记录 X/Y 是否完整合法。
++        # 明确列入 01_BOM/DNP及选装清单.csv 的位号属于不贴装器件，不因缺坐标误报。
++        excluded_refs: set = set()
++        if "01_BOM/DNP及选装清单.csv" in seen:
++            try:
++                dnp_text = read_rel("01_BOM/DNP及选装清单.csv").decode("utf-8-sig", "ignore")
++                for row in csv.DictReader(io.StringIO(dnp_text)):
++                    raw_refs = _clean(row.get("位号") or row.get("designators") or "")
++                    for part in re.split(r"[\s,，、;；]+", raw_refs):
++                        if part.strip():
++                            excluded_refs.add(part.strip().upper())
++            except Exception:
++                pass
+         cpl_rel = next((n for n in sorted(seen) if n.endswith("02_贴片装配/CPL.csv")), "")
+         if cpl_rel:
+             try:
+@@ -1277,9 +1376,45 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
+                         f"交付包 CPL 两轴单位不一致：{cpl_rel} -> "
+                         + (getattr(parsed_pkg_cpl, "unit_message", "") or "X/Y 单位不同")
+                     )
++                # 任务 02：X/Y 必须同时存在且为有限合法数值；0/负数/小数合法，空值不能当 0
++                for row in parsed_pkg_cpl.rows:
++                    ref = _clean(getattr(row, "designator", ""))
++                    if ref.upper() in excluded_refs:
++                        continue
++                    axis_missing = []
++                    if row.x is None:
++                        axis_missing.append("X")
++                    if row.y is None:
++                        axis_missing.append("Y")
++                    coord_error = _clean(getattr(row, "coord_error", ""))
++                    if coord_error or axis_missing:
++                        detail = coord_error or (
++                            "X 和 Y 都为空" if len(axis_missing) == 2 else f"{axis_missing[0]} 轴为空"
++                        )
++                        errors.append(
++                            f"交付包 CPL 第 {row.source_row} 行 {ref} 坐标不完整或非法：{detail}"
++                            "（生产 CPL 要求 X、Y 同时存在且为有限合法数值，空值不能当 0）"
++                        )
+             except Exception as exc:
+                 errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")
+ 
++        # 任务 01：包内 manifest 声明的快照↔CPL 坐标一致性结果不得是 FAILED（UNVERIFIED 如实保留）
++        snap_val = manifest.get("cplSnapshotValidation")
++        if isinstance(snap_val, dict):
++            snap_status = str(snap_val.get("status") or "").upper()
++            result["cplSnapshotValidation"] = {
++                "status": snap_status,
++                "checked": bool(snap_val.get("checked")),
++                "matched": snap_val.get("matched"),
++                "mismatched": snap_val.get("mismatched"),
++                "reason": snap_val.get("reason") or "",
++            }
++            if snap_status == "FAILED":
++                errors.append(
++                    "CPL 与工程快照坐标一致性校验未通过（cplSnapshotValidation=FAILED）："
++                    + snapshot_validation_brief(snap_val)
++                )
++
+         # 对外生产交付包脱敏校验：既看文件名，也看实际 JSON/CSV 内容
+         if mode == "production":
+             for n in sorted(seen):
+diff --git a/easybom/instances.py b/easybom/instances.py
+index d0215b2..f319c1e 100644
+--- a/easybom/instances.py
++++ b/easybom/instances.py
+@@ -183,6 +183,45 @@ def _layer_label(value: Any) -> str:
+     return text
+ 
+ 
++# v0.6.7 补强：PCB 坐标单位归一（与 cpl._UNIT_ALIASES 保持同一套写法）。
++# 快照只有在明确声明单位（如 tools/export_project_snapshot.js 的 pcb.unit = "mil"）时
++# 才参与 CPL 坐标比对；不认识或未声明一律视为空串，不做默认猜测。
++_PCB_UNIT_ALIASES = {"mm": "mm", "mil": "mil", "in": "in", "inch": "in", "inches": "in"}
++
++
++def _pcb_coord_unit(value: Any) -> str:
++    return _PCB_UNIT_ALIASES.get(_clean(value).lower(), "")
++
++
++# v0.6.7 第四轮评审任务 01：坐标基准语义归一表。只接受明确写出的约定，
++# 任何缺失/未知字段保持空串（由 CPL 坐标比对判 UNVERIFIED），不隐式补默认值。
++_COORD_VALUE_ALIASES = {
++    "system": {"cartesian-2d": "cartesian-2d", "cartesian": "cartesian-2d"},
++    "frame": {"board-absolute": "board-absolute", "absolute": "board-absolute", "board_absolute": "board-absolute"},
++    "origin": {"board-origin": "board-origin", "board_origin": "board-origin"},
++    "yAxis": {"up": "up", "y-up": "up"},
++    "rotationUnit": {"deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg"},
++    "rotationDirection": {"ccw": "ccw", "counterclockwise": "ccw", "counter-clockwise": "ccw"},
++    "rotationConvention": {"mod360": "mod360", "mod-360": "mod360", "0-360": "mod360"},
++    "layerConvention": {"top-bottom": "top-bottom", "topbottom": "top-bottom", "top/bottom": "top-bottom"},
++}
++
++
++def _canonical_coordinate(raw_coord: Any, fallback_unit: Any = "") -> Dict[str, str]:
++    """把快照里的 PCB 坐标基准声明归一；缺失字段留空串，不做默认猜测。"""
++    coord = raw_coord if isinstance(raw_coord, dict) else {}
++    out: Dict[str, str] = {}
++    for key, aliases in _COORD_VALUE_ALIASES.items():
++        out[key] = aliases.get(_clean(coord.get(key)).lower(), "")
++    out["unit"] = _pcb_coord_unit(coord.get("unit") or fallback_unit)
++    out["unitSource"] = _clean(coord.get("unitSource") or coord.get("unit_source") or "")
++    return out
++
++
++def _empty_coordinate() -> Dict[str, str]:
++    return {key: "" for key in list(_COORD_VALUE_ALIASES) + ["unit", "unitSource"]}
++
++
+ def _normalize_component(comp: Any, *, kind: str, board: str = "", page: str = "",
+                          sheet_id: str = "", doc_id: str = "") -> Optional[Dict[str, Any]]:
+     """把页面采集 / CLI 导出的单个器件统一成快照内部结构。"""
+@@ -234,7 +273,9 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+     输出结构：
+     ``{schemaVersion, projectId, projectName, variant, revision, generatedAt, source,
+        boards: [{boardId, name, pages: [{sheetId, name, uuid, components}],
+-                  pcb: {docId, name, uuid, components}}], digest}``
++                  pcb: {docId, name, uuid, unit, components}}], digest}``
++    ``pcb.unit`` 为快照声明的 PCB 坐标单位（mm/mil/in），用于 CPL 坐标↔快照坐标校验；
++    未声明时为空串，不做默认猜测。
+     """
+     data: Dict[str, Any] = {}
+     if isinstance(raw, list):
+@@ -279,6 +320,11 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+                 pages_out.append({"sheetId": sheet_id, "name": page_name, "uuid": page_uuid,
+                                   "components": comps})
+             pcb_raw = board.get("pcb") if isinstance(board.get("pcb"), dict) else {}
++            # 快照 PCB 坐标单位声明（mm/mil/in）与坐标基准语义；未声明为空串/空字段，比对时判 UNVERIFIED
++            pcb_coordinate = _canonical_coordinate(
++                pcb_raw.get("coordinate"),
++                pcb_raw.get("unit") or pcb_raw.get("pcbUnit") or pcb_raw.get("coordUnit") or board.get("pcbUnit"),
++            )
+             pcb_comps = []
+             for comp in pcb_raw.get("components") or board.get("pcbComponents") or []:
+                 norm = _normalize_component(comp, kind="pcb", board=board_name,
+@@ -294,6 +340,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+                     "docId": _clean(pcb_raw.get("docId") or pcb_raw.get("uuid") or ""),
+                     "name": _clean(pcb_raw.get("name") or board.get("pcbName") or "PCB"),
+                     "uuid": _clean(pcb_raw.get("uuid") or ""),
++                    "unit": pcb_coordinate.get("unit", ""),
++                    "coordinate": pcb_coordinate,
+                     "components": pcb_comps,
+                 },
+             })
+@@ -309,7 +357,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+                 idx = len(board_map) + 1
+                 board_map[name] = {
+                     "boardId": f"BOARD-{idx:02d}", "name": name, "pages": [],
+-                    "pcb": {"docId": f"PCB-{idx:02d}", "name": f"{name} PCB", "uuid": "", "components": []},
++                    "pcb": {"docId": f"PCB-{idx:02d}", "name": f"{name} PCB", "uuid": "", "unit": "",
++                            "coordinate": _empty_coordinate(), "components": []},
+                 }
+             return board_map[name]
+ 
+@@ -324,6 +373,11 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+                                             doc_id=_clean(comp.get("docUuid") or board["pcb"].get("uuid")))
+                 if norm:
+                     board["pcb"]["components"].append(norm)
++                    # 平铺结构里若元件自带单位声明，回填到所在板的 pcb.unit
++                    unit = _pcb_coord_unit(comp.get("unit") or comp.get("pcbUnit") or comp.get("coordUnit"))
++                    if unit and not board["pcb"].get("unit"):
++                        board["pcb"]["unit"] = unit
++                        board["pcb"]["coordinate"]["unit"] = unit
+             else:
+                 page_name = _clean(comp.get("page") or comp.get("pageName") or "主图页")
+                 page = next((p for p in board["pages"] if p["name"] == page_name), None)
+@@ -342,6 +396,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
+             if existing:
+                 existing["pages"].extend(board["pages"])
+                 existing["pcb"]["components"].extend(board["pcb"]["components"])
++                if not existing["pcb"].get("unit") and board["pcb"].get("unit"):
++                    existing["pcb"]["unit"] = board["pcb"]["unit"]
+             else:
+                 boards_out.append(board)
+ 
+diff --git a/easybom/preflight.py b/easybom/preflight.py
+index 9c6abbe..1d013e8 100644
+--- a/easybom/preflight.py
++++ b/easybom/preflight.py
+@@ -1310,7 +1310,10 @@ def preflight_bom(
+             "issueCount": len(consistency.get("issues") or []),
+             "sources": consistency.get("sources") or {},
+             "matrix": consistency.get("matrix") or [],
++            "cplSnapshotValidation": consistency.get("cplSnapshotValidation") or {},
+         },
++        # 任务 01：把独立的快照↔CPL 坐标校验结果透出到预检结果，避免只存在于规则深处
++        "cplSnapshotValidation": consistency.get("cplSnapshotValidation") or {},
+         "procurement": {
+             "available": verify_result is not None,
+             "verificationId": (verify_result or {}).get("verificationId", ""),
+diff --git a/easybom/server.py b/easybom/server.py
+index 3bb2593..de5c615 100644
+--- a/easybom/server.py
++++ b/easybom/server.py
+@@ -322,6 +322,39 @@ def _text_bom_hash(text: str) -> str:
+     return hashlib.sha256(str(text or "").strip().encode("utf-8")).hexdigest()[:16]
+ 
+ 
++def _items_content_hash(items: Any) -> str:
++    """v0.6.7 第四轮评审任务 04：基于有效 BOM 字段的内容摘要。
++
++    旧 ``_items_source_hash`` 在解析后优先哈希原始 ``raw`` 行，而数量规范化修复
++    （``2 个`` → ``2``）不改 raw 行，导致修复前后来源哈希可能相同；旧 bomText 会借
++    这个哈希被当成当前工作版本。这里改为哈希真正参与下游计算/导出的字段，并把
++    ``quantity_raw`` 纳入，确保“2 个”和“2”不会被当成同一份有效版本的文本。
++    """
++    rows: List[Dict[str, Any]] = []
++    for it in items or []:
++        qty = getattr(it, "quantity", None)
++        try:
++            qty_val = None if qty is None else float(qty)
++        except (TypeError, ValueError):
++            qty_val = None
++        rows.append({
++            "designators": [str(d).strip().upper() for d in (getattr(it, "designators", None) or [])],
++            "comment": str(getattr(it, "comment", "") or "").strip(),
++            "value": str(getattr(it, "value", "") or "").strip(),
++            "footprint": str(getattr(it, "footprint", "") or "").strip(),
++            "manufacturer": str(getattr(it, "manufacturer", "") or "").strip(),
++            "mpn": str(getattr(it, "mpn", "") or "").strip(),
++            "supplier_pn": str(getattr(it, "supplier_pn", "") or "").strip(),
++            "quantity": qty_val,
++            "quantity_raw": str(getattr(it, "quantity_raw", "") or "").strip(),
++            "category": str(getattr(it, "category", "") or "").strip(),
++            "assembly_status": str(getattr(it, "assembly_status", "") or "").strip().lower(),
++            "alternative": str(getattr(it, "alternative", "") or "").strip(),
++        })
++    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, default=str)
++    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
++
++
+ def _make_version_meta(items: Any, csv_text: str, kind: str, *,
+                        parent_version_id: str = "", source: str = "",
+                        record_id: str = "") -> Dict[str, Any]:
+@@ -398,6 +431,13 @@ def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Opt
+             if not vid or entry.get("verificationInvalidated"):
+                 return None
+             result = _VERIFY_RESULTS.get(vid)
++            if not isinstance(result, dict):
++                return None
++            # 任务 03/04：latest 只返回未被标 stale、仍绑定当前工作版本的结果
++            if result.get("stale") is True or result.get("registeredAsCurrent") is False:
++                return None
++            if str(result.get("workingVersionId") or "") != str(entry.get("workingVersion", {}).get("versionId") or ""):
++                return None
+             return result if _verification_belongs_to_session(result, entry) else None
+         vid = _VERIFY_LATEST.get(scope, "")
+         return _VERIFY_RESULTS.get(vid) if vid else None
+@@ -449,6 +489,9 @@ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any,
+     """
+     if not isinstance(verify_result, dict):
+         return False
++    # 任务 03：被登记流程明确标为 stale / 未登记为当前有效结果的，不得再作为当前证据
++    if verify_result.get("stale") is True or verify_result.get("registeredAsCurrent") is False:
++        return False
+     if entry is not None and not _verification_belongs_to_session(verify_result, entry):
+         return False
+     bound_version = str(verify_result.get("workingVersionId") or "")
+@@ -463,7 +506,13 @@ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any,
+     if source_hash == _items_source_hash(items):
+         return True
+     if text and source_hash == _text_bom_hash(text):
+-        return True
++        # 任务 04：文本哈希命中还不够，文本解析后的有效 BOM 内容必须与 items 一致，
++        # 防止只改数量写法（raw 来源哈希相同）的旧文本借哈希通过
++        try:
++            parsed = _parse_items_from_text(text, "BOM.csv")
++        except Exception:
++            return False
++        return _items_content_hash(parsed) == _items_content_hash(items)
+     return False
+ 
+ 
+@@ -958,13 +1007,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+     """
+     from .verify import ParameterCatalog, verify_items
+ 
+-    with _LOCK:
+-        entry = _active_entry()
+-        session_items = list((entry or {}).get("items") or [])
+-        session_name = (entry or {}).get("name") or "当前BOM.csv"
+-        scope = _verification_scope()
+-        working_version_id = _entry_version_id(entry)
+-        session_snapshot = (entry or {}).get("projectSnapshot")
++    # 任务 03：整次请求只取一次会话/版本/物料/快照依据，后续不得再分别取第二份可能已变化的状态
++    basis_ctx = _verification_session_ctx()
++    entry = basis_ctx["entry"]
++    session_items = list(basis_ctx["items"])
++    session_name = basis_ctx["name"] or "当前BOM.csv"
++    scope = basis_ctx["scope"]
++    working_version_id = basis_ctx["versionId"]
++    session_snapshot = basis_ctx.get("snapshot")
+ 
+     bom_text = str(req.get("bomText") or "").strip()
+     bom_name = str(req.get("bomName") or req.get("name") or session_name)
+@@ -1012,6 +1062,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+     verify_result: Optional[Dict[str, Any]] = None
+     # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
+     verify_fresh = False
++    verification_stale_ignored = False
+     verification_id_req = str(req.get("verificationId") or "").strip()
+     if verification_id_req:
+         with _LOCK:
+@@ -1031,8 +1082,8 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
+         params = req.get("params")
+-        # 任务 B：计算前固定会话/版本快照，计算完成后在锁内复核再登记（与 /api/verify 同一路径）
+-        verify_ctx = _verification_session_ctx()
++        # 任务 03：与请求开头同一份 basis_ctx 固定会话/版本快照，不在计算前另取新的会话状态
++        verify_ctx = basis_ctx
+         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
+         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+         bind_verify = verify_ctx["entry"] is not None and (
+@@ -1041,7 +1092,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+         if bind_verify:
+             verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
+         verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
+-        verify_fresh = True
++        # 任务 03：verify_fresh 只表示现场新算；登记时若发现计算期间版本/快照变化，
++        # registeredAsCurrent=False 的结果不得当作当前会话有效证据
++        if bind_verify and not verify_result.get("registeredAsCurrent"):
++            verify_result = None
++            verification_stale_ignored = True
++        else:
++            verification_stale_ignored = False
++            verify_fresh = True
+     elif isinstance(req.get("catalog"), (dict, list)):
+         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
+         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+@@ -1050,7 +1108,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+             verify_result["workingVersionId"] = working_version_id
+         verify_fresh = True
+     if verify_result is not None and not verify_fresh and not _verify_matches_current(
+-        verify_result, items, bom_text,
++        verify_result, items, bom_text or str(basis_ctx.get("text") or ""),
+         working_version_id=working_version_id,
+         entry=entry,
+         require_version_binding=entry is not None,
+@@ -1068,9 +1126,17 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+     )
+     result["auditId"] = (entry or {}).get("auditId", "")
+     result["verificationId"] = (verify_result or {}).get("verificationId", "")
++    if verification_stale_ignored:
++        result["verificationStaleIgnored"] = True
+     with _LOCK:
+         if entry is not None:
+-            entry["consistencyResult"] = result
++            # 任务 03：仅当会话/版本/快照仍与本次请求开始时一致，才写入 latest 一致性结果
++            basis_ok, basis_reason = _basis_still_current(basis_ctx)
++            if basis_ok:
++                entry["consistencyResult"] = result
++            else:
++                result["staleDuringCheck"] = True
++                result["staleDuringCheckReason"] = basis_reason
+     return result
+ 
+ 
+@@ -1089,18 +1155,20 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+     from .verify import ParameterCatalog, verify_items
+ 
+     with _LOCK:
+-        entry = _active_entry()
+-        session_items = list((entry or {}).get("items") or [])
+-        session_name = (entry or {}).get("name") or "当前BOM.csv"
+-        scope = _verification_scope()
+-        session_snapshot = (entry or {}).get("projectSnapshot")
++        # 任务 03：整次预检只取一次会话/版本/物料/快照依据（含深拷贝物料），后续统一使用 basis_ctx
++        basis_ctx = _verification_session_ctx()
++        entry = basis_ctx["entry"]
++        session_items = list(basis_ctx["items"])
++        session_name = basis_ctx["name"] or "当前BOM.csv"
++        scope = basis_ctx["scope"]
++        session_snapshot = basis_ctx.get("snapshot")
+         raw_session_supply = dict((entry or {}).get("supply") or {})
+         session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
+         rule_pack = (entry or {}).get("rule_pack") or ""
+         session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
+         session_fix_record = _effective_change_record(entry)
+-        session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
+-        working_version_id = _entry_version_id(entry)
++        session_version = dict(basis_ctx.get("versionMeta") or {})
++        working_version_id = basis_ctx["versionId"]
+         session_context = dict((entry or {}).get("context") or {}) if entry is not None else {}
+         session_audit_id = str((entry or {}).get("auditId") or "") if entry is not None else ""
+         session_stale = bool((entry or {}).get("stale")) if entry is not None else False
+@@ -1153,6 +1221,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+     verify_result: Optional[Dict[str, Any]] = None
+     # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
+     verify_fresh = False
++    tried_latest_verify = False
++    verification_stale_ignored = False
+     verification_id_req = str(req.get("verificationId") or "").strip()
+     catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
+     if isinstance(catalog_b64, str) and catalog_b64:
+@@ -1161,8 +1231,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+         except Exception as exc:
+             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
+-        # 任务 B：与 /api/verify 使用同一套“先固定会话/版本、再复核登记”的路径
+-        verify_ctx = _verification_session_ctx()
++        # 任务 03：与请求开头同一份 basis_ctx 固定会话/版本快照，不在计算前另取新的会话状态
++        verify_ctx = basis_ctx
+         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+         bind_verify = verify_ctx["entry"] is not None and (
+@@ -1171,26 +1241,42 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+         if bind_verify:
+             verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
+         verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
+-        verify_fresh = True
++        # 任务 03：verify_fresh 仅表示现场新算；若登记结果显示计算期间版本/快照已变化，
++        # 该结果不得作为当前有效证据进入预检采购结论
++        if bind_verify and not verify_result.get("registeredAsCurrent"):
++            verify_result = None
++            verification_stale_ignored = True
++            verify_fresh = False
++        else:
++            verification_stale_ignored = False
++            verify_fresh = True
+     elif verification_id_req:
+         with _LOCK:
+             verify_result = _VERIFY_RESULTS.get(verification_id_req)
+         if verify_result is None:
+             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
+     elif req.get("useLatestVerify", True) is not False:
++        tried_latest_verify = True
+         verify_result = _latest_verification_for(entry, scope)
+     # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用。
+     # 任务 C/D：复用结果还必须属于当前审计会话，并绑定当前工作版本；无法确认版本关联的
+     # 历史结果不作为生产交付证据（现场计算的结果不受此限）。
+     if verify_result is not None and not verify_fresh and not _verify_matches_current(
+-        verify_result, items, bom_text,
++        verify_result, items, bom_text or str(basis_ctx.get("text") or ""),
+         working_version_id=working_version_id,
+         entry=entry,
+         require_version_binding=entry is not None,
+     ):
+         verify_result = None
+         verification_stale_ignored = True
+-    else:
++    elif (
++        verify_result is None and tried_latest_verify and not verify_fresh
++        and entry is not None and str(entry.get("lastVerificationId") or "").strip()
++    ):
++        # 会话指向的最近核对结果存在但已被判定失效（版本/来源哈希不匹配或未绑定当前会话）
++        verification_stale_ignored = True
++    elif not verification_stale_ignored:
++        # 保留上方 catalogFileBase64 分支中“登记时发现版本变化”的 stale 标记
+         verification_stale_ignored = False
+ 
+     # 供应链结果：请求可显式传入，否则复用当前审计会话的查询结果（不主动联网）
+@@ -1283,7 +1369,26 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+                     }
+     with _LOCK:
+         if entry is not None:
+-            entry["preflightResult"] = result
++            # 任务 03：保存 latest 预检结果前，复核会话/工作版本/工程快照仍与开始检查时一致；
++            # 且请求若携带 bomText，必须确认为当前工作版本，旧文本的预检不得覆盖当前 latest。
++            basis_ok, basis_reason = _basis_still_current(basis_ctx)
++            request_matches_session = (not bom_text) or _text_matches_session(basis_ctx, bom_text, bom_name)
++            # 兼容旧流程：会话因工程快照发生“影响 BOM”的变更而 stale 时，显式提交与最新快照
++            # 完全一致的新 BOM 文本可作为本次预检/打包依据（旧 BOM 仍会因 projectStale 被阻断；
++            # 任务 04 的“修复后旧文本”场景 stale_context 不成立，不会走此分支）。
++            request_matches_snapshot = (
++                not request_matches_session
++                and bool(bom_text)
++                and stale_context
++                and isinstance(snapshot, dict)
++                and bool(snapshot.get("boards"))
++                and not _bom_snapshot_mismatches(items, snapshot)
++            )
++            if basis_ok and (request_matches_session or request_matches_snapshot):
++                entry["preflightResult"] = result
++            else:
++                result["staleDuringCheck"] = True
++                result["staleDuringCheckReason"] = basis_reason or "请求携带的 BOM 文本不是当前工作版本"
+     return result
+ 
+ 
+@@ -1300,7 +1405,20 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
+     """
+     from .delivery import build_delivery_zip
+ 
++    # 任务 03：打包全过程绑定同一份会话/版本/快照依据；预检后、读取状态、生成交付包前后都复核
++    package_basis_ctx = _verification_session_ctx()
+     result = run_preflight_check(req)
++    if result.get("staleDuringCheck"):
++        raise ValueError(
++            "预检未绑定到当前会话工作版本（"
++            + str(result.get("staleDuringCheckReason") or "会话或版本已变化")
++            + "），不能生成交付包；请刷新或重新审计、预检后再打包"
++        )
++    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
++    if not basis_ok:
++        raise ValueError(
++            "预检期间项目状态已变化（" + basis_reason + "），预检结果已过期，不能生成交付包；请重新预检后再打包"
++        )
+     # v0.6.7 二次复核修复：旧 BOM 经预检/打包入口绕过 stale 时不得生成交付包。
+     # 必须在 build_delivery_zip 之前阻断，避免旧 BOM 进入任何交付流程。
+     if result.get("projectStale"):
+@@ -1311,6 +1429,11 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
+             "请先重新核对并使用最新 BOM" + detail
+         )
+     with _LOCK:
++        basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
++        if not basis_ok:
++            raise ValueError(
++                "读取打包材料前项目状态已变化（" + basis_reason + "），已取消打包；请重新预检后再打包"
++            )
+         entry = _active_entry()
+         session_items = list((entry or {}).get("items") or [])
+         session_text = str((entry or {}).get("text") or "")
+@@ -1373,6 +1496,15 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
+     if vid:
+         with _LOCK:
+             verify_result = _VERIFY_RESULTS.get(vid)
++            current_entry = _active_entry()
++            # 任务 03/04：交付包只能引用绑定当前会话/当前工作版本、仍未过期的参数核对结果
++            if verify_result is not None and current_entry is not None and not _verify_matches_current(
++                verify_result, items, bom_text_req or session_text,
++                working_version_id=_entry_version_id(current_entry),
++                entry=current_entry,
++                require_version_binding=True,
++            ):
++                verify_result = None
+ 
+     supply = req.get("supply") if isinstance(req.get("supply"), dict) else None
+     if supply is None and session_supply.get("enabled"):
+@@ -1396,6 +1528,11 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
+         fix_record = session_fix_record
+     else:
+         fix_record = None
++    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
++    if not basis_ok:
++        raise ValueError(
++            "生成交付包期间项目状态已变化（" + basis_reason + "），本次交付包已取消；请重新预检后再打包"
++        )
+     data, manifest = build_delivery_zip(
+         result,
+         items,
+@@ -1415,6 +1552,12 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
+         previous_bom_name=previous_bom_name,
+         bom_version=dict(result.get("bomVersion") or session_version),
+     )
++    # 任务 03：构建完成后再复核一次，若打包期间发生修复/撤销/重新导入/快照更新，丢弃本次结果
++    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
++    if not basis_ok:
++        raise ValueError(
++            "生成交付包期间项目状态已变化（" + basis_reason + "），本次交付包已取消；请重新预检后再打包"
++        )
+     project = (manifest.get("project") or {}).get("name") or ""
+     # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线
+     stem = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "_" for ch in (project or "EasyBOM"))
+@@ -1669,16 +1812,41 @@ def _verification_session_ctx() -> Dict[str, Any]:
+     """
+     with _LOCK:
+         entry = _active_entry()
++        # 任务 03：深拷贝物料快照，防止后续修复/撤销流程原地修改 item 时影响本次计算依据；
++        # 工程快照对象在同步时整体替换而非原地修改，保存引用用于身份校验即可。
+         return {
+             "entry": entry,
+             "auditId": str((entry or {}).get("auditId") or ""),
+             "versionId": _entry_version_id(entry),
++            "versionMeta": copy.deepcopy((entry or {}).get("workingVersion") or {}) if entry is not None else {},
+             "scope": _verification_scope(),
+-            "items": list((entry or {}).get("items") or []),
++            "items": copy.deepcopy(list((entry or {}).get("items") or [])),
+             "text": str((entry or {}).get("text") or ""),
++            "name": str((entry or {}).get("name") or "当前BOM.csv"),
++            "snapshot": (entry or {}).get("projectSnapshot"),
++            "snapshotRef": (entry or {}).get("projectSnapshot"),
+         }
+ 
+ 
++def _basis_still_current(ctx: Dict[str, Any]) -> Tuple[bool, str]:
++    """锁内核对：当前活动会话、工作版本与工程快照是否仍是 ctx 捕获的那一份。
++
++    任务 03：预检/一致性计算完成后，保存 latest 结果或进入打包前必须调用，
++    避免把旧版本的检查结果写进新会话。
++    """
++    entry = ctx.get("entry")
++    if entry is None:
++        return True, ""
++    with _LOCK:
++        if _active_entry() is not entry:
++            return False, "审计会话已切换"
++        if _entry_version_id(entry) != str(ctx.get("versionId") or ""):
++            return False, "BOM 工作版本已变化（自动修复/撤销/重新导入）"
++        if entry.get("projectSnapshot") is not ctx.get("snapshotRef"):
++            return False, "工程快照已更新"
++    return True, ""
++
++
+ def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv") -> bool:
+     """判断请求携带的 BOM 文本是否就是当前会话的工作版本（任务 D）。
+ 
+@@ -1694,7 +1862,13 @@ def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv")
+         parsed = _parse_items_from_text(text, name)
+     except Exception:
+         return False
+-    return _items_source_hash(parsed) == _items_source_hash(ctx.get("items"))
++    # 任务 04：改用基于有效 BOM 字段的内容摘要，而不是只哈希 raw 行的 _items_source_hash。
++    # 数量写法修复（2 个 → 2）会改变 quantity_raw，旧文本 V1 与当前工作版本 V2 摘要不同，
++    # 不会被误认成当前工作版本（哪怕 raw 来源哈希恰好相同）。
++    ctx_items = ctx.get("items") or []
++    if not ctx_items:
++        return False
++    return _items_content_hash(parsed) == _items_content_hash(ctx_items)
+ 
+ 
+ def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
+@@ -1714,12 +1888,14 @@ def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
+         entry = ctx.get("entry")
+         same_entry = entry is not None and _active_entry() is entry
+         same_version = bool(same_entry and _entry_version_id(entry) == ctx.get("versionId"))
++        # 任务 03：登记时同时核对工程快照身份（预检/核对期间快照被同步更新也不能当旧版本证据）
++        same_snapshot = bool(same_entry and entry.get("projectSnapshot") is ctx.get("snapshotRef"))
+         for ev in result.get("evidence") or []:
+             ev["verificationId"] = verification_id
+             ev["auditId"] = ctx.get("scope", "")
+-        result["registeredAsCurrent"] = bool(bind_entry and same_version)
+-        if bind_entry and not same_version and entry is not None:
+-            # 计算期间 BOM 已变化：结果仍然保留（可追溯这次到底算了什么），
++        result["registeredAsCurrent"] = bool(bind_entry and same_version and same_snapshot)
++        if bind_entry and not (same_version and same_snapshot) and entry is not None:
++            # 计算期间 BOM 或工程快照已变化：结果仍然保留（可追溯这次到底算了什么），
+             # 但不能成为当前版本的有效证据，也不能覆盖新版本已有的核对结果。
+             result["stale"] = True
+             reasons: List[str] = []
+@@ -1727,6 +1903,8 @@ def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
+                 reasons.append("核对期间审计会话已切换")
+             elif not same_version:
+                 reasons.append("核对期间 BOM 工作版本已变化（自动修复/撤销/重新导入）")
++            elif not same_snapshot:
++                reasons.append("核对期间工程快照已更新")
+             result["staleReasons"] = reasons
+         _VERIFY_RESULTS[verification_id] = result
+         if result["registeredAsCurrent"]:
+@@ -1880,6 +2058,13 @@ def latest_verification() -> Optional[Dict[str, Any]]:
+             if not vid or entry.get("verificationInvalidated"):
+                 return None
+             result = _VERIFY_RESULTS.get(vid)
++            if not isinstance(result, dict):
++                return None
++            # 任务 03/04：latest 只返回未被标 stale、仍绑定当前工作版本的结果
++            if result.get("stale") is True or result.get("registeredAsCurrent") is False:
++                return None
++            if str(result.get("workingVersionId") or "") != str(entry.get("workingVersion", {}).get("versionId") or ""):
++                return None
+             return result if _verification_belongs_to_session(result, entry) else None
+         vid = _VERIFY_LATEST.get(_verification_scope(), "")
+         return _VERIFY_RESULTS.get(vid) if vid else None
+@@ -3319,15 +3504,26 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
+                     self._error(400, "坐标文件内容为空")
+                     return
+                 with _LOCK:
+-                    items = list(_current().get("items") or [])
+-                    bom_name = _current().get("name") or ""
++                    entry = _active_entry()
++                    items = list((entry or {}).get("items") or [])
++                    bom_name = (entry or {}).get("name") or ""
++                    # 任务 01：/api/cpl-check 也取当前会话的工程快照，走同一套快照↔CPL 核心比对
++                    session_snapshot = (entry or {}).get("projectSnapshot")
+                 if not items:
+                     self._error(400, "还没有审计结果，请先导入并审计 BOM，再上传坐标文件")
+                     return
+                 suffix = Path(name).suffix.lower()
+                 if suffix not in {".csv", ".xlsx", ".xls"}:
+                     suffix = ".csv"
+-                from .cpl import check_bom_cpl, cpl_result_to_dict, parse_cpl
++                from .cpl import (
++                    COORDINATE_MISMATCH_SUGGESTION,
++                    check_bom_cpl,
++                    classify_bom_item,
++                    compare_cpl_to_pcb,
++                    cpl_result_to_dict,
++                    parse_cpl,
++                    snapshot_validation_summary,
++                )
+ 
+                 try:
+                     with tempfile.TemporaryDirectory(prefix="easybom-cpl-") as tmp:
+@@ -3335,7 +3531,48 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
+                         cpl_path.write_bytes(data)
+                         parsed_cpl = parse_cpl(cpl_path, source_name=name)
+                     result = check_bom_cpl(items, parsed_cpl)
++                    boards = (
++                        normalize_snapshot(session_snapshot).get("boards") or []
++                        if isinstance(session_snapshot, dict) else []
++                    )
++                    non_smt_refs = {
++                        str(ref).upper()
++                        for it in items if classify_bom_item(it) != "smt"
++                        for ref in (it.designators or [])
++                    }
++                    cpl_snapshot_validation = compare_cpl_to_pcb(
++                        boards, parsed_cpl, excluded_designators=non_smt_refs
++                    )
++                    added = 0
++                    if cpl_snapshot_validation.get("status") == "FAILED":
++                        for it in cpl_snapshot_validation.get("issues") or []:
++                            if it.get("severity") != "error":
++                                continue
++                            code = it.get("code") or ""
++                            # 非法坐标/重复位号/CPL 多余位号由 check_bom_cpl 既有规则报告，避免重复
++                            if code in {"invalid_cpl_coordinate", "duplicate_cpl_designator", "cpl_only_designators"}:
++                                continue
++                            rule_name = (
++                                "pcb_cpl_side_mismatch" if code == "layer_mismatch"
++                                else "pcb_cpl_coordinate_mismatch"
++                            )
++                            ev = it.get("evidence") or {}
++                            row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
++                            result["issues"].append(AuditIssue(
++                                level="Error",
++                                rule=rule_name,
++                                designators=[it.get("designator")] if it.get("designator") else [],
++                                message=it.get("message") or "",
++                                suggestion=COORDINATE_MISMATCH_SUGGESTION,
++                                row_number=row_no,
++                            ))
++                            added += 1
++                    if added:
++                        result["counts"] = summarize_issues(result["issues"])
++                        result["ok"] = int(result["counts"].get("Error") or 0) == 0
+                     result_json = cpl_result_to_dict(result, bom_name, name)
++                    # 独立字段完整保留状态/匹配数/不一致数/issues/unit/tolerance/reason
++                    result_json["cplSnapshotValidation"] = snapshot_validation_summary(cpl_snapshot_validation)
+                 except ValueError as exc:
+                     self._error(400, str(exc))
+                     return
+diff --git a/easybom/server_page.py b/easybom/server_page.py
+index d1b2a30..9412fdf 100644
+--- a/easybom/server_page.py
++++ b/easybom/server_page.py
+@@ -304,7 +304,7 @@ PAGE_HTML = """<!doctype html>
+     <div class="consbox" id="consBox">
+       <div class="row">
+         <b>多源工程一致性 · 原理图 / PCB / BOM / CPL / 采购核对</b>
+-        <span class="muted">v0.6.3 · 14 条跨源规则 + 一致性矩阵 + 联合核对报告；缺少数据不当作通过</span>
++        <span class="muted">v0.6.3 · 15 条跨源规则 + 一致性矩阵 + 联合核对报告；缺少数据不当作通过</span>
+         <span class="grow"></span>
+         <select id="consProfile" title="分级检查模板">
+           <option value="strict">工程严格（BOM+原理图+PCB+CPL）</option>
+@@ -533,6 +533,18 @@ function renderCpl(){
+     html += '<div style="margin-top:6px">没有发现位号/坐标字段异常（' + esc(d.cpl || 'CPL') + '）。</div>';
+   }
+   if(d.skippedRows) html += '<div class="muted" style="margin-top:4px">坐标文件有空位号行已跳过：' + d.skippedRows + ' 行</div>';
++  const sv = d.cplSnapshotValidation || {};
++  if(sv.status){
++    const svLabel = {PASSED:'快照坐标校验通过', FAILED:'快照坐标校验失败', UNVERIFIED:'快照坐标未验证', NOT_APPLICABLE:'未提供快照/CPL，不适用'}[sv.status] || sv.status;
++    const svBadge = {PASSED:'Info', FAILED:'Error', UNVERIFIED:'Warning'}[sv.status] || 'muted';
++    html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">' +
++      '<span class="badge ' + svBadge + '">' + esc(svLabel) + '</span>' +
++      (sv.status === 'PASSED' || sv.status === 'FAILED'
++        ? '<span class="muted">匹配 ' + (sv.matched||0) + ' · 不一致 ' + (sv.mismatched||0) + ' · 容差 ' + esc(String((sv.tolerance||{}).positionMm ?? '')) + ' mm</span>'
++        : '') +
++      (sv.reason ? '<span class="muted">' + esc(sv.reason) + '</span>' : '') +
++      '</div>';
++  }
+   out.className = 'cplout';
+   out.innerHTML = html;
+ }
+diff --git a/tests/test_v063_consistency.py b/tests/test_v063_consistency.py
+index 7102673..eb5b264 100644
+--- a/tests/test_v063_consistency.py
++++ b/tests/test_v063_consistency.py
+@@ -98,8 +98,8 @@ def test_clean_project_passes_with_full_matrix_and_procurement_column(tmp_path):
+     assert result["conclusion"]["status"] == "PASS"
+     assert result["counts"] == {"Error": 0, "Warning": 0, "Info": 0}
+     assert result["issues"] == []
+-    assert len(result["rules"]) == 14
+-    assert len(result["rulesEvaluated"]) == 12  # revision/stale 无元数据时跳过；变体来自快照故装配变体规则已执行
++    assert len(result["rules"]) == 15
++    assert len(result["rulesEvaluated"]) == 12  # revision/stale 无元数据时跳过；变体来自快照故装配变体规则已执行；新增坐标规则因快照/CPL 无单位声明跳过
+     rows = {r["designator"]: r for r in result["matrix"]}
+     assert rows["R1"]["cells"] == {"schematic": "✓", "pcb": "✓", "bom": "✓", "cpl": "✓", "procurement": "✓"}
+     assert rows["R1"]["result"] == "正常"
+@@ -382,7 +382,7 @@ def test_server_consistency_endpoint_latest_and_isolation(base_url):
+     health = _get_json(base_url + "/api/health")
+     caps = health.get("capabilities") or {}
+     assert caps.get("consistency") is True
+-    assert caps.get("consistency_rules") == 14
++    assert caps.get("consistency_rules") == 15
+ 
+     # latest 尚无结果 -> 404
+     with pytest.raises(urllib.error.HTTPError) as excinfo:
+diff --git a/tests/test_v067_core.py b/tests/test_v067_core.py
+index fb8fd6a..240b194 100644
+--- a/tests/test_v067_core.py
++++ b/tests/test_v067_core.py
+@@ -102,14 +102,17 @@ def test_cpl_export_keeps_zero_negative_decimal_and_units():
+         ],
+         x_unit="mm", y_unit="mm",
+     )
++    # 第四轮任务 02 后：生产 CPL 中未排除的位号缺坐标必须阻断；C1 以 DNP 非贴装行保留空坐标，
++    # 用于继续验证零坐标/负数/小数/单位与空行导出格式不被破坏。
++    c1_dnp = BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=0, assembly_status="dnp")
+     preflight = preflight_bom(
+         [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
+          BomItem(designators=["R2"], value="10k", footprint="0603", quantity=1),
+-         BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=1)],
++         c1_dnp],
+         snapshot=_snapshot(), cpl=cpl, profile="personal",
+     )
+     data, manifest = build_delivery_zip(
+-        preflight, [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1)],
++        preflight, [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1), c1_dnp],
+         cpl=cpl,
+     )
+     with zipfile.ZipFile(io.BytesIO(data)) as zf:
+diff --git a/tests/test_v067_round4_cpl.py b/tests/test_v067_round4_cpl.py
+new file mode 100644
+index 0000000..076a448
+--- /dev/null
++++ b/tests/test_v067_round4_cpl.py
+@@ -0,0 +1,516 @@
++"""v0.6.7 第四轮评审任务 01/02 回归测试：
++- 任务 01：CPL 坐标 ↔ 工程快照 PCB 坐标一致性（X/Y/旋转/层别、基准声明、单位换算、多板歧义、容差边界）。
++- 任务 02：生产 CPL 坐标完整性（X/Y 必须同时存在且有限合法；0/负数合法；空值不能当 0；DNP 不误阻断）。
++"""
++from __future__ import annotations
++
++import hashlib
++import io
++import json
++import zipfile
++from pathlib import Path
++
++import pytest
++
++from easybom.consistency import check_consistency
++from easybom.cpl import (
++    COORD_TOLERANCE_MM,
++    ROTATION_TOLERANCE_DEG,
++    compare_cpl_to_pcb,
++    parse_cpl,
++    snapshot_validation_summary,
++)
++from easybom.delivery import build_delivery_zip, check_delivery_package
++from easybom.instances import normalize_snapshot
++from easybom.model import BomItem
++from easybom.preflight import preflight_bom
++
++BASIS = {
++    "system": "cartesian-2d",
++    "frame": "board-absolute",
++    "origin": "board-origin",
++    "yAxis": "up",
++    "rotationUnit": "deg",
++    "rotationDirection": "ccw",
++    "rotationConvention": "mod360",
++    "layerConvention": "top-bottom",
++    "unit": "mil",
++    "unitSource": "lceda-pro-v4.1.128-measured",
++}
++
++
++def _pcb_comp(ref, x, y, rot=0, layer="Top"):
++    return {"designator": ref, "x": x, "y": y, "rotation": rot, "layer": layer,
++            "docName": "PCB", "docUuid": "u-pcb", "docId": "d1"}
++
++
++def _raw_snapshot(boards):
++    """boards: list of dict(name, comps, unit='mil', basis=True/False/override, pages=[])"""
++    out_boards = []
++    for i, b in enumerate(boards):
++        basis = b.get("basis", True)
++        pcb = {
++            "docId": f"d{i}", "name": "PCB", "uuid": f"u{i}",
++            "components": b["comps"],
++        }
++        unit = b.get("unit", "mil")
++        if unit is not None:
++            pcb["unit"] = unit
++        if isinstance(basis, dict):
++            pcb["coordinate"] = basis
++        elif basis:
++            pcb["coordinate"] = dict(BASIS, unit=unit or "mil")
++        out_boards.append({
++            "boardId": b.get("id", f"b{i}"), "name": b.get("name", f"Board{i}"),
++            "pages": b.get("pages", []), "pcb": pcb,
++        })
++    return {"schemaVersion": "1.0", "projectId": "p1", "projectName": "测试工程",
++            "variant": "STANDARD", "boards": out_boards}
++
++
++def _boards(boards):
++    return normalize_snapshot(_raw_snapshot(boards))["boards"]
++
++
++def _cpl(tmp_path, rows, *, xunit="mm", yunit="mm", name="cpl.csv",
++         layer=True, rotation=True, board=False, header_units=True):
++    cols = ["Designator"]
++    if board:
++        cols.append("Board")
++    if header_units and (xunit or yunit):
++        cols += [f"Mid X ({xunit})" if xunit else "Mid X", f"Mid Y ({yunit})" if yunit else "Mid Y"]
++    else:
++        cols += ["Mid X", "Mid Y"]
++    if layer:
++        cols.append("Layer")
++    if rotation:
++        cols.append("Rotation")
++    cols.append("Footprint")
++    lines = [",".join(cols)]
++    for row in rows:
++        if isinstance(row, dict):
++            vals = [row["ref"]]
++            if board:
++                vals.append(row.get("board", ""))
++            vals += [row.get("x", ""), row.get("y", "")]
++            if layer:
++                vals.append(row.get("layer", "Top"))
++            if rotation:
++                vals.append(str(row.get("rot", 0)))
++            vals.append(row.get("fp", "0603"))
++        else:
++            vals = row
++        lines.append(",".join(str(v) for v in vals))
++    path = tmp_path / name
++    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
++    return parse_cpl(path)
++
++
++def _items():
++    return [
++        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
++        BomItem(designators=["R2"], value="1k", footprint="0603", quantity=1),
++    ]
++
++
++# ---------------------------------------------------------------------------
++# 任务 01 核心比对：通过 / 失败 / 容差 / 旋转 / 层别 / 单位 / 基准 / 多板
++# ---------------------------------------------------------------------------
++
++def test_snapshot_cpl_passes_for_matching_mil_snapshot_and_mm_cpl(tmp_path):
++    boards = _boards([{"name": "主板", "comps": [_pcb_comp("R1", 2374, -1965, 180)]}])
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "60.3000", "y": "-49.911", "rot": 180, "layer": "T"}])
++    check = compare_cpl_to_pcb(boards, cpl)
++    assert check["status"] == "PASSED"
++    assert check["checked"] is True
++    assert check["matched"] == 1 and check["mismatched"] == 0
++    assert check["issues"] == []
++    assert check["unit"] == {"snapshot": ["mil"], "cpl": {"x": "mm", "y": "mm"}}
++    assert check["tolerance"]["positionMm"] == COORD_TOLERANCE_MM
++    assert "F1 真实 EDA" in check["tolerance"]["source"]
++    summary = snapshot_validation_summary(check)
++    for key in ("status", "checked", "matched", "mismatched", "issues", "unit", "tolerance", "reason"):
++        assert key in summary
++
++
++def test_snapshot_cpl_detects_moved_component_and_blocks(tmp_path):
++    # 真实 F2 场景：工程把 R1 从 2295 mil 移到 2374 mil（+79 mil ≈ 2.0066 mm），CPL 仍是旧坐标 58.293mm
++    boards = _boards([{"name": "浇花", "comps": [_pcb_comp("R1", 2374, -1965, 180)]}])
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "58.293", "y": "-49.911", "rot": 180, "layer": "T"}])
++    check = compare_cpl_to_pcb(boards, cpl)
++    assert check["status"] == "FAILED"
++    assert check["checked"] is True
++    assert check["matched"] == 0 and check["mismatched"] == 1
++    errs = [i for i in check["issues"] if i["code"] == "position_mismatch"]
++    assert len(errs) == 1
++    ev = errs[0]["evidence"]
++    assert errs[0]["designator"] == "R1"
++    assert ev["dxMm"] == pytest.approx(2.0066, abs=1e-3)
++    assert ev["dyMm"] == pytest.approx(0.0, abs=1e-4)
++    assert ev["toleranceMm"] == COORD_TOLERANCE_MM
++    assert "R1" in check["reason"] and "容差" in check["reason"]
++
++
++@pytest.mark.parametrize("offset,expect_status", [(0.05, "PASSED"), (0.051, "FAILED")])
++def test_tolerance_boundary_005mm(tmp_path, offset, expect_status):
++    mm_basis = dict(BASIS, unit="mm")
++    boards = _boards([{"name": "B", "unit": "mm", "basis": mm_basis,
++                       "comps": [_pcb_comp("R1", 10.0, -20.0, 0)]}])
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": f"{10.0 + offset:.3f}", "y": "-20.000", "rot": 0}])
++    check = compare_cpl_to_pcb(boards, cpl)
++    assert check["status"] == expect_status
++
++
++def test_rotation_compare_mod360_and_mismatch(tmp_path):
++    # 0° 与 360° 等价；-90.00000000000001 与 270° 等价
++    boards = _boards([{"name": "B", "comps": [
++        _pcb_comp("R1", 2374, -1965, 0),
++        _pcb_comp("R2", 2295, -1965, -90.00000000000001),
++    ]}])
++    cpl = _cpl(tmp_path, [
++        {"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 360, "layer": "T"},
++        {"ref": "R2", "x": "58.293", "y": "-49.911", "rot": 270, "layer": "T"},
++    ])
++    check = compare_cpl_to_pcb(boards, cpl)
++    assert check["status"] == "PASSED", check["issues"]
++
++    bad = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 180, "layer": "T"},
++                          {"ref": "R2", "x": "58.293", "y": "-49.911", "rot": 270, "layer": "T"}],
++               name="bad.csv")
++    check_bad = compare_cpl_to_pcb(boards, bad)
++    assert check_bad["status"] == "FAILED"
++    rot = [i for i in check_bad["issues"] if i["code"] == "rotation_mismatch"]
++    assert len(rot) == 1 and rot[0]["designator"] == "R1"
++    assert rot[0]["evidence"]["diffDeg"] == pytest.approx(180.0)
++    assert check_bad["tolerance"]["rotationDeg"] == ROTATION_TOLERANCE_DEG
++
++
++def test_layer_mismatch_detected_and_top_t_equivalent(tmp_path):
++    boards = _boards([{"name": "B", "comps": [_pcb_comp("R1", 2374, -1965, 0, "Top"),
++                                              _pcb_comp("R2", 2295, -1965, 0, "Top")]}])
++    ok_cpl = _cpl(tmp_path, [
++        {"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 0, "layer": "T"},
++        {"ref": "R2", "x": "58.293", "y": "-49.911", "rot": 0, "layer": "Top"},
++    ])
++    assert compare_cpl_to_pcb(boards, ok_cpl)["status"] == "PASSED"
++
++    bad_cpl = _cpl(tmp_path, [
++        {"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 0, "layer": "B"},
++        {"ref": "R2", "x": "58.293", "y": "-49.911", "rot": 0, "layer": "T"},
++    ], name="bad.csv")
++    check = compare_cpl_to_pcb(boards, bad_cpl)
++    assert check["status"] == "FAILED"
++    layer = [i for i in check["issues"] if i["code"] == "layer_mismatch"]
++    assert len(layer) == 1 and layer[0]["designator"] == "R1"
++    assert layer[0]["evidence"]["pcbLayer"] == "Top"
++    assert layer[0]["evidence"]["cplLayer"] == "Bottom"
++
++
++def test_unit_conversion_mil_cpl_and_mm_snapshot(tmp_path):
++    # 快照声明 mm，CPL 用 mil：同一物理位置换算后仍 PASS
++    mm_basis = dict(BASIS, unit="mm")
++    boards = _boards([{"name": "B", "unit": "mm", "basis": mm_basis,
++                       "comps": [_pcb_comp("R1", 60.2996, -49.911, 90)]}])
++    cpl_mil = _cpl(tmp_path, [{"ref": "R1", "x": "2374", "y": "-1965", "rot": 90}],
++                   xunit="mil", yunit="mil")
++    assert compare_cpl_to_pcb(boards, cpl_mil)["status"] == "PASSED"
++
++    # 同一快照遇到 mm CPL 也 PASS
++    cpl_mm = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 90}], name="mm.csv")
++    assert compare_cpl_to_pcb(boards, cpl_mm)["status"] == "PASSED"
++
++
++def test_inline_cell_units_are_not_guessed_by_magnitude(tmp_path):
++    # 真实 EDA 导出形态：TSV，表头无单位、单元格带 mm（带引号）
++    path = tmp_path / "real.tsv"
++    path.write_text(
++        'Designator\tMid X\tMid Y\tLayer\tRotation\tFootprint\n'
++        '"R1"\t"60.2996mm"\t"-49.911mm"\t"T"\t"180"\t"0603"\n',
++        encoding="utf-8",
++    )
++    cpl = parse_cpl(path)
++    boards = _boards([{"name": "B", "comps": [_pcb_comp("R1", 2374, -1965, 180)]}])
++    assert cpl.x_unit == "mm" and cpl.y_unit == "mm"
++    assert compare_cpl_to_pcb(boards, cpl)["status"] == "PASSED"
++
++
++def test_missing_or_incomplete_basis_is_unverified_not_passed(tmp_path):
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 0}])
++    # 1) 快照没有 unit/coordinate（旧快照）
++    boards_plain = _boards([{"name": "B", "unit": None, "basis": False,
++                             "comps": [_pcb_comp("R1", 2374, -1965, 0)]}])
++    r1 = compare_cpl_to_pcb(boards_plain, cpl)
++    assert r1["status"] == "UNVERIFIED" and r1["checked"] is False
++    assert "UNVERIFIED" in r1["reason"]
++    # 2) 只声明 unit 但没有坐标基准语义
++    boards_unit_only = _boards([{"name": "B", "unit": "mil", "basis": False,
++                                 "comps": [_pcb_comp("R1", 2374, -1965, 0)]}])
++    r2 = compare_cpl_to_pcb(boards_unit_only, cpl)
++    assert r2["status"] == "UNVERIFIED"
++    assert "坐标基准" in r2["reason"]
++    # 3) CPL 无单位：不能按数值大小猜单位
++    boards_ok = _boards([{"name": "B", "comps": [_pcb_comp("R1", 2374, -1965, 0)]}])
++    no_unit_cpl = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 0}],
++                       xunit="", yunit="", header_units=False, name="nounit.csv")
++    r3 = compare_cpl_to_pcb(boards_ok, no_unit_cpl)
++    assert r3["status"] == "UNVERIFIED"
++    assert "单位未确认" in r3["reason"]
++    # 4) CPL X/Y 轴单位冲突
++    conflict = tmp_path / "conflict.csv"
++    conflict.write_text(
++        "Designator,Mid X (mm),Mid Y (mil),Layer,Rotation\nR1,60.2996,-1965,Top,0\n",
++        encoding="utf-8",
++    )
++    r4 = compare_cpl_to_pcb(boards_ok, parse_cpl(conflict))
++    assert r4["status"] == "UNVERIFIED"
++    # 5) 没有快照 or 没有 CPL → NOT_APPLICABLE（不得当作 PASSED）
++    r5 = compare_cpl_to_pcb([], cpl)
++    assert r5["status"] == "NOT_APPLICABLE"
++    r6 = compare_cpl_to_pcb(boards_ok, None)
++    assert r6["status"] == "NOT_APPLICABLE"
++
++
++def test_multi_board_same_designator_not_silently_overridden(tmp_path):
++    boards = _boards([
++        {"name": "BoardA", "id": "bA", "comps": [_pcb_comp("R1", 100, 100, 0)]},
++        {"name": "BoardB", "id": "bB", "comps": [_pcb_comp("R1", 500, 500, 0)]},
++    ])
++    # 不带板卡列：无法判断 R1 属于哪块板 → FAILED，不静默用某一块覆盖
++    cpl_no_board = _cpl(tmp_path, [{"ref": "R1", "x": "2.54", "y": "2.54", "rot": 0}])
++    check = compare_cpl_to_pcb(boards, cpl_no_board)
++    assert check["status"] == "FAILED"
++    errs = [i for i in check["issues"] if i["code"] == "ambiguous_designator"]
++    assert len(errs) == 1 and errs[0]["designator"] == "R1"
++    assert check["mismatched"] == 1 and check["matched"] == 0
++    assert "BoardA" in check["reason"] and "BoardB" in check["reason"]
++
++    # 带 Board 列指定 BoardB：BoardB 的 R1 在 500mil=12.7mm，应匹配并 PASS
++    cpl_with_board = _cpl(tmp_path, [{"ref": "R1", "board": "BoardB", "x": "12.7", "y": "12.7", "rot": 0}],
++                          board=True, name="withboard.csv")
++    ok = compare_cpl_to_pcb(boards, cpl_with_board)
++    assert ok["status"] == "PASSED", ok["issues"]
++    assert ok["matched"] == 1
++
++
++def test_missing_coordinate_or_rotation_is_not_silently_passed(tmp_path):
++    boards = _boards([{"name": "B", "comps": [_pcb_comp("R1", 2374, -1965, 0)]}])
++    # CPL Y 为空 / 非法文本 → FAILED，不允许空值当 0
++    bad_coord = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "", "rot": 0}], name="empty.csv")
++    r = compare_cpl_to_pcb(boards, bad_coord)
++    assert r["status"] == "FAILED"
++    assert any(i["code"] == "invalid_cpl_coordinate" for i in r["issues"])
++    # 快照缺旋转 → UNVERIFIED（不是 PASSED）
++    comp_no_rot = _pcb_comp("R1", 2374, -1965, 0)
++    comp_no_rot.pop("rotation")
++    boards_no_rot = _boards([{"name": "B", "comps": [comp_no_rot]}])
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "60.2996", "y": "-49.911", "rot": 0}])
++    r2 = compare_cpl_to_pcb(boards_no_rot, cpl)
++    assert r2["status"] == "UNVERIFIED"
++    assert any(i["code"] == "missing_rotation" for i in r2["issues"])
++
++
++# ---------------------------------------------------------------------------
++# 任务 01 集成：一致性 / 预检 / 交付包 / 采购核对不被误清
++# ---------------------------------------------------------------------------
++
++def _snapshot_with_both(bad=False):
++    comps = [_pcb_comp("R1", 2374, -1965, 180), _pcb_comp("R2", 2295, -1965, 0)]
++    pages = [{"sheetId": "s1", "name": "原理图1", "uuid": "u-sch", "components": [
++        {"designator": "R1", "value": "10k", "footprint": "0603"},
++        {"designator": "R2", "value": "1k", "footprint": "0603"},
++    ]}]
++    return _raw_snapshot([{"name": "主板", "comps": comps, "pages": pages}])
++
++
++def _cpl_matching(tmp_path, stale=False, name="cpl.csv"):
++    rows = [
++        {"ref": "R1", "x": "58.293" if stale else "60.2996", "y": "-49.911", "rot": 180, "layer": "T"},
++        {"ref": "R2", "x": "58.293", "y": "-49.911", "rot": 0, "layer": "T"},
++    ]
++    return _cpl(tmp_path, rows, name=name)
++
++
++def test_consistency_rule_passes_then_blocks_on_stale_cpl(tmp_path):
++    items = _items()
++    snap = _snapshot_with_both()
++    cpl_ok = _cpl_matching(tmp_path)
++    res_ok = check_consistency(items, snap, cpl_ok, None, profile="personal")
++    assert res_ok["cplSnapshotValidation"]["status"] == "PASSED"
++    assert "pcb_cpl_coordinate_mismatch" in res_ok["rulesEvaluated"]
++    assert res_ok["conclusion"]["status"] != "BLOCKED"
++
++    cpl_stale = _cpl_matching(tmp_path, stale=True, name="stale.csv")
++    res_bad = check_consistency(items, snap, cpl_stale, None, profile="personal")
++    assert res_bad["cplSnapshotValidation"]["status"] == "FAILED"
++    assert res_bad["cplSnapshotValidation"]["mismatched"] == 1
++    assert res_bad["conclusion"]["status"] == "BLOCKED"
++    failed = {r["rule"] for r in res_bad["failedRules"]}
++    assert "pcb_cpl_coordinate_mismatch" in failed
++    issue = next(i for i in res_bad["issues"] if i["rule"] == "pcb_cpl_coordinate_mismatch")
++    assert issue["designators"] == ["R1"]
++    assert issue["level"] == "Error"
++    assert issue["evidence"]["dxMm"] == pytest.approx(2.0066, abs=1e-3)
++
++
++def test_preflight_blocks_stale_cpl_but_keeps_procurement_verification(tmp_path):
++    items = _items()
++    snap = _snapshot_with_both()
++    cpl_stale = _cpl_matching(tmp_path, stale=True)
++    verify = {"verificationId": "VF-KEEP-01", "summary": {"metrics": {}}, "parameters": [], "parameterChecks": []}
++    pre_bad = preflight_bom(items, snapshot=snap, cpl=cpl_stale, verify_result=verify, profile="personal")
++    assert pre_bad["cplSnapshotValidation"]["status"] == "FAILED"
++    assert pre_bad["status"] == "BLOCKED"
++    rules_block = {b.get("rule") for b in pre_bad["blockingItems"] if b.get("source") == "consistency"}
++    assert "pcb_cpl_coordinate_mismatch" in rules_block
++    # 要求：坐标不一致不能顺带清空仍然有效的采购核对结果
++    assert pre_bad["procurement"]["available"] is True
++    assert pre_bad["procurement"]["verificationId"] == "VF-KEEP-01"
++
++    cpl_ok = _cpl_matching(tmp_path, name="ok.csv")
++    pre_ok = preflight_bom(items, snapshot=snap, cpl=cpl_ok, verify_result=verify, profile="personal")
++    assert pre_ok["cplSnapshotValidation"]["status"] == "PASSED"
++    block_rules_ok = {b.get("rule") for b in pre_ok["blockingItems"] if b.get("source") == "consistency"}
++    assert "pcb_cpl_coordinate_mismatch" not in block_rules_ok
++
++
++def test_delivery_zip_blocks_stale_cpl_and_accepts_new_cpl(tmp_path):
++    items = _items()
++    snap = _snapshot_with_both()
++    cpl_stale = _cpl_matching(tmp_path, stale=True)
++    pre_bad = preflight_bom(items, snapshot=snap, cpl=cpl_stale, profile="personal")
++    with pytest.raises(ValueError) as excinfo:
++        build_delivery_zip(pre_bad, items, snapshot=snap, cpl=cpl_stale, mode="production")
++    msg = str(excinfo.value)
++    assert "cplSnapshotValidation=FAILED" in msg
++    assert "R1" in msg and "2.0066" in msg
++
++    cpl_ok = _cpl_matching(tmp_path, name="ok.csv")
++    pre_ok = preflight_bom(items, snapshot=snap, cpl=cpl_ok, profile="personal")
++    data, manifest = build_delivery_zip(pre_ok, items, snapshot=snap, cpl=cpl_ok, mode="production")
++    assert manifest["cplValidation"]["ok"] is True
++    snap_val = manifest["cplSnapshotValidation"]
++    assert snap_val["status"] == "PASSED" and snap_val["checked"] is True
++    assert snap_val["matched"] == 2 and snap_val["mismatched"] == 0
++    assert snap_val["tolerance"]["positionMm"] == COORD_TOLERANCE_MM
++    out_zip = tmp_path / "pkg.zip"
++    out_zip.write_bytes(data)
++    checked = check_delivery_package(out_zip)
++    assert checked["ok"] is True, checked["errors"]
++    assert checked["cplSnapshotValidation"]["status"] == "PASSED"
++
++
++# ---------------------------------------------------------------------------
++# 任务 02 生产坐标完整性
++# ---------------------------------------------------------------------------
++
++def _single_snapshot():
++    return _raw_snapshot([{"name": "主板", "comps": [_pcb_comp("R1", 0, 0, 0)]}])
++
++
++def _single_items():
++    return [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1)]
++
++
++@pytest.mark.parametrize("row,needle", [
++    ({"ref": "R1", "x": "1.0", "y": "", "rot": 0}, "Y 轴为空"),
++    ({"ref": "R1", "x": "", "y": "2.0", "rot": 0}, "X 轴为空"),
++    ({"ref": "R1", "x": "", "y": "", "rot": 0}, "X 和 Y 都为空"),
++    ({"ref": "R1", "x": "abc", "y": "2.0", "rot": 0}, "坐标"),
++])
++def test_production_cpl_coordinate_completeness_blocks_build(tmp_path, row, needle):
++    items = _single_items()
++    snap = _single_snapshot()
++    cpl = _cpl(tmp_path, [row])
++    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal")
++    with pytest.raises(ValueError) as excinfo:
++        build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
++    assert "坐标不完整" in str(excinfo.value)
++    assert needle in str(excinfo.value)
++
++
++def test_legal_zero_negative_decimal_coordinates_build_and_pass_package_check(tmp_path):
++    # 快照单位 mm、R1 在 (0, -1.25)；CPL 坐标 (0, -1.25) 合法：0 不被当作缺失、负数小数原样保留
++    mm_basis = dict(BASIS, unit="mm")
++    snap = _raw_snapshot([{"name": "主板", "unit": "mm", "basis": mm_basis,
++                           "comps": [_pcb_comp("R1", 0, -1.25, 0)]}])
++    items = _single_items()
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "0", "y": "-1.25", "rot": 0}])
++    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal")
++    data, manifest = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
++    assert manifest["cplValidation"]["ok"] is True
++    assert manifest["cplSnapshotValidation"]["status"] == "PASSED"
++    out = tmp_path / "zero.zip"
++    out.write_bytes(data)
++    assert check_delivery_package(out)["ok"] is True
++
++
++def test_dnp_non_placed_row_without_coordinates_does_not_block(tmp_path):
++    items = [
++        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
++        BomItem(designators=["R9"], value="10k", footprint="0603", quantity=1, assembly_status="dnp"),
++    ]
++    snap = _raw_snapshot([{"name": "主板", "comps": [_pcb_comp("R1", 0, 0, 0), _pcb_comp("R9", 100, 0, 0)]}])
++    cpl = _cpl(tmp_path, [
++        {"ref": "R1", "x": "0", "y": "0", "rot": 0},
++        {"ref": "R9", "x": "", "y": "", "rot": 0},
++    ])
++    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal")
++    data, manifest = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
++    assert manifest["cplValidation"]["ok"] is True
++    out = tmp_path / "dnp.zip"
++    out.write_bytes(data)
++    checked = check_delivery_package(out)
++    assert checked["ok"] is True, checked["errors"]
++
++
++def _tamper_package_cpl(src_zip: Path, dst_zip: Path, new_cpl_text: str) -> None:
++    """替换包内 CPL.csv 并同步 manifest.files 与 SHA256SUMS，使只有坐标完整性校验会失败。"""
++    def _sha(b: bytes) -> str:
++        return hashlib.sha256(b).hexdigest()
++
++    with zipfile.ZipFile(src_zip, "r") as zf:
++        entries = {i.filename: zf.read(i.filename) for i in zf.infolist() if not i.is_dir()}
++    root = next((n.split("/", 1)[0] for n in entries if n.endswith("/manifest.json")), "")
++    prefix = root + "/" if root else ""
++    cpl_name = prefix + "02_贴片装配/CPL.csv"
++    manifest_name = prefix + "manifest.json"
++    sums_name = prefix + "SHA256SUMS.txt"
++    entries[cpl_name] = new_cpl_text.encode("utf-8")
++    manifest = json.loads(entries[manifest_name].decode("utf-8"))
++    for item in manifest.get("files") or []:
++        if item.get("path") == "02_贴片装配/CPL.csv":
++            item["size"] = len(entries[cpl_name])
++            item["sha256"] = _sha(entries[cpl_name])
++    entries[manifest_name] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
++    sum_lines = []
++    for name in sorted(entries):
++        if name == sums_name:
++            continue
++        rel = name[len(prefix):] if prefix else name
++        sum_lines.append(f"{_sha(entries[name])}  {rel}")
++    entries[sums_name] = ("\n".join(sum_lines) + "\n").encode("utf-8")
++    buf = io.BytesIO()
++    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
++        for name in sorted(entries):
++            zf.writestr(name, entries[name])
++    dst_zip.write_bytes(buf.getvalue())
++
++
++@pytest.mark.parametrize("new_row", [
++    "R1,1.0,,Top,0,0603",      # 单轴被改空
++    "R1,,,Top,0,0603",         # 两轴都被改空
++    "R1,abc,2.0,Top,0,0603",   # 被改成非法文本
++])
++def test_package_check_reparses_cpl_and_catches_tampered_coordinates(tmp_path, new_row):
++    items = _single_items()
++    snap = _single_snapshot()
++    cpl = _cpl(tmp_path, [{"ref": "R1", "x": "0", "y": "0", "rot": 0}])
++    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal")
++    data, _ = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
++    good = tmp_path / "good.zip"
++    good.write_bytes(data)
++    bad = tmp_path / "tampered.zip"
++    _tamper_package_cpl(good, bad, "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n" + new_row + "\n")
++    checked = check_delivery_package(bad)
++    assert checked["ok"] is False
++    assert any("交付包 CPL 第 2 行 R1 坐标不完整或非法" in e for e in checked["errors"]), checked["errors"]
+\ No newline at end of file
+diff --git a/tests/test_v067_round4_redaction.py b/tests/test_v067_round4_redaction.py
+new file mode 100644
+index 0000000..152091d
+--- /dev/null
++++ b/tests/test_v067_round4_redaction.py
+@@ -0,0 +1,361 @@
++"""v0.6.7 第四轮评审任务 05：生产包备注脱敏回归与字段级脱敏。
++
++保留 EASYF3-7Q9Z + 12.3456 探针，并新增：
++- <6 字英文短备注、中文短备注；
++- Comment 与正常 MPN 完全相同 / 包含正常 MPN 子串 / 等于正常阻容值；
++- 多物料使用相同备注；
++- 正常生产参数（型号/参数值/封装/位号/料号）不因备注脱敏被替换；
++- 同时核查 production 与 internal 的 BOM、预检 JSON、一致性报告、审计 HTML、
++  参数证据、PDF 正文及元数据。
++"""
++from __future__ import annotations
++
++import csv
++import io
++import json
++import re
++import sys
++import zipfile
++import zlib
++from pathlib import Path
++
++import pytest
++
++from easybom import server
++from easybom.delivery import _is_remark_protected_key, _scrub_remarks, _scrub_remarks_tree
++
++MARKER = "EASYF3-7Q9Z"
++PRICE = "12.3456"
++SHORT_ASCII = "Q7X"
++SHORT_CN = "特急"
++PLACEHOLDER = "（内部备注已脱敏）"
++
++BOM = (
++    "位号,值,封装,制造商,料号,供应商料号,数量,分类,单价,备注\n"
++    f"R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},内部备注 {MARKER}\n"
++    f"R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},RC0603\n"
++    f"C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,{PRICE},100nF\n"
++    f"R3,100k,0603,YAGEO,RC0603-100K,C25804,1,电阻,{PRICE},{SHORT_CN}\n"
++    f"C2,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,{PRICE},{SHORT_ASCII}\n"
++    f"R4,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},RC0603-10K\n"
++)
++
++CATALOG = {
++    "name": "脱敏参数目录",
++    "entries": {
++        "C25804": {
++            "mpn": "RC0603FR-0710KL",
++            "manufacturer": "YAGEO",
++            "category": "电阻",
++            "package": "0603",
++            "parameters": {"resistance": "10kΩ", "tolerance": "±1%", "power": "0.1W"},
++        },
++        "C14663": {
++            "mpn": "CC0603KRX7R9BB104",
++            "manufacturer": "YAGEO",
++            "category": "电容",
++            "package": "0603",
++            "parameters": {
++                "capacitance": "100nF", "voltage": "50V", "tolerance": "±10%",
++                "dielectric": "X7R", "polarity": "nonpolarized",
++            },
++        },
++    },
++}
++
++
++def _reset_server_state() -> None:
++    server._SESSIONS.clear()
++    server._AUDIT_SESSIONS.clear()
++    server._CURRENT["key"] = ""
++    server._VERIFY_RESULTS.clear()
++    server._VERIFY_LATEST.clear()
++    server._REQ.audit_id = ""
++
++
++def _build_packages() -> dict:
++    _reset_server_state()
++    server.audit_text(BOM, "redaction.csv", context={"projectName": "脱敏验收", "projectId": "PRJ-REDACT"})
++    server.run_parameter_verification({"catalog": CATALOG})
++    packages = {}
++    for mode in ("production", "internal"):
++        data, manifest, _ = server.run_package_request({"mode": mode})
++        packages[mode] = (data, manifest)
++    return packages
++
++
++def _rel_name(name: str) -> str:
++    parts = name.split("/", 1)
++    return parts[1] if len(parts) == 2 else name
++
++
++def _zip_files(data: bytes) -> dict[str, bytes]:
++    with zipfile.ZipFile(io.BytesIO(data)) as zf:
++        return {_rel_name(n): zf.read(n) for n in zf.namelist() if not n.endswith("/")}
++
++
++def _pdf_reader_module():
++    try:
++        import pypdf  # type: ignore
++        return pypdf
++    except Exception:
++        pass
++    lib = Path(__file__).resolve().parents[1] / "output" / "v067_final_review" / "_pylibs"
++    if lib.exists():
++        sys.path.insert(0, str(lib))
++        try:
++            import pypdf  # type: ignore
++            return pypdf
++        except Exception:
++            return None
++    return None
++
++
++def _pdf_fallback_strings(blob: bytes) -> str:
++    parts = [blob.decode("latin-1", "ignore")]
++    for m in re.finditer(rb"stream\r?\n(.*?)endstream", blob, re.S):
++        try:
++            parts.append(zlib.decompress(m.group(1)).decode("latin-1", "ignore"))
++        except Exception:
++            continue
++    return "\n".join(parts)
++
++
++def _scan_pdf(blob: bytes) -> tuple[str, str]:
++    """返回 (正文, 元数据)；优先 pypdf，缺失时退回原始+zlib 扫描。"""
++    pypdf = _pdf_reader_module()
++    if pypdf is not None:
++        reader = pypdf.PdfReader(io.BytesIO(blob))
++        text = "\n".join((page.extract_text() or "") for page in reader.pages)
++        meta = json.dumps(dict(reader.metadata or {}), ensure_ascii=False, default=str)
++        return text, meta
++    raw = _pdf_fallback_strings(blob)
++    return raw, raw
++
++
++def _scan_packages(packages: dict) -> dict:
++    """返回每个包每种文件的文本内容与 PDF 扫描结果。"""
++    out = {}
++    for mode, (data, _manifest) in packages.items():
++        files = _zip_files(data)
++        text_files = {}
++        pdfs = {}
++        for rel, blob in files.items():
++            low = rel.lower()
++            if low.endswith(".pdf"):
++                body, meta = _scan_pdf(blob)
++                pdfs[rel] = {"body": body, "meta": meta}
++            elif low.endswith((".csv", ".json", ".html", ".txt", ".md")):
++                text_files[rel] = blob.decode("utf-8-sig", "ignore")
++        out[mode] = {"files": files, "text": text_files, "pdf": pdfs}
++    return out
++
++
++def _hits(files: dict, markers: list[str], exclude_pdf: bool = False) -> list[str]:
++    hits = []
++    for rel, content in files["text"].items():
++        for marker in markers:
++            if marker in content:
++                hits.append(f"{rel}: {marker}")
++    if not exclude_pdf:
++        for rel, scanned in files["pdf"].items():
++            combined = scanned["body"] + "\n" + scanned["meta"]
++            for marker in markers:
++                if marker in combined:
++                    hits.append(f"{rel}: {marker}")
++    return hits
++
++
++def _walk_protected_strings(node, out: list[tuple[str, str]], *, protect=False):
++    if isinstance(node, dict):
++        for k, v in node.items():
++            child_protect = _is_remark_protected_key(k)
++            if isinstance(v, str) and child_protect:
++                out.append((str(k), v))
++            elif isinstance(v, (dict, list)):
++                _walk_protected_strings(v, out, protect=child_protect)
++    elif isinstance(node, list):
++        if protect:
++            for v in node:
++                if isinstance(v, str):
++                    out.append(("[]", v))
++                else:
++                    _walk_protected_strings(v, out, protect=protect)
++        else:
++            for v in node:
++                _walk_protected_strings(v, out, protect=protect)
++
++
++def test_production_and_internal_marker_probe_and_short_remarks():
++    packages = _build_packages()
++    scanned = _scan_packages(packages)
++    unique_markers = [MARKER, PRICE, SHORT_ASCII, SHORT_CN]
++
++    prod = scanned["production"]
++    internal = scanned["internal"]
++
++    # 探针与短备注（英文 3 字、中文 2 字）不得出现在 production 的任意文本/PDF 正文与元数据
++    assert _hits(prod, unique_markers) == []
++    # production 仍会以统一占位符替换审计消息中被引用的备注原文
++    assert PLACEHOLDER in prod["text"]["04_审计报告/BOM审计报告.html"]
++    assert PLACEHOLDER in prod["text"]["00_交付说明/检查状态.json"]
++    # 内部包保留原始备注（证明探针有效，不是没检查）
++    assert MARKER in internal["text"]["01_BOM/BOM_原始.csv"]
++    assert MARKER in internal["text"]["00_交付说明/检查状态.json"]
++    assert MARKER in internal["text"]["04_审计报告/BOM审计报告.html"]
++    assert SHORT_ASCII in internal["text"]["01_BOM/BOM_原始.csv"]
++    assert SHORT_CN in internal["text"]["01_BOM/BOM_原始.csv"]
++    # internal PDF 正文包含备注（PDF 可被解析时核查；metadata 也必须可读）
++    internal_pdf = internal["pdf"]["04_审计报告/综合审计报告.pdf"]
++    assert "EasyBOM" in internal_pdf["meta"]
++    if _pdf_reader_module() is not None:
++        assert MARKER in internal_pdf["body"]
++        assert SHORT_ASCII in internal_pdf["body"]
++    prod_pdf = prod["pdf"]["04_审计报告/综合审计报告.pdf"]
++    assert MARKER not in prod_pdf["body"] and MARKER not in prod_pdf["meta"]
++    assert SHORT_ASCII not in prod_pdf["body"]
++
++
++def test_bom_comment_columns_removed_but_normal_material_fields_preserved():
++    packages = _build_packages()
++    scanned = _scan_packages(packages)
++    prod_files = scanned["production"]["files"]
++    internal_files = scanned["internal"]["files"]
++
++    prod_raw = prod_files["01_BOM/BOM_原始.csv"].decode("utf-8-sig")
++    prod_rev = prod_files["01_BOM/BOM_修订.csv"].decode("utf-8-sig")
++    rows_raw = list(csv.reader(io.StringIO(prod_raw)))
++    rows_rev = list(csv.reader(io.StringIO(prod_rev)))
++    # 原始 BOM 脱敏副本剔除单价/备注列，但保留正常生产字段与料号
++    assert "备注" not in rows_raw[0] and "单价" not in rows_raw[0]
++    assert "料号" in rows_raw[0]
++    assert "备注" not in rows_rev[0]
++    # 内部包保留原始备注/价格列
++    internal_raw = internal_files["01_BOM/BOM_原始.csv"].decode("utf-8-sig")
++    assert "备注" in internal_raw.splitlines()[0] and PRICE in internal_raw
++
++    # 正常生产参数不因备注（含 MPN 子串、与 MPN/值相同）被错误替换
++    rev_text = prod_rev
++    for expected in (
++        "RC0603-10K", "CC0603-100N",
++        "10k", "100nF", "0603", "C25804", "C14663",
++    ):
++        assert expected in rev_text
++    assert PLACEHOLDER not in rev_text
++    assert f"{PLACEHOLDER}-10K" not in prod_rev
++    # BOM 修订中两行 R2/R4 的料号保持完整原值（备注 RC0603/RC0603-10K 不污染 MPN）
++    by_ref = {row[0]: row for row in rows_rev[1:]}
++    assert by_ref["R2"][4] == "RC0603-10K"
++    assert by_ref["R4"][4] == "RC0603-10K"
++    assert by_ref["C1"][1] == "100nF"
++    assert by_ref["R1"][1] == "10k"
++
++
++def test_production_structured_fields_not_corrupted_by_remark_redaction():
++    packages = _build_packages()
++    scanned = _scan_packages(packages)
++    prod = scanned["production"]
++    internal = scanned["internal"]
++
++    # 预检 JSON / 检查状态：受保护字段（型号、参数值、位号、封装等）不含占位符
++    for rel in ("00_交付说明/检查状态.json", "06_证据/evidence.json", "06_证据/verification.json"):
++        obj = json.loads(prod["text"][rel])
++        protected: list[tuple[str, str]] = []
++        _walk_protected_strings(obj, protected)
++        assert protected, f"{rel} 应包含生产字段"
++        bad = [(k, v) for k, v in protected if PLACEHOLDER in v or MARKER in v or SHORT_ASCII in v]
++        assert bad == [], f"{rel} 正常生产字段被误替换：{bad[:3]}"
++
++    # 参数证据：目录 MPN/参数与 BOM 正常字段仍在，未被备注替换
++    prod_verify = json.loads(prod["text"]["06_证据/verification.json"])
++    internal_verify = json.loads(internal["text"]["06_证据/verification.json"])
++    for verify in (prod_verify, internal_verify):
++        items = verify.get("items") or []
++        mpns = {it.get("mpn") for it in items}
++        assert "RC0603-10K" in mpns and "CC0603-100N" in mpns
++        assert not any(PLACEHOLDER in str(it.get("mpn") or "") for it in items)
++        comparisons = [c for it in items for c in (it.get("comparisons") or [])]
++        assert any(str(c.get("parameter")) == "resistance" or str(c.get("required") or "") for c in comparisons)
++        assert not any(PLACEHOLDER in json.dumps(c, ensure_ascii=False) for c in comparisons)
++
++    # 一致性报告（HTML）与审计 HTML：正常 MPN/值保留，生产包不含备注原文
++    for rel in ("04_审计报告/多源一致性报告.html", "04_审计报告/BOM审计报告.html"):
++        html = prod["text"][rel]
++        assert "RC0603-10K" in html and "CC0603-100N" in html
++        assert f"{PLACEHOLDER}-10K" not in html
++        assert MARKER not in html and SHORT_ASCII not in html and SHORT_CN not in html
++    # 未提供 CPL 时的贴片一致性报告是明确缺数据提示，同样不得夹带备注原文或破坏占位
++    cpl_html = prod["text"]["02_贴片装配/贴片一致性报告.html"]
++    assert "未提供 CPL" in cpl_html
++    assert MARKER not in cpl_html and SHORT_ASCII not in cpl_html and SHORT_CN not in cpl_html
++    # 内部审计 HTML 保留备注原文
++    assert MARKER in internal["text"]["04_审计报告/BOM审计报告.html"]
++
++    # PDF 正文：正常生产参数 intact，备注原文不泄漏
++    prod_pdf = prod["pdf"]["04_审计报告/综合审计报告.pdf"]
++    assert "RC0603-10K" in prod_pdf["body"] or "RC0603FR-0710KL" in prod_pdf["body"]
++    assert "10k" in prod_pdf["body"] or "100nF" in prod_pdf["body"]
++    assert f"{PLACEHOLDER}-10K" not in prod_pdf["body"]
++    assert MARKER not in prod_pdf["body"]
++    assert SHORT_ASCII not in prod_pdf["body"] and SHORT_CN not in prod_pdf["body"]
++
++
++def test_scrub_helpers_are_field_aware_and_token_bounded():
++    # 备注 RC0603 是正常型号 RC0603-10K 的子串：型号字段受保护，消息字段按 token 边界替换
++    secrets = ["RC0603", "10k", "特急"]
++    node = {
++        "mpn": "RC0603-10K",
++        "value": "10k",
++        "designators": ["R2"],
++        "expected": "10kΩ",
++        "message": "备注/型号为 `RC0603`，参数值为 `10k`，备注 特急，正常型号 RC0603-10K 不受影响",
++        "nested": [{"mpn": "RC0603-10K", "note": "特急"}],
++    }
++    out = _scrub_remarks_tree(node, secrets)
++    assert out["mpn"] == "RC0603-10K"
++    assert out["value"] == "10k"
++    assert out["designators"] == ["R2"]
++    assert out["expected"] == "10kΩ"
++    assert out["message"].count(PLACEHOLDER) >= 3
++    assert "RC0603-10K" in out["message"]  # 正常型号 token 不被子串备注破坏
++    assert "特急" not in out["message"]
++    assert out["nested"][0]["mpn"] == "RC0603-10K"
++    assert out["nested"][0]["note"] == PLACEHOLDER
++    # 短中文备注（2 字）按边界替换；不误伤无备注的其他文本
++    assert _scrub_remarks("内部备注：特急。", ["特急"]) == f"内部备注：{PLACEHOLDER}。"
++    assert _scrub_remarks("正常工作说明", ["急"]) == "正常工作说明"
++
++
++def test_multiple_materials_share_same_remark_and_comment_equals_mpn():
++    # 多物料共用同一备注 + Comment 与正常 MPN 完全相同：均不得出现在 production 备注位置
++    bom = (
++        "位号,值,封装,制造商,料号,供应商料号,数量,分类,备注\n"
++        "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,产线共用备注ZZ9\n"
++        "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,产线共用备注ZZ9\n"
++        "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,CC0603-100N\n"
++    )
++    _reset_server_state()
++    server.audit_text(bom, "multi.csv", context={"projectName": "多物料备注", "projectId": "PRJ-MULTI"})
++    server.run_parameter_verification({"catalog": CATALOG})
++    data, _manifest, _ = server.run_package_request({"mode": "production"})
++    with zipfile.ZipFile(io.BytesIO(data)) as zf:
++        files = {_rel_name(n): zf.read(n) for n in zf.namelist() if not n.endswith("/")}
++    # 共用短备注在所有文本/PDF 中零命中（占位符可出现在审计消息中）
++    scanned = {"text": {k: v.decode("utf-8-sig", "ignore") for k, v in files.items()
++                        if k.lower().endswith((".csv", ".json", ".html", ".txt", ".md"))},
++               "pdf": {}}
++    for k, v in files.items():
++        if k.lower().endswith(".pdf"):
++            b, m = _scan_pdf(v)
++            scanned["pdf"][k] = {"body": b, "meta": m}
++    assert "产线共用备注ZZ9" not in "\n".join(scanned["text"].values())
++    assert all("产线共用备注ZZ9" not in v["body"] + v["meta"] for v in scanned["pdf"].values())
++    # Comment 与 MPN 完全相同：MPN 正常保留，备注列已剔除
++    revised = files["01_BOM/BOM_修订.csv"].decode("utf-8-sig")
++    rows = list(csv.reader(io.StringIO(revised)))
++    assert "备注" not in rows[0]
++    c1 = next(r for r in rows[1:] if r[0] == "C1")
++    assert c1[4] == "CC0603-100N"
++    raw = files["01_BOM/BOM_原始.csv"].decode("utf-8-sig")
++    assert "备注" not in raw.splitlines()[0]
++    assert "CC0603-100N" in raw  # 料号列正常保留
+\ No newline at end of file
+diff --git a/tests/test_v067_round4_session.py b/tests/test_v067_round4_session.py
+new file mode 100644
+index 0000000..9a051fd
+--- /dev/null
++++ b/tests/test_v067_round4_session.py
+@@ -0,0 +1,415 @@
++"""v0.6.7 第四轮评审专项 任务 03/04 回归测试。
++
++03：参数核对/一致性/预检/打包在并发修复或会话切换时只能使用同一份“会话+工作版本+快照”依据，
++    verify_fresh 不得绕过 registeredAsCurrent=False；旧版本预检不得写入新会话 latest。
++04：只改数量写法（2 个 → 2）后来源哈希可能相同，旧 bomText 不得借哈希被认作当前工作版本；
++    旧文本核对结果不得登记为当前证据，也不得进入 latest / 预检采购证据 / 生产包 verification.json。
++"""
++from __future__ import annotations
++
++import base64
++import io
++import json
++import threading
++import zipfile
++
++import pytest
++
++from easybom import server
++from easybom.model import BomItem
++
++BOM = (
++    "位号,值,封装,制造商,料号,供应商料号,数量,分类\n"
++    "R1,10k,0603,YAGEO,RC0603-10K,C25804,2 个,电阻\n"
++    "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻\n"
++    "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容\n"
++)
++
++CATALOG = {
++    "name": "第四轮参数目录",
++    "entries": {
++        "C25804": {
++            "mpn": "RC0603FR-0710KL",
++            "manufacturer": "YAGEO",
++            "category": "电阻",
++            "package": "0603",
++            "parameters": {"resistance": "10kΩ", "tolerance": "±1%", "power": "0.1W"},
++        },
++        "C14663": {
++            "mpn": "CC0603KRX7R9BB104",
++            "manufacturer": "YAGEO",
++            "category": "电容",
++            "package": "0603",
++            "parameters": {
++                "capacitance": "100nF", "voltage": "50V", "tolerance": "±10%",
++                "dielectric": "X7R", "polarity": "nonpolarized",
++            },
++        },
++    },
++}
++
++CATALOG_B64 = base64.b64encode(json.dumps(CATALOG, ensure_ascii=False).encode("utf-8")).decode("ascii")
++
++
++def _reset_server_state() -> None:
++    server._SESSIONS.clear()
++    server._AUDIT_SESSIONS.clear()
++    server._CURRENT["key"] = ""
++    server._VERIFY_RESULTS.clear()
++    server._VERIFY_LATEST.clear()
++    server._REQ.audit_id = ""
++
++
++def _procurement_check(preflight: dict) -> dict:
++    return next(c for c in preflight["checklist"] if c["key"] == "procurement")
++
++
++def _audit(text: str, name: str, project_id: str) -> dict:
++    server.audit_text(text, name, context={"projectName": name, "projectId": project_id})
++    return server._active_entry()
++
++
++def _read_zip_json(data: bytes, suffix: str) -> dict:
++    with zipfile.ZipFile(io.BytesIO(data)) as zf:
++        name = next(n for n in zf.namelist() if n.endswith(suffix))
++        return json.loads(zf.read(name).decode("utf-8"))
++
++
++# ---------------------------------------------------------------------------
++# 任务 03：并发版本/快照一致性
++# ---------------------------------------------------------------------------
++
++def test_consistency_verify_during_fix_not_registered_current(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "cons-fix.csv", "PRJ-CONS-FIX")
++    v0 = entry["workingVersion"]["versionId"]
++
++    import easybom.verify as verify_mod
++    real_verify_items = verify_mod.verify_items
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_verify(*args, **kwargs):
++        started.set()
++        assert release.wait(15), "等待放行超时"
++        return real_verify_items(*args, **kwargs)
++
++    monkeypatch.setattr(verify_mod, "verify_items", slow_verify)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_consistency_check({"catalogFileBase64": CATALOG_B64})
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    applied = server.apply_fix(None)
++    assert applied["versionId"] != v0
++    release.set()
++    t.join(15)
++    result = captured["result"]
++    # 现场新算结果在计算期间版本已变化：不得当成当前证据，也不得写进 latest 一致性结果
++    assert result.get("verificationId", "") == ""
++    assert result.get("verificationStaleIgnored") is True
++    assert result.get("staleDuringCheck") is True
++    assert entry.get("consistencyResult") in (None, {})
++    assert entry["lastVerificationId"] == ""
++    assert server.latest_verification() is None
++    # 新版本重新走一致性检查 + 参数核对能恢复正常绑定
++    fresh = server.run_preflight_check({"catalogFileBase64": CATALOG_B64})
++    proc = _procurement_check(fresh)
++    assert fresh.get("verificationId", "") != ""
++    assert proc["details"].get("verificationId") == fresh["verificationId"]
++    assert entry["lastVerificationId"] == fresh["verificationId"]
++
++
++def test_preflight_verify_during_fix_not_registered_current(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "pre-fix.csv", "PRJ-PRE-FIX")
++    v0 = entry["workingVersion"]["versionId"]
++
++    import easybom.verify as verify_mod
++    real_verify_items = verify_mod.verify_items
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_verify(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_verify_items(*args, **kwargs)
++
++    monkeypatch.setattr(verify_mod, "verify_items", slow_verify)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_preflight_check({"catalogFileBase64": CATALOG_B64})
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    assert server.apply_fix(None)["versionId"] != v0
++    release.set()
++    t.join(15)
++    result = captured["result"]
++    assert result.get("verificationId", "") == ""
++    assert result.get("verificationStaleIgnored") is True
++    assert result.get("staleDuringCheck") is True
++    assert _procurement_check(result)["details"].get("verificationId", "") == ""
++    assert entry.get("preflightResult") is None
++    assert entry["lastVerificationId"] == ""
++    assert server.latest_verification() is None
++
++
++def test_preflight_changed_after_verify_registered_not_saved(monkeypatch):
++    """核对已成功登记后、预检结果计算完之前发生修复：旧版本预检不得写入 latest。"""
++    _reset_server_state()
++    entry = _audit(BOM, "pre-late-fix.csv", "PRJ-PRE-LATE")
++    v0 = entry["workingVersion"]["versionId"]
++
++    real_preflight = server.preflight_bom
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_preflight(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_preflight(*args, **kwargs)
++
++    monkeypatch.setattr(server, "preflight_bom", slow_preflight)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_preflight_check({"catalogFileBase64": CATALOG_B64})
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    assert server.apply_fix(None)["versionId"] != v0
++    release.set()
++    t.join(15)
++    result = captured["result"]
++    assert result.get("staleDuringCheck") is True
++    assert entry.get("preflightResult") is None
++    # 已登记的旧版本核对随修复失效，latest 不再返回
++    assert server.latest_verification() is None
++
++
++def test_preflight_snapshot_change_during_check_not_saved(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "pre-snap.csv", "PRJ-PRE-SNAP")
++
++    real_preflight = server.preflight_bom
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_preflight(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_preflight(*args, **kwargs)
++
++    monkeypatch.setattr(server, "preflight_bom", slow_preflight)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_preflight_check({})
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    # 检查期间工程快照被同步为新对象
++    server.sync_project_snapshot({
++        "snapshot": {"projectName": "pre-snap.csv", "boards": [{"name": "Board1", "components": []}]},
++        "source": "test",
++    })
++    release.set()
++    t.join(15)
++    result = captured["result"]
++    assert result.get("staleDuringCheck") is True
++    assert "快照" in str(result.get("staleDuringCheckReason") or "")
++    assert entry.get("preflightResult") is None
++
++
++def test_preflight_session_switch_during_check_not_saved(monkeypatch):
++    _reset_server_state()
++    entry_a = _audit(BOM, "switch-a.csv", "PRJ-SW-A")
++
++    real_preflight = server.preflight_bom
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_preflight(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_preflight(*args, **kwargs)
++
++    monkeypatch.setattr(server, "preflight_bom", slow_preflight)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_preflight_check({})
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    entry_b = _audit(BOM, "switch-b.csv", "PRJ-SW-B")
++    release.set()
++    t.join(15)
++    result = captured["result"]
++    assert result.get("staleDuringCheck") is True
++    assert "会话" in str(result.get("staleDuringCheckReason") or "")
++    assert entry_a.get("preflightResult") is None
++    assert entry_b.get("preflightResult") is None
++
++
++def test_package_cancelled_when_fix_happens_during_build(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "pkg-race.csv", "PRJ-PKG-RACE")
++    v0 = entry["workingVersion"]["versionId"]
++
++    import easybom.delivery as delivery_mod
++    real_build = delivery_mod.build_delivery_zip
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_build(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_build(*args, **kwargs)
++
++    monkeypatch.setattr(delivery_mod, "build_delivery_zip", slow_build)
++    captured = {}
++
++    def worker():
++        try:
++            captured["result"] = server.run_package_request({"mode": "production"})
++        except Exception as exc:  # noqa: BLE001
++            captured["error"] = exc
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    assert server.apply_fix(None)["versionId"] != v0
++    release.set()
++    t.join(15)
++    assert "error" in captured and not captured.get("result")
++    assert "生成交付包期间项目状态已变化" in str(captured["error"])
++    assert entry.get("preflightResult") is None
++
++
++def test_package_blocks_preflight_that_became_stale(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "pkg-stale.csv", "PRJ-PKG-STALE")
++    v0 = entry["workingVersion"]["versionId"]
++
++    real_preflight = server.preflight_bom
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_preflight(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_preflight(*args, **kwargs)
++
++    monkeypatch.setattr(server, "preflight_bom", slow_preflight)
++    captured = {}
++
++    def worker():
++        try:
++            captured["result"] = server.run_package_request({"mode": "production"})
++        except Exception as exc:  # noqa: BLE001
++            captured["error"] = exc
++
++    t = threading.Thread(target=worker, daemon=True)
++    t.start()
++    assert started.wait(15)
++    assert server.apply_fix(None)["versionId"] != v0
++    release.set()
++    t.join(15)
++    assert "error" in captured and not captured.get("result")
++    assert "不能生成交付包" in str(captured["error"])
++    assert entry.get("preflightResult") is None
++
++
++# ---------------------------------------------------------------------------
++# 任务 04：数量写法修复后来源哈希相同的旧 bomText
++# ---------------------------------------------------------------------------
++
++def test_old_bom_text_with_same_source_hash_not_bound_after_quantity_fix():
++    _reset_server_state()
++    entry = _audit(BOM, "same-hash.csv", "PRJ-SAME-HASH")
++    verified = server.run_parameter_verification({"catalog": CATALOG})
++    old_vid = verified["verificationId"]
++    old_hash = verified["sourceBomHash"]
++    assert entry["lastVerificationId"] == old_vid
++
++    applied = server.apply_fix(None)
++    assert applied["applied"] >= 1
++    # 关键复现场景：只改数量写法，raw 未变，来源哈希保持不变
++    assert server._items_source_hash(entry["items"]) == old_hash
++    assert entry["lastVerificationId"] == ""
++
++    # 任务 04：旧 bomText 与当前工作版本的有效内容摘要（含 quantity_raw）不同，
++    # 即使 raw 来源哈希相同也不能被认作当前工作版本
++    ctx = server._verification_session_ctx()
++    assert server._text_matches_session(ctx, BOM, "same-hash.csv") is False
++    assert server._items_content_hash(server._parse_items_from_text(BOM)) != server._items_content_hash(ctx["items"])
++
++    # 旧 bomText 与当前工作版本文本不同：不绑定 workingVersionId、不登记当前证据
++    old_text_result = server.run_parameter_verification({"catalog": CATALOG, "bomText": BOM})
++    assert old_text_result.get("registeredAsCurrent") is False
++    assert not old_text_result.get("workingVersionId")
++    assert old_text_result["verificationId"] != old_vid
++    assert entry["lastVerificationId"] == ""
++    assert server.latest_verification() is None
++
++    # /api/verification/latest 对应函数：仍为空
++    assert server.latest_verification() is None
++
++    # 预检采购证据不携带旧文本的核对结果
++    pf_old = server.run_preflight_check({"bomText": BOM})
++    assert _procurement_check(pf_old)["details"].get("verificationId", "") == ""
++    assert pf_old.get("verificationId", "") == ""
++    assert entry.get("preflightResult") is None
++
++    pf_default = server.run_preflight_check({})
++    assert _procurement_check(pf_default)["details"].get("verificationId", "") == ""
++
++    # 生产包 06_证据/verification.json 与检查状态都不携带旧结果
++    data, manifest, _ = server.run_package_request({"mode": "production"})
++    evidence = _read_zip_json(data, "06_证据/verification.json")
++    status = _read_zip_json(data, "00_交付说明/检查状态.json")
++    assert evidence.get("verificationId", "") == ""
++    assert status["procurement"]["verificationId"] == ""
++    assert old_text_result["verificationId"] not in json.dumps(manifest, ensure_ascii=False)
++    assert old_vid not in json.dumps(manifest, ensure_ascii=False)
++
++    # 当前工作版本重新核对后正常绑定并可复现
++    fresh = server.run_parameter_verification({"catalog": CATALOG, "bomText": entry["text"]})
++    assert fresh.get("registeredAsCurrent") is True
++    assert fresh["workingVersionId"] == entry["workingVersion"]["versionId"]
++    assert entry["lastVerificationId"] == fresh["verificationId"]
++    assert server.latest_verification()["verificationId"] == fresh["verificationId"]
++    pf_new = server.run_preflight_check({"bomText": entry["text"]})
++    assert _procurement_check(pf_new)["details"].get("verificationId") == fresh["verificationId"]
++    data2, manifest2, _ = server.run_package_request({"mode": "production"})
++    assert _read_zip_json(data2, "06_证据/verification.json")["verificationId"] == fresh["verificationId"]
++
++
++def test_old_bom_text_not_used_even_if_only_quantity_representation_differs():
++    """不依赖 apply_fix：手工构造只差数量写法的两份 BOM，确认不会只凭 raw 来源哈希放行。"""
++    _reset_server_state()
++    v1 = BOM
++    v2 = BOM.replace("2 个", "2")
++    entry = _audit(v1, "repr.csv", "PRJ-REPR")
++    server.audit_text(v2, "repr.csv", context={"projectName": "repr.csv", "projectId": "PRJ-REPR"})
++    entry = server._active_entry()
++    assert server._items_content_hash(server._parse_items_from_text(v1)) != server._items_content_hash(entry["items"])
++    ctx = server._verification_session_ctx()
++    assert server._text_matches_session(ctx, v1, "repr.csv") is False
++    # 当前版本文本可以被识别为同一工作版本
++    assert server._text_matches_session(ctx, v2, "repr.csv") is True
++    res = server.run_parameter_verification({"catalog": CATALOG, "bomText": v1})
++    assert res.get("registeredAsCurrent") is False
++    assert not res.get("workingVersionId")
++    assert entry["lastVerificationId"] == ""
++    assert server.latest_verification() is None
+\ No newline at end of file
+diff --git a/tests/test_v067_round4_tools.py b/tests/test_v067_round4_tools.py
+new file mode 100644
+index 0000000..eec618f
+--- /dev/null
++++ b/tests/test_v067_round4_tools.py
+@@ -0,0 +1,255 @@
++"""v0.6.7 第四轮评审任务 07：写入型工具 tools/move_pcb_no_group.js 安全护栏测试。
++
++用 Node + 模拟 EDA API 执行真实脚本，验证：
++- 缺 confirmTestCopy / 缺 projectPath / 不在副本根目录 / 等于原始工程路径 一律拒绝且不调用 modify/save；
++- 必须显式 pcbUuid，位号必须唯一存在；
++- 保存抛错或返回 false 不得 ok=true；
++- 保存后回读不一致判定未落盘，不得 ok=true；
++- 只有身份、目标、保存、回读全部通过才返回 ok=true。
++"""
++from __future__ import annotations
++
++import json
++import shutil
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPT = ROOT / "tools" / "move_pcb_no_group.js"
++
++HARNESS = r"""
++const fs = require('fs');
++const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
++const script = fs.readFileSync(process.argv[3], 'utf8');
++const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
++const clone = (v) => JSON.parse(JSON.stringify(v));
++let components = clone(config.components || []);
++let persisted = clone(components);
++const initialComponents = clone(components);
++let saveCalls = 0;
++let modifyCalls = 0;
++
++const normalizeList = (args) => {
++  const first = args[0];
++  if (Array.isArray(first)) return first;
++  if (first && typeof first === 'object') return [first];
++  return [Object.assign({ primitiveId: first }, args[1] || {})];
++};
++
++const eda = {
++  dmt_Project: {
++    waitForReady: async (p) => (config.waitReady === undefined ? true : config.waitReady),
++    getCurrentProjectInfo: async () => clone(config.info),
++  },
++  dmt_EditorControl: {
++    openDocument: async () => 1,
++    activateDocument: async () => {},
++    waitForDocumentReady: async () => {},
++  },
++  pcb_PrimitiveComponent: {
++    getAll: async () => clone(config.readbackOld ? initialComponents : components),
++    modify: async (...args) => {
++      modifyCalls += 1;
++      if (config.modifyThrows) throw new Error('modify fail');
++      for (const patch of normalizeList(args)) {
++        if (!patch || !patch.primitiveId) continue;
++        const target = components.find((c) => c.primitiveId === patch.primitiveId);
++        if (target) {
++          for (const k of ['x', 'y', 'rotation', 'layer']) {
++            if (patch[k] !== undefined) target[k] = patch[k];
++          }
++        }
++      }
++      return true;
++    },
++  },
++  pcb_Document: {
++    save: async () => {
++      saveCalls += 1;
++      if (config.saveThrows) throw new Error('disk full');
++      if (config.saveResult !== undefined) return config.saveResult;
++      persisted = clone(components);
++      return true;
++    },
++  },
++};
++(async () => {
++  let out;
++  try {
++    const runner = new AsyncFunction('eda', '__CLI__', script);
++    const result = await runner(eda, { args: config.args });
++    out = { result, saveCalls, modifyCalls };
++  } catch (err) {
++    out = { exception: String((err && err.message) || err), saveCalls, modifyCalls };
++  }
++  process.stdout.write(JSON.stringify(out));
++})();
++"""
++
++
++def _node() -> str:
++    node = shutil.which("node")
++    if node:
++        return node
++    venv_node = str(Path(sys.executable).parent / "node.exe")
++    if Path(venv_node).exists():
++        return venv_node
++    try:
++        from easybom import bridge
++        return bridge._node_exe()
++    except Exception:
++        pytest.skip("本机没有可用的 Node.js，无法运行 JS 护栏测试")
++
++
++def _run_script(tmp_path, **config):
++    harness = tmp_path / "harness.cjs"
++    harness.write_text(HARNESS, encoding="utf-8")
++    cfg_path = tmp_path / "config.json"
++    args = config.pop("args")
++    base = {
++        "args": args,
++        "info": {"title": "copy", "data": [{"pcb": {"uuid": "PCB-1"}}]},
++        "components": [
++            {"primitiveId": "P-R1", "designator": "R1", "x": 2295, "y": -1965, "rotation": 180, "layer": "Top"},
++            {"primitiveId": "P-C1", "designator": "C1", "x": 2670, "y": -1380, "rotation": 90, "layer": "Top"},
++        ],
++    }
++    base.update(config)
++    cfg_path.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
++    proc = subprocess.run(
++        [_node(), str(harness), str(cfg_path), str(SCRIPT)],
++        capture_output=True, text=True, encoding="utf-8", timeout=30,
++    )
++    assert proc.returncode == 0, proc.stderr
++    return json.loads(proc.stdout or "{}")
++
++
++def _base_args(**overrides):
++    args = {
++        "projectPath": "C:/work/copies/project_mod/copy.eprj3",
++        "testCopyRoot": "C:/work/copies",
++        "originalProjectPath": "C:/Users/myy/Desktop/original/copy.eprj3",
++        "confirmTestCopy": True,
++        "pcbUuid": "PCB-1",
++        "designator": "R1",
++        "dxMil": 79,
++        "dyMil": 0,
++        "expectedProjectTitle": "copy",
++    }
++    args.update(overrides)
++    return args
++
++
++def test_move_script_success_only_after_save_and_persisted_readback(tmp_path):
++    out = _run_script(tmp_path, args=_base_args())
++    assert "exception" not in out, out
++    result = out["result"]
++    assert result["ok"] is True
++    assert result["saveOk"] is True and result["persisted"] is True
++    assert out["saveCalls"] == 1 and out["modifyCalls"] == 1
++    assert result["before"]["x"] == 2295 and result["after"]["x"] == 2374
++    assert result["after"]["y"] == -1965 and result["after"]["rotation"] == 180 and result["after"]["layer"] == "Top"
++
++
++@pytest.mark.parametrize("bad_args,error_part", [
++    ({"confirmTestCopy": False}, "confirmTestCopy"),
++    ({"confirmTestCopy": "true"}, "confirmTestCopy"),
++    ({"projectPath": ""}, "projectPath"),
++    ({"projectPath": "C:/work/copies/copy.epro"}, ".eprj3"),
++    ({"projectPath": "C:/work/elsewhere/copy.eprj3"}, "testCopyRoot"),
++    ({"projectPath": "C:/Users/myy/Desktop/original/copy.eprj3"}, "原始工程"),
++    ({"testCopyRoot": "C:/Users/myy/Desktop"}, "拒绝执行"),
++    ({"originalProjectPath": ""}, "originalProjectPath"),
++    ({"pcbUuid": ""}, "pcbUuid"),
++    ({"pcbUuid": "PCB-NOT-EXIST"}, "PCB UUID"),
++    ({"designator": ""}, "designator"),
++    ({"designator": "R9"}, "未找到位号"),
++    ({"dxMil": 0, "dyMil": 0}, "不能同时为 0"),
++    ({"dxMil": "abc"}, "有限数值"),
++    ({"expectedProjectTitle": "other"}, "expectedProjectTitle"),
++])
++def test_move_script_rejects_bad_identity_or_target_without_writing(tmp_path, bad_args, error_part):
++    out = _run_script(tmp_path, args=_base_args(**bad_args))
++    assert "exception" not in out, out
++    assert out["result"]["ok"] is False
++    assert error_part in out["result"]["error"]
++    assert out["modifyCalls"] == 0 and out["saveCalls"] == 0
++
++
++def test_move_script_rejects_duplicate_designator(tmp_path):
++    dup = [
++        {"primitiveId": "P1", "designator": "R1", "x": 1, "y": 2, "rotation": 0, "layer": "Top"},
++        {"primitiveId": "P2", "designator": "R1", "x": 3, "y": 4, "rotation": 0, "layer": "Top"},
++    ]
++    out = _run_script(tmp_path, args=_base_args(), components=dup)
++    assert out["result"]["ok"] is False
++    assert "位号不唯一" in out["result"]["error"]
++    assert out["modifyCalls"] == 0 and out["saveCalls"] == 0
++
++
++def test_move_script_save_throw_or_false_never_ok(tmp_path):
++    out = _run_script(tmp_path, args=_base_args(), saveThrows=True)
++    assert out["result"]["ok"] is False
++    assert "保存失败" in out["result"]["error"]
++    assert out["result"]["saveOk"] is False
++    assert out["saveCalls"] == 1
++
++    out2 = _run_script(tmp_path, args=_base_args(), saveResult=False)
++    assert out2["result"]["ok"] is False
++    assert out2["result"]["saveOk"] is False
++    assert out2["saveCalls"] == 1
++
++    out3 = _run_script(tmp_path, args=_base_args(), saveResult={"ok": False, "message": "写入失败"})
++    assert out3["result"]["ok"] is False
++    assert out3["result"]["saveOk"] is False
++
++
++def test_move_script_readback_mismatch_is_not_ok(tmp_path):
++    out = _run_script(tmp_path, args=_base_args(), readbackOld=True)
++    assert out["result"]["ok"] is False
++    assert out["result"]["saveOk"] is True
++    assert out["result"]["persisted"] is False
++    assert "回读失败" in out["result"]["error"]
++
++
++def test_move_script_modify_failure_does_not_save(tmp_path):
++    out = _run_script(tmp_path, args=_base_args(), modifyThrows=True)
++    assert out["result"]["ok"] is False
++    assert "修改失败" in out["result"]["error"]
++    assert out["saveCalls"] == 0
++
++
++def test_move_script_rotation_and_layer_targets_are_verified_after_save(tmp_path):
++    out = _run_script(tmp_path, args=_base_args(dxMil=0, dyMil=0, rotationDeltaDeg=90))
++    assert out["result"]["ok"] is True and out["result"]["persisted"] is True
++    assert out["result"]["after"]["rotation"] == 270
++    assert out["result"]["after"]["layer"] == "Top"
++    assert out["result"]["after"]["x"] == 2295
++
++    out2 = _run_script(tmp_path, args=_base_args(dxMil=0, dyMil=0, layer="Bottom"))
++    assert out2["result"]["ok"] is True and out2["result"]["persisted"] is True
++    assert out2["result"]["after"]["layer"] == 2
++    assert out2["result"]["after"]["rotation"] == 180
++
++    out3 = _run_script(tmp_path, args=_base_args(dxMil=0, dyMil=0, layer="Edge"))
++    assert out3["result"]["ok"] is False and "layer" in out3["result"]["error"]
++    assert out3["saveCalls"] == 0 and out3["modifyCalls"] == 0
++
++
++def test_move_script_path_identity_from_project_info_and_wait_ready(tmp_path):
++    out = _run_script(tmp_path, args=_base_args(), waitReady=False)
++    assert out["result"]["ok"] is False and "waitForReady" in out["result"]["error"]
++    assert out["saveCalls"] == 0 and out["modifyCalls"] == 0
++
++    info = {
++        "title": "copy",
++        "path": "C:/Users/myy/Desktop/original/copy.eprj3",
++        "data": [{"pcb": {"uuid": "PCB-1"}}],
++    }
++    out2 = _run_script(tmp_path, args=_base_args(), info=info)
++    assert out2["result"]["ok"] is False
++    assert "当前工程路径与 projectPath 不一致" in out2["result"]["error"]
++    assert out2["saveCalls"] == 0 and out2["modifyCalls"] == 0
+\ No newline at end of file
+diff --git a/tools/export_project_snapshot.js b/tools/export_project_snapshot.js
+index 1d1584b..8a83b07 100644
+--- a/tools/export_project_snapshot.js
++++ b/tools/export_project_snapshot.js
+@@ -3,6 +3,29 @@
+ // 返回可直接交给 easybom.instances.normalize_snapshot 的工程快照对象。
+ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+ const includePcb = !(__CLI__.args && __CLI__.args.includePcb === false);
++// v0.6.7 补强：声明 PCB 元件坐标 x/y 的单位，供 EasyBOM 做“CPL 坐标 ↔ 快照坐标”比对。
++// 2026-12-18 对嘉立创 EDA 专业版 V4.1.128 实测：pcb_Document / pcb_PrimitiveComponent
++// 的原型上没有任何读取单位的接口（只有命令组/修改/读取引脚等方法），无法动态查询；
++// 而实际导出值 BUZZER1 x=2390 / y=-2435 与 mm 版 CPL 的 60.706mm / -61.849mm 正好相差
++// ×0.0254，可确认 EDA 内部 PCB 坐标单位是 mil。若未来 EDA 改变内部单位，
++// 该声明会让坐标校验报“偏差超过容差”，从而暴露约定失配而不是静默贴错。
++const PCB_COORD_UNIT = "mil";
++// v0.6.7 第四轮评审任务 01：同时保留并规范化坐标系、原点与旋转语义，供 CPL 坐标比对确认基准兼容。
++// 这些语义不是从坐标数值大小猜测，而是来自 F1 实测对照（快照 -90° ↔ CPL 270°、Top ↔ T、
++// 快照 y=-2435 mil ↔ CPL -61.849 mm 符号一致）与嘉立创 EDA 专业版常规约定；unitSource 记录依据，
++// 非嘉立创来源的快照（没有这份 coordinate 声明）会被明确判为 UNVERIFIED，而不是默认按 mil 处理。
++const PCB_COORDINATE_BASIS = {
++  system: "cartesian-2d",
++  frame: "board-absolute",
++  origin: "board-origin",
++  yAxis: "up",
++  rotationUnit: "deg",
++  rotationDirection: "ccw",
++  rotationConvention: "mod360",
++  layerConvention: "top-bottom",
++  unit: PCB_COORD_UNIT,
++  unitSource: "lceda-pro-v4.1.128-measured",
++};
+ 
+ const call = (obj, prop, method) => {
+   try {
+@@ -71,7 +94,14 @@ for (const board of (info?.data || [])) {
+     boardId,
+     name: boardName,
+     pages: [],
+-    pcb: { docId: str(board.pcb?.uuid || ""), name: str(board.pcb?.name || `${boardName} PCB`), uuid: str(board.pcb?.uuid || ""), components: [] },
++    pcb: {
++      docId: str(board.pcb?.uuid || ""),
++      name: str(board.pcb?.name || `${boardName} PCB`),
++      uuid: str(board.pcb?.uuid || ""),
++      unit: PCB_COORD_UNIT,
++      coordinate: { ...PCB_COORDINATE_BASIS },
++      components: [],
++    },
+   };
+   const schPages = board.schematic && Array.isArray(board.schematic.page) ? board.schematic.page : [];
+   for (const page of schPages) {
+diff --git a/tools/move_pcb_no_group.js b/tools/move_pcb_no_group.js
+index debdee8..3d18ce9 100644
+--- a/tools/move_pcb_no_group.js
++++ b/tools/move_pcb_no_group.js
+@@ -1,15 +1,85 @@
+-// 只读试探：不加命令组，直接 modify 一个元件坐标，看是否被接受并落盘（仍只在副本上执行）
++// 写入型测试工具：修改测试副本 PCB 中指定元件的 X/Y 坐标、旋转和层别并保存。
++// 不是只读脚本！仅在明确确认测试副本身份后执行；任何情况下不得修改原始工程。
++//
++// __CLI__.args 必填：
++//   projectPath:         当前打开的测试副本 .eprj3 路径（必须在 testCopyRoot 之下）
++//   testCopyRoot:        允许写入的测试副本根目录（不能包含原始工程）
++//   originalProjectPath: 原始工程 .eprj3 路径（绝不允许与 projectPath 相同）
++//   confirmTestCopy:     必须显式为 true，确认当前打开的是测试副本
++//   pcbUuid:             必须显式提供目标 PCB UUID（不再自动挑选第一块 PCB）
++//   designator:          目标位号（必须在 PCB 中唯一存在）
++// 可选（至少指定一项，否则拒绝无意义写入）：
++//   dxMil / dyMil:       坐标增量（mil，默认 0）
++//   rotationDeltaDeg:    旋转增量（度，默认 0；结果按 mod 360 规范化）
++//   layer:               目标层别："Top" / "Bottom"（或 EDA 原始值 1 / 2）
++//   expectedProjectTitle: 若提供，必须与当前工程标题一致
+ const a = __CLI__.args || {};
+-const designator = a.designator || "R1";
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const fail = (error, extra) => Object.assign({ ok: false, error: String(error || "未知错误") }, extra || {});
++const normPath = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
++const normRot = (v) => { const n = Number(v); return Number.isFinite(n) ? ((n % 360) + 360) % 360 : NaN; };
++
++const projectPath = String(a.projectPath || "").trim();
++const testCopyRoot = String(a.testCopyRoot || "").trim();
++const originalProjectPath = String(a.originalProjectPath || "").trim();
++const designator = String(a.designator || "").trim().toUpperCase();
++const pcbUuid = String(a.pcbUuid || "").trim();
+ const dx = Number(a.dxMil || 0);
+ const dy = Number(a.dyMil || 0);
+-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const rotationDelta = Number(a.rotationDeltaDeg || 0);
++let layerTarget = null;
++if (a.layer !== undefined && a.layer !== null && String(a.layer).trim() !== "") {
++  const rawLayer = String(a.layer).trim().toLowerCase();
++  if (rawLayer === "top" || rawLayer === "1") layerTarget = 1;
++  else if (rawLayer === "bottom" || rawLayer === "2") layerTarget = 2;
++  else return fail("layer 只能是 Top/Bottom（或 1/2），收到：" + a.layer);
++}
++
++// 1) 测试副本身份确认：缺一不可，且任何情况下不得指向原始工程
++if (a.confirmTestCopy !== true) {
++  return fail("必须显式传入 confirmTestCopy=true 确认操作对象是测试副本");
++}
++if (!projectPath || !/\.eprj3$/i.test(projectPath)) {
++  return fail("必须显式提供测试副本 .eprj3 的 projectPath");
++}
++if (!testCopyRoot) return fail("必须显式提供 testCopyRoot（允许写入的副本根目录）");
++if (!originalProjectPath) return fail("必须显式提供 originalProjectPath（用于拒绝写入原始工程）");
++const normProject = normPath(projectPath);
++const normCopyRoot = normPath(testCopyRoot);
++const normOriginal = normPath(originalProjectPath);
++if (normProject === normOriginal) {
++  return fail("拒绝修改原始工程：projectPath 与 originalProjectPath 相同");
++}
++if (!normProject.startsWith(normCopyRoot + "/")) {
++  return fail("拒绝执行：projectPath 不在确认的测试副本目录 testCopyRoot 之下");
++}
++if (normOriginal === normCopyRoot || normOriginal.startsWith(normCopyRoot + "/")) {
++  return fail("拒绝执行：testCopyRoot 不能包含原始工程");
++}
++if (!pcbUuid) return fail("必须显式提供目标 pcbUuid，禁止自动挑选第一块 PCB");
++if (!designator) return fail("必须显式提供目标位号 designator");
++if (!Number.isFinite(dx) || !Number.isFinite(dy)) return fail("dxMil/dyMil 必须是有限数值");
++if (!Number.isFinite(rotationDelta)) return fail("rotationDeltaDeg 必须是有限数值");
++if (dx === 0 && dy === 0 && rotationDelta === 0 && layerTarget === null) {
++  return fail("dxMil 与 dyMil 不能同时为 0（且未指定 rotationDeltaDeg/layer，拒绝无意义写入）");
++}
+ 
++// 2) 用 EDA 工程就绪查询核对当前工程路径；若工程树返回路径字段也必须一致
++let ready = null;
++try { ready = await eda.dmt_Project.waitForReady(projectPath, 8000); }
++catch (e) { return fail("无法确认当前工程路径：" + (e && e.message)); }
++if (ready === false) return fail("当前打开的工程与 projectPath 不一致（waitForReady=false）");
+ const info = await eda.dmt_Project.getCurrentProjectInfo();
++const infoPath = String((info && (info.path || info.projectPath || info.filePath)) || "").trim();
++if (infoPath && normPath(infoPath) !== normProject) {
++  return fail("当前工程路径与 projectPath 不一致：" + infoPath);
++}
++if (a.expectedProjectTitle && String(info && info.title || "").trim() !== String(a.expectedProjectTitle).trim()) {
++  return fail("当前工程标题与 expectedProjectTitle 不一致");
++}
+ const boards = (info && info.data) || [];
+-let pcbUuid = "";
+-for (const b of boards) { if (b && b.pcb && b.pcb.uuid) { pcbUuid = b.pcb.uuid; break; } }
+-if (!pcbUuid) throw new Error("未找到 PCB");
++const board = boards.find((b) => b && b.pcb && String(b.pcb.uuid || "") === pcbUuid);
++if (!board) return fail("未在当前工程中找到显式指定的 PCB UUID：" + pcbUuid);
+ const tabId = await eda.dmt_EditorControl.openDocument(pcbUuid);
+ if (tabId) { await eda.dmt_EditorControl.activateDocument(tabId); await eda.dmt_EditorControl.waitForDocumentReady(tabId, 8000); }
+ await sleep(300);
+@@ -19,13 +89,24 @@ const getAll = async () => {
+   return Array.isArray(res) ? res : (res && res.data) || [];
+ };
+ const listBefore = await getAll();
+-const target = listBefore.find((c) => c.designator === designator);
+-if (!target) throw new Error("PCB 中未找到位号 " + designator);
++const matches = listBefore.filter((c) => String(c && c.designator || "").trim().toUpperCase() === designator);
++if (matches.length !== 1) {
++  return fail(matches.length ? "PCB 中位号不唯一：" + designator : "PCB 中未找到位号 " + designator);
++}
++const target = matches[0];
++if (!target.primitiveId) return fail("目标元件缺少 primitiveId，无法安全修改：" + designator);
+ const before = { x: target.x, y: target.y, rotation: target.rotation, layer: target.layer };
+-const patch = { x: Number(target.x) + dx, y: Number(target.y) + dy, rotation: target.rotation, layer: target.layer };
++const patch = {
++  x: Number(target.x) + dx,
++  y: Number(target.y) + dy,
++  rotation: rotationDelta === 0 ? target.rotation : normRot(Number(target.rotation) + rotationDelta),
++  layer: layerTarget === null ? target.layer : layerTarget,
++};
++if (!Number.isFinite(patch.x) || !Number.isFinite(patch.y)) return fail("目标坐标计算结果非法");
++if (!Number.isFinite(Number(patch.rotation))) return fail("目标旋转角度计算结果非法");
+ 
+ const attempts = [];
+-let ok = "";
++let used = "";
+ const forms = [
+   ["modify(id, patch)", () => eda.pcb_PrimitiveComponent.modify(target.primitiveId, patch)],
+   ["modify({primitiveId, ...patch})", () => eda.pcb_PrimitiveComponent.modify(Object.assign({ primitiveId: target.primitiveId }, patch))],
+@@ -33,20 +114,63 @@ const forms = [
+ ];
+ for (const [label, fn] of forms) {
+   try {
+-    await fn();
+-    ok = label;
++    const r = await fn();
++    if (r === false || (r && typeof r === "object" && r.ok === false)) {
++      attempts.push(label + " -> 返回失败");
++      continue;
++    }
++    used = label;
+     break;
+   } catch (e) {
+     attempts.push(label + " -> " + (e && e.message));
+   }
+ }
+-if (!ok) return { designator, before, attempts, ok: false };
++if (!used) return fail("PCB 元件修改失败", { designator, before, attempts, ok: false });
+ 
+-let saved = "";
+-try { await eda.pcb_Document.save(); saved = "save() ok"; } catch (e) { saved = "save() 失败: " + e.message; }
++// 3) 保存失败绝不能返回 ok=true
++let saveResult;
++let saveOk = false;
++try {
++  saveResult = await eda.pcb_Document.save();
++  saveOk = !(saveResult === false || saveResult === null || (saveResult && typeof saveResult === "object" && saveResult.ok === false));
++} catch (e) {
++  return fail("PCB 保存失败：" + (e && e.message), { designator, before, attempts, saveOk: false, ok: false });
++}
++if (!saveOk) {
++  return fail("PCB 保存接口返回失败：" + JSON.stringify(saveResult), { designator, before, attempts, saveOk: false, ok: false });
++}
+ await sleep(500);
+ 
+-const afterTarget = (await getAll()).find((c) => c.designator === designator);
++// 4) 保存后回读：重新打开该 PCB 文档并核对落盘后的坐标/旋转/层别
++let readbackError = "";
++try {
++  const reopenTab = await eda.dmt_EditorControl.openDocument(pcbUuid);
++  if (reopenTab) {
++    await eda.dmt_EditorControl.activateDocument(reopenTab);
++    await eda.dmt_EditorControl.waitForDocumentReady(reopenTab, 8000);
++  }
++  await sleep(300);
++} catch (e) {
++  readbackError = String(e && e.message || e);
++}
++const afterList = await getAll();
++const afterMatches = afterList.filter((c) => String(c && c.designator || "").trim().toUpperCase() === designator);
++const afterTarget = afterMatches.length === 1 ? afterMatches[0] : null;
+ const after = afterTarget ? { x: afterTarget.x, y: afterTarget.y, rotation: afterTarget.rotation, layer: afterTarget.layer } : null;
+-return { designator, ok: true, used: ok, attempts, before, after, saved,
+-         movedMil: after ? Math.round(Math.hypot(after.x - before.x, after.y - before.y) * 1000) / 1000 : null };
+\ No newline at end of file
++const tolerance = 0.001;
++const persisted = !!after
++  && Math.abs(Number(after.x) - patch.x) <= tolerance
++  && Math.abs(Number(after.y) - patch.y) <= tolerance
++  && Math.abs(normRot(after.rotation) - normRot(patch.rotation)) <= 1e-6
++  && String(after.layer) === String(patch.layer);
++if (!persisted) {
++  return fail("保存后回读失败：坐标未按预期落盘或旋转/层别被意外改动", {
++    ok: false, designator, before, expected: patch, after, used, attempts, saveOk: true, persisted: false,
++    readbackError,
++  });
++}
++return {
++  designator, pcbUuid, ok: true, used, attempts, before, after, saveOk: true, persisted: true,
++  saved: "save() ok + 回读一致",
++  movedMil: after ? Math.round(Math.hypot(after.x - before.x, after.y - before.y) * 1000) / 1000 : null,
++};
+\ No newline at end of file
