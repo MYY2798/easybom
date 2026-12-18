@@ -73,7 +73,7 @@ def _snapshot() -> dict:
 
 def _cpl():
     text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
     return parse_cpl_bytes(text.encode("utf-8"), "cpl.csv")
@@ -268,7 +268,7 @@ def test_cli_package_and_package_check(tmp_path):
     bom = _write_bom(tmp_path)
     cpl = tmp_path / "cpl.csv"
     cpl.write_text(
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n",
         encoding="utf-8",
     )
@@ -357,7 +357,7 @@ def test_server_package_endpoint(tmp_path, base_url):
     assert caps.get("package_modes") == 2
 
     cpl_text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
     body = json.dumps({"profile": "smt", "cplText": cpl_text, "mode": "production"}).encode("utf-8")

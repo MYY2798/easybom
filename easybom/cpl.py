@@ -59,6 +59,22 @@ _VALID_LAYERS = {
 }
 
 _NUM_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+# 坐标单元格可以是纯数字，也可以带单位（真实嘉立创 EDA V4.1.128 导出为 60.706mm / 2390mil）。
+# 这里只接受完整数值 + 可选单位，避免把 60.706mm 之类的字符串误当成无单位数值。
+_COORD_CELL_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
+_UNIT_ALIASES = {
+    "mm": "mm",
+    "mil": "mil",
+    "in": "in",
+    "inch": "in",
+    "inches": "in",
+}
+
+
+def _normalize_unit(text: Any) -> str:
+    """把单位写法归一为 mm / mil / in；无法识别返回空串。"""
+    key = _clean_text(text).lower()
+    return _UNIT_ALIASES.get(key, "")
 
 
 @dataclass
@@ -74,6 +90,9 @@ class CplRow:
     package: str = ""
     source_row: int = 0
     raw: Dict[str, Any] = field(default_factory=dict)
+    # 单元格内显式写出的单位（mm/mil/in），未写时为空串；列最终单位见 CplParseResult
+    x_unit: str = ""
+    y_unit: str = ""
 
 
 @dataclass
@@ -84,7 +103,8 @@ class CplParseResult:
     has_package: bool = False
     skipped_rows: int = 0
     source: str = ""
-    # 仅在原始表头明确写出单位时记录；无法确认时保持空串，不猜测转换
+    # 从表头或坐标单元格确认的列单位（mm/mil/in）；无法确认时保持空串，不猜测转换。
+    # 生产交付包要求单位明确（见 delivery._validate_cpl_export）。
     x_unit: str = ""
     y_unit: str = ""
 
@@ -148,6 +168,7 @@ def _header_unit(header: Any) -> str:
 
     v0.6.7 复核修复：表头映射会把括号单位剥掉，因此这里必须识别贴片坐标常见的
     英制写法 ``in`` / ``inches``，否则导出时 ``(in)`` 丢失而回读又误判为通过。
+    v0.6.7 真机修复：统一归一为 mm / mil / in，便于和单元格单位比较与回读。
     """
     text = _clean_text(header)
     if not text:
@@ -155,7 +176,90 @@ def _header_unit(header: Any) -> str:
     m = re.search(r"(?i)[\(\[（]\s*(mm|mil|inches|inch|in)\s*[\)\]）]", text)
     if not m:
         m = re.search(r"(?i)(?:^|[\s_])(mm|mil|inches|inch|in)\s*$", text)
-    return m.group(1).lower() if m else ""
+    return _normalize_unit(m.group(1)) if m else ""
+
+
+def _parse_coord_cell(value: Any, axis: str, row_number: int) -> Tuple[Optional[float], str]:
+    """解析单个 X/Y 坐标单元格，返回 (数值, 单元格单位)。
+
+    - 真实嘉立创 EDA 导出的 TSV/CSV 会把单位写在坐标里（如 ``60.706mm``、``2390mil``），
+      表头只有 ``Mid X``；单位必须随数值一起提取，不能只拿数字后丢掉。
+    - 空值/纯文本无法解析时保持旧行为返回 (None, "")，交给一致性检查报 invalid_coordinate；
+      但若出现无法识别的单位后缀（如 ``60cm``）则直接报错，避免静默按无单位处理。
+    """
+    text = _clean_text(value).replace("，", ".")
+    if not text:
+        return None, ""
+    match = _COORD_CELL_RE.match(text)
+    if match:
+        try:
+            number = float(match.group(1))
+        except ValueError:
+            return None, ""
+        raw_unit = match.group(2).lower()
+        if not raw_unit:
+            return number, ""
+        unit = _normalize_unit(raw_unit)
+        if not unit:
+            raise ValueError(
+                f"坐标文件第 {row_number} 行 {axis} 坐标单位「{match.group(2)}」无法识别；"
+                "仅支持 mm、mil、in（inch/inches 视作 in），请统一后重新导出。"
+            )
+        return number, unit
+    # 兼容旧数据中数字前后带轻微修饰的写法；没有数字时返回未解析
+    num_match = _NUM_RE.search(text)
+    if not num_match:
+        return None, ""
+    tail = text[num_match.end():].strip()
+    if re.search(r"[A-Za-z]", tail):
+        raise ValueError(
+            f"坐标文件第 {row_number} 行 {axis} 坐标「{text}」包含无法识别的单位或后缀；"
+            "请使用明确的 mm、mil 或 in。"
+        )
+    try:
+        return float(num_match.group(0)), ""
+    except ValueError:
+        return None, ""
+
+
+def _resolve_axis_unit(axis: str, header_unit: str,
+                       samples: List[Tuple[int, str]]) -> str:
+    """合并表头单位与各单元格单位，冲突/混用时报可读错误，不猜测换算。
+
+    samples 为 [(行号, 单元格单位)]，仅包含坐标值非空且带单位的单元格。
+    """
+    unit_samples = [(row_no, unit) for row_no, unit in samples if unit]
+    if header_unit:
+        conflict = next(((row_no, unit) for row_no, unit in unit_samples if unit != header_unit), None)
+        if conflict:
+            row_no, unit = conflict
+            raise ValueError(
+                f"坐标文件第 {row_no} 行 {axis} 坐标单位「{unit}」与表头声明的「{header_unit}」冲突；"
+                "拒绝自动猜测或换算，请统一单位后重新导出。"
+            )
+        return header_unit
+    distinct = sorted({unit for _, unit in unit_samples})
+    if len(distinct) > 1:
+        rows_by_unit = []
+        for unit in distinct:
+            first_row = next(row_no for row_no, u in unit_samples if u == unit)
+            rows_by_unit.append(f"{unit}（如第 {first_row} 行）")
+        raise ValueError(
+            f"坐标文件 {axis} 坐标列混用单位：{'、'.join(rows_by_unit)}；"
+            "拒绝静默按某一种单位处理，请统一单位后重新导出。"
+        )
+    if len(distinct) == 1:
+        inferred = distinct[0]
+        # 表头没写单位时，只要列里出现带单位单元格，其余有坐标的单元格也必须带单位；
+        # 否则无法确认那一格究竟是 mm 还是 mil，不能静默继承。
+        missing = next((row_no for row_no, unit in samples if not unit), None)
+        if missing is not None:
+            raise ValueError(
+                f"坐标文件 {axis} 坐标列表头未声明单位，单元格单位不完整（第 {missing} 行缺少单位，"
+                f"其他行为「{inferred}」）；请统一补齐单位后重新导出。"
+            )
+        return inferred
+    return ""
 
 
 def _find_header(rows: List[List[Any]]) -> Tuple[Optional[int], Dict[str, int]]:
@@ -228,8 +332,16 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         idx = mapping.get(field_name)
         return row[idx] if idx is not None and idx < len(row) else ""
 
+    header_row = raw_rows[header_idx]
+    x_col = mapping.get("x")
+    y_col = mapping.get("y")
+    header_x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
+    header_y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
+
     rows: List[CplRow] = []
     skipped = 0
+    x_unit_samples: List[Tuple[int, str]] = []
+    y_unit_samples: List[Tuple[int, str]] = []
     for offset, raw_row in enumerate(raw_rows[header_idx + 1:], start=header_idx + 2):
         if not any(_clean_text(v) for v in raw_row):
             continue
@@ -237,8 +349,12 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         if not refs:
             skipped += 1
             continue
-        x = _parse_number(cell(raw_row, "x"))
-        y = _parse_number(cell(raw_row, "y"))
+        x, cell_x_unit = _parse_coord_cell(cell(raw_row, "x"), "X", offset)
+        y, cell_y_unit = _parse_coord_cell(cell(raw_row, "y"), "Y", offset)
+        if x is not None:
+            x_unit_samples.append((offset, cell_x_unit))
+        if y is not None:
+            y_unit_samples.append((offset, cell_y_unit))
         layer = _clean_text(cell(raw_row, "layer"))
         rotation_raw = _clean_text(cell(raw_row, "rotation"))
         rotation = _parse_number(rotation_raw)
@@ -253,12 +369,10 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
                 x=x, y=y, layer=layer,
                 rotation=rotation, rotation_raw=rotation_raw,
                 package=package, source_row=offset, raw=dict(raw),
+                x_unit=cell_x_unit, y_unit=cell_y_unit,
             ))
-    header_row = raw_rows[header_idx]
-    x_col = mapping.get("x")
-    y_col = mapping.get("y")
-    x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
-    y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
+    x_unit = _resolve_axis_unit("X", header_x_unit, x_unit_samples)
+    y_unit = _resolve_axis_unit("Y", header_y_unit, y_unit_samples)
     return CplParseResult(
         rows=rows,
         has_layer="layer" in mapping,

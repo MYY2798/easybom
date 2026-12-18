@@ -224,6 +224,9 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "versionHistory": [original_version],
             "issuesStale": False,
             "parameterVerificationStale": False,
+            # 当前会话最近一次参数核对结果；修复/撤销/新 BOM 后置空并标记失效
+            "lastVerificationId": "",
+            "verificationInvalidated": False,
             "supply": dict(supply or {}),
             "lcsc": bool(lcsc),
             "rule_pack": str(rule_pack or ""),
@@ -337,6 +340,47 @@ def _make_version_meta(items: Any, csv_text: str, kind: str, *,
     }
 
 
+def _entry_version_id(entry: Optional[Dict[str, Any]]) -> str:
+    """当前会话工作版本 ID；用于把参数核对结果绑定到具体 BOM 版本。"""
+    if not entry:
+        return ""
+    return str((entry.get("workingVersion") or {}).get("versionId") or "")
+
+
+def _invalidate_entry_verification(entry: Optional[Dict[str, Any]]) -> None:
+    """使当前会话关联的旧参数核对结果失效，同时不影响其他审计会话。
+
+    v0.6.7 真机修复：只清理当前会话 lastVerificationId 指向的那一条结果及其
+    scope 映射；不再遍历清除其他会话的结果。没有 lastVerificationId 时也要
+    标记 verificationInvalidated，阻止 latest 回退把别的/旧的核对结果当成当前版本。
+    """
+    if not entry:
+        return
+    old_vid = str(entry.get("lastVerificationId") or "")
+    if old_vid:
+        with _LOCK:
+            _VERIFY_RESULTS.pop(old_vid, None)
+            for skey, sval in list(_VERIFY_LATEST.items()):
+                if sval == old_vid:
+                    _VERIFY_LATEST.pop(skey, None)
+    entry["lastVerificationId"] = ""
+    entry["verificationInvalidated"] = True
+    entry["parameterVerificationStale"] = True
+
+
+def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Optional[Dict[str, Any]]:
+    """取当前会话可自动复用的最近参数核对结果；已失效时不回退旧结果。"""
+    with _LOCK:
+        if entry is not None:
+            vid = str(entry.get("lastVerificationId") or "")
+            if vid:
+                return _VERIFY_RESULTS.get(vid)
+            if entry.get("verificationInvalidated"):
+                return None
+        vid = _VERIFY_LATEST.get(scope, "")
+        return _VERIFY_RESULTS.get(vid) if vid else None
+
+
 def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind: str, *,
                          source: str = "", record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """切换当前工作版本，同时保留原始版本并使旧衍生结果失效。"""
@@ -356,26 +400,30 @@ def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind:
     entry["issuesStale"] = True
     entry["consistencyResult"] = None
     entry["preflightResult"] = None
-    entry["parameterVerificationStale"] = True
     if isinstance(entry.get("supply"), dict) and entry["supply"]:
         supply = dict(entry["supply"])
         supply["stale"] = True
         entry["supply"] = supply
     entry["stale"] = bool(entry.get("stale"))
-    # 使当前会话关联的旧参数核对结果不可再通过 latest 取回
-    old_vid = str(entry.get("lastVerificationId") or "")
-    if old_vid:
-        _VERIFY_RESULTS.pop(old_vid, None)
-        for skey, sval in list(_VERIFY_LATEST.items()):
-            if sval == old_vid:
-                _VERIFY_LATEST.pop(skey, None)
-        entry["lastVerificationId"] = ""
+    # 使当前会话关联的旧参数核对结果不可再通过 latest / 预检 / 交付包取回。
+    # 绑定工作版本 ID 并清理 lastVerificationId，避免“数量写法修复后来源哈希不变”时被复用。
+    _invalidate_entry_verification(entry)
     return meta
 
 
-def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any, text: str = "") -> bool:
+def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any, text: str = "",
+                            working_version_id: str = "") -> bool:
+    """判断参数核对结果是否仍对应当前 BOM。
+
+    除了来源哈希，还会核对绑定的工作版本 ID：有些修复只改数量文本写法，
+    legacy 来源哈希可能不变，此时必须靠版本 ID 识别结果已过期。
+    """
     if not isinstance(verify_result, dict):
         return False
+    if working_version_id:
+        bound_version = str(verify_result.get("workingVersionId") or "")
+        if bound_version and bound_version != working_version_id:
+            return False
     source_hash = str(verify_result.get("sourceBomHash") or "").strip()
     if not source_hash:
         return False
@@ -795,7 +843,8 @@ def recheck_project(req: Dict[str, Any]) -> Dict[str, Any]:
             )
             entry["workingVersion"] = new_meta
             entry.setdefault("versionHistory", []).append(new_meta)
-            entry["parameterVerificationStale"] = True
+            # 重新核对导入新 BOM 也属于工作版本变化，旧参数核对不得继续复用
+            _invalidate_entry_verification(entry)
             # 新 BOM 已刷新工作版本，旧修复/撤销记录不再代表当前版本
             entry["effectiveChangeRecord"] = None
         payload["project"] = _project_payload(entry)
@@ -881,6 +930,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         session_items = list((entry or {}).get("items") or [])
         session_name = (entry or {}).get("name") or "当前BOM.csv"
         scope = _verification_scope()
+        working_version_id = _entry_version_id(entry)
         session_snapshot = (entry or {}).get("projectSnapshot")
 
     bom_text = str(req.get("bomText") or "").strip()
@@ -934,10 +984,9 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         if verify_result is None:
             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
     elif _truthy(req.get("useLatestVerify")):
-        # 按当前标签页/审计会话取最近一次参数核对，避免跨工程证据串用
-        with _LOCK:
-            vid = _VERIFY_LATEST.get(scope, "")
-            verify_result = _VERIFY_RESULTS.get(vid) if vid else None
+        # 按当前审计会话取最近一次参数核对，避免跨工程/跨标签页串用；
+        # 修复或撤销后 entry.verificationInvalidated=True 时不会回退旧结果。
+        verify_result = _latest_verification_for(entry, scope)
 
     catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
     if isinstance(catalog_b64, str) and catalog_b64:
@@ -949,6 +998,8 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         params = req.get("params")
         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+        if not bom_text:
+            verify_result["workingVersionId"] = working_version_id
         with _LOCK:
             global _VERIFY_SEQ
             _VERIFY_SEQ += 1
@@ -957,13 +1008,20 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             verify_result["auditId"] = scope
             _VERIFY_RESULTS[verify_id] = verify_result
             _VERIFY_LATEST[scope] = verify_id
-            if entry is not None:
+            if entry is not None and not bom_text:
                 entry["lastVerificationId"] = verify_id
+                entry["verificationInvalidated"] = False
+                entry["parameterVerificationStale"] = False
     elif isinstance(req.get("catalog"), (dict, list)):
         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
-    if verify_result is not None and not _verify_matches_current(verify_result, items, bom_text):
+        if not bom_text:
+            verify_result["workingVersionId"] = working_version_id
+    if verify_result is not None and not _verify_matches_current(
+        verify_result, items, bom_text,
+        working_version_id=working_version_id if not bom_text else "",
+    ):
         verify_result = None
 
     result = check_consistency(
@@ -1009,6 +1067,7 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
         session_fix_record = _effective_change_record(entry)
         session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
+        working_version_id = _entry_version_id(entry)
         session_context = dict((entry or {}).get("context") or {}) if entry is not None else {}
         session_audit_id = str((entry or {}).get("auditId") or "") if entry is not None else ""
         session_stale = bool((entry or {}).get("stale")) if entry is not None else False
@@ -1069,6 +1128,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+        if not bom_text:
+            verify_result["workingVersionId"] = working_version_id
         with _LOCK:
             global _VERIFY_SEQ
             _VERIFY_SEQ += 1
@@ -1077,19 +1138,22 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             verify_result["auditId"] = scope
             _VERIFY_RESULTS[verify_id] = verify_result
             _VERIFY_LATEST[scope] = verify_id
-            if entry is not None:
+            if entry is not None and not bom_text:
                 entry["lastVerificationId"] = verify_id
+                entry["verificationInvalidated"] = False
+                entry["parameterVerificationStale"] = False
     elif verification_id_req:
         with _LOCK:
             verify_result = _VERIFY_RESULTS.get(verification_id_req)
         if verify_result is None:
             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
     elif req.get("useLatestVerify", True) is not False:
-        with _LOCK:
-            vid = _VERIFY_LATEST.get(scope, "")
-            verify_result = _VERIFY_RESULTS.get(vid) if vid else None
-    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希不匹配一律不复用
-    if verify_result is not None and not _verify_matches_current(verify_result, items, bom_text):
+        verify_result = _latest_verification_for(entry, scope)
+    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用
+    if verify_result is not None and not _verify_matches_current(
+        verify_result, items, bom_text,
+        working_version_id=working_version_id if not bom_text else "",
+    ):
         verify_result = None
         verification_stale_ignored = True
     else:
@@ -1670,6 +1734,10 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
     scope = _verification_scope()
     global _VERIFY_SEQ
     with _LOCK:
+        # _current() 只返回浅拷贝，写 lastVerificationId 必须用 _current_ref() 指向真实会话对象。
+        # v0.6.7 真机修复：原来用 _current() 写副本，导致会话上从未保存过 lastVerificationId，
+        # 修复/撤销时清理不到旧核对结果，交付包也继续挂载旧 verificationId。
+        current_entry = _current_ref() if not text else None
         _VERIFY_SEQ += 1
         verification_id = f"VF-{_VERIFY_SEQ:04d}"
         result["verificationId"] = verification_id
@@ -1679,15 +1747,18 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
         result["sourceCatalogHash"] = catalog_hash
         result["rulesetVersion"] = "1.0"
         result["parserVersion"] = "0.6.1"
+        if current_entry:
+            # 把核对结果绑定到当前工作版本 ID，防止“只改数量文本但来源哈希不变”时被误复用
+            result["workingVersionId"] = _entry_version_id(current_entry)
         for ev in result.get("evidence") or []:
             ev["verificationId"] = verification_id
             ev["auditId"] = scope
         _VERIFY_RESULTS[verification_id] = result
         _VERIFY_LATEST[scope] = verification_id
-        if not text:
-            current_entry = _current()
-            if current_entry is not None:
-                current_entry["lastVerificationId"] = verification_id
+        if current_entry:
+            current_entry["lastVerificationId"] = verification_id
+            current_entry["verificationInvalidated"] = False
+            current_entry["parameterVerificationStale"] = False
         # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
         while len(_VERIFY_RESULTS) > 5:
             oldest = next(iter(_VERIFY_RESULTS))
@@ -1699,8 +1770,15 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def latest_verification() -> Optional[Dict[str, Any]]:
-    """当前标签页最近一次参数核对结果；没有精确匹配时回退到最近一次。"""
+    """当前标签页最近一次参数核对结果；当前会话已失效时不回退旧结果。"""
     with _LOCK:
+        entry = _active_entry()
+        if entry is not None:
+            vid = str(entry.get("lastVerificationId") or "")
+            if vid:
+                return _VERIFY_RESULTS.get(vid)
+            if entry.get("verificationInvalidated"):
+                return None
         vid = _VERIFY_LATEST.get(_verification_scope(), "")
         result = _VERIFY_RESULTS.get(vid) if vid else None
         if result is None and _VERIFY_LATEST:

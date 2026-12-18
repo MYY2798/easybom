@@ -30,6 +30,7 @@ import re
 import zipfile
 
 from .consistency import check_consistency, consistency_html, parse_cpl, parse_cpl_bytes, parse_pcb_export
+from .cpl import _normalize_unit
 from .model import BomItem
 from .preflight import preflight_bom
 from .pdf_report import build_preflight_pdf
@@ -301,8 +302,9 @@ def _cpl_bytes(cpl: Any) -> Optional[bytes]:
     if cpl is None:
         return None
     rows = getattr(cpl, "rows", None) or []
-    x_unit = _clean(getattr(cpl, "x_unit", ""))
-    y_unit = _clean(getattr(cpl, "y_unit", ""))
+    # 导出前再次归一单位写法，避免 in/inch 等别名写成不同表头导致回读不一致
+    x_unit = _normalize_unit(getattr(cpl, "x_unit", "")) or _clean(getattr(cpl, "x_unit", ""))
+    y_unit = _normalize_unit(getattr(cpl, "y_unit", "")) or _clean(getattr(cpl, "y_unit", ""))
     x_header = f"Mid X ({x_unit})" if x_unit else "Mid X"
     y_header = f"Mid Y ({y_unit})" if y_unit else "Mid Y"
     headers = ["Designator", x_header, y_header, "Layer", "Rotation", "Footprint"]
@@ -368,11 +370,22 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
             src_pkg = getattr(src, "footprint")
         if _clean(src_pkg) != _clean(getattr(dst, "package", "")):
             errors.append(f"{ref} 的封装不一致")
-    # 明确单位必须保留；原始没有单位时不得在导出时自行猜测
-    if _clean(getattr(original, "x_unit", "")) != _clean(getattr(parsed, "x_unit", "")):
-        errors.append("CPL X 坐标单位未按原始声明保留")
-    if _clean(getattr(original, "y_unit", "")) != _clean(getattr(parsed, "y_unit", "")):
-        errors.append("CPL Y 坐标单位未按原始声明保留")
+    # 单位必须明确且按原样保留：既不能丢单位，也不能接受“表头/单元格都没写单位”的输入。
+    # 这是 v0.6.7 真机验收后的明确交付策略：解析/一致性检查仍可读取无单位文件用于诊断，
+    # 但生成交付包时单位不明确一律拒绝，避免贴片厂按错误量纲生产。
+    def _check_unit(axis: str, original_value: Any, exported_value: Any) -> None:
+        orig_raw = _clean(original_value)
+        exp_raw = _clean(exported_value)
+        orig_unit = _normalize_unit(orig_raw) or orig_raw
+        exp_unit = _normalize_unit(exp_raw) or exp_raw
+        if not orig_unit:
+            errors.append(f"CPL {axis} 坐标单位未确认（表头与单元格均无单位），不能通过交付校验")
+        elif not exp_unit:
+            errors.append(f"CPL {axis} 坐标单位缺失：原始为 {orig_unit}，导出后未保留")
+        elif orig_unit != exp_unit:
+            errors.append(f"CPL {axis} 坐标单位未按原始声明保留：原始 {orig_unit}，导出 {exp_unit}")
+    _check_unit("X", getattr(original, "x_unit", ""), getattr(parsed, "x_unit", ""))
+    _check_unit("Y", getattr(original, "y_unit", ""), getattr(parsed, "y_unit", ""))
     return {"ok": not errors, "errors": errors,
             "originalRows": len(original_rows), "exportedRows": len(exported_rows)}
 
@@ -1175,6 +1188,18 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             pdf_size = len(read_rel("04_审计报告/综合审计报告.pdf"))
             if pdf_size < 1000:
                 errors.append("04_审计报告/综合审计报告.pdf 内容过小，可能未正确生成")
+
+        # 交付包若包含 CPL，必须能从文件本身确认坐标单位；不能只信 manifest 里的 ok 布尔值。
+        cpl_rel = next((n for n in sorted(seen) if n.endswith("02_贴片装配/CPL.csv")), "")
+        if cpl_rel:
+            try:
+                parsed_pkg_cpl = parse_cpl_bytes(read_rel(cpl_rel), Path(cpl_rel).name)
+                if not _normalize_unit(parsed_pkg_cpl.x_unit) or not _normalize_unit(parsed_pkg_cpl.y_unit):
+                    errors.append(
+                        f"交付包 CPL 坐标单位未确认：{cpl_rel} 表头与单元格均未保留 mm/mil/in 单位"
+                    )
+            except Exception as exc:
+                errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")
 
         # 对外生产交付包脱敏校验：既看文件名，也看实际 JSON/CSV 内容
         if mode == "production":

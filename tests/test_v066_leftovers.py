@@ -70,7 +70,7 @@ def _snapshot(revision: str = "REV-B") -> dict:
 
 def _cpl():
     text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
     return parse_cpl_bytes(text.encode("utf-8"), "cpl.csv")
@@ -247,7 +247,7 @@ def test_cli_batch_package_with_approved_change_previous(tmp_path):
     old.write_text(BOM_TEXT.replace("R1,10k,0603", "R1,4.7k,0603", 1), encoding="utf-8-sig")
     cpl = tmp_path / "cpl.csv"
     cpl.write_text(
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n", encoding="utf-8",
     )
     snapshot = tmp_path / "snapshot.json"
@@ -338,7 +338,7 @@ def _post_raw(url: str, payload: dict):
 def test_server_batch_preflight_and_package_with_pdf(tmp_path, base_url):
     headers, body = _post_raw(base_url + "/api/audit", {"bomText": BOM_TEXT, "name": "批量板.csv"})
     cpl_text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
     payload = {
