@@ -1,0 +1,53 @@
+# 自动化测试原始结果（v0.6.7 第一阶段最终收尾）
+
+- 采集时间：2026-12-18
+- 分支 / 提交：`fix/v0.6.7-core-correctness` @ `cd8cde401e2f02e2edbc3be4791d0b2fc3a582d6`
+- Python：3.12.10（`.venv\Scripts\python.exe`）
+- pytest：9.2.0
+- 命令：`python -m pytest -q --color=no tests`
+- 工作目录：`C:\Users\myy\Doubao\easybom`
+
+## 1. 全量结果
+
+```
+........................................................................ [ 17%]
+........................................................................ [ 34%]
+........................................................................ [ 52%]
+........................................................................ [ 69%]
+........................................................................ [ 86%]
+.......................................................                  [100%]
+415 passed in 131.07s (0:02:11)
+```
+
+## 2. 收集范围
+
+```
+python -m pytest --collect-only -q --color=no tests
+415 tests collected in 2.03s
+
+python -m pytest --collect-only -q --color=no tests\test_v067_final_review.py
+34 tests collected in 0.24s
+```
+
+`pyproject.toml` 已加 `testpaths = ["tests"]`，避免把 `output/_base_repo`、`output/_review_baseline` 等历史工程副本当成测试递归收集。
+
+## 3. 基线对照（同一批新测试跑在评审基线 9a571ee 上）
+
+```
+29 failed, 5 passed in 4.47s
+```
+
+完整失败清单：`output/v067_final_review/baseline_failures.txt`。
+其中 5 条“通过”是因为基线代码没有 `CplRow.coord_error` 属性，测试在 AttributeError 处提前结束，不代表基线行为正确。
+
+基线环境搭建方式（已撤销）：`git worktree add output/_review_baseline 9a571ee`，把 `tests/test_v067_final_review.py` 拷入后，设置 `PYTHONPATH` 指向工作树再运行——不设 `PYTHONPATH` 会通过 editable install 加载主仓库新代码，得到“全对”的假结果。
+
+## 4. 本轮新增回归覆盖（34 条）
+
+| 组 | 条数 | 覆盖点 |
+| --- | --- | --- |
+| A 坐标整串解析 | 21 | 合法形态（`.5` / `-.5` / `−12.5` / `+3.` / `-0.0` / `60.706mm`）；非法形态 11 类（`12.3.4`、`12/34`、`1,25`、`--10`、`NaN`、`Infinity`、`1e3`、`10厘米`、`10μm`、`abc`、`1 2`）必须报行级错误；未知 ASCII 单位拒绝；真实 TSV 单元格单位保留；空坐标仍报 `invalid_coordinate` |
+| E 跨轴单位 | 3 | 表头单位冲突、单元格单位冲突、同轴混用单位仍拒绝；冲突时 `build_delivery_zip` 直接 `ValueError` |
+| B 版本变化 | 3 | 核对期间执行修复 / 切到新审计 / 同版本双并发核对 |
+| C 会话隔离 | 4 | 无结果的会话看不到别人结果、相同 BOM 也不复用、切回原会话可取回、显式传他项目 ID 被拒绝 |
+| D 版本绑定 | 3 | `bomText` 命中工作版本才算当前、不命中不算证据、无版本绑定的旧结果不用于会话 |

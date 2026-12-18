@@ -1,0 +1,1287 @@
+diff --git a/easybom/cpl.py b/easybom/cpl.py
+index c0f27f8..63ac519 100644
+--- a/easybom/cpl.py
++++ b/easybom/cpl.py
+@@ -10,6 +10,7 @@ from __future__ import annotations
+ 
+ import csv
+ import json
++import math
+ import re
+ from dataclasses import dataclass, field
+ from io import StringIO
+@@ -59,9 +60,18 @@ _VALID_LAYERS = {
+ }
+ 
+ _NUM_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+-# 坐标单元格可以是纯数字，也可以带单位（真实嘉立创 EDA V4.1.128 导出为 60.706mm / 2390mil）。
+-# 这里只接受完整数值 + 可选单位，避免把 60.706mm 之类的字符串误当成无单位数值。
+-_COORD_CELL_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
++# 生产坐标必须是「完整数值 + 可选单位」：允许整数、小数、前导点（.5）与尾点（12.），
++# 不允许在字符串里搜索第一个数字——否则 .5 会被读成 5、-.5 丢负号、12.3.4 被截成 12.3。
++_COORD_CELL_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z]*)$")
++# 常见 Unicode 负号/破折号统一成 ASCII 负号，避免 −12.5 被当成正数。
++_MINUS_TRANSLATION = str.maketrans({
++    "\u2212": "-",  # MINUS SIGN
++    "\u2013": "-",  # EN DASH
++    "\u2014": "-",  # EM DASH
++    "\uff0d": "-",  # FULLWIDTH HYPHEN-MINUS
++    "\ufe63": "-",  # SMALL HYPHEN-MINUS
++})
++_EXPONENT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
+ _UNIT_ALIASES = {
+     "mm": "mm",
+     "mil": "mil",
+@@ -93,6 +103,8 @@ class CplRow:
+     # 单元格内显式写出的单位（mm/mil/in），未写时为空串；列最终单位见 CplParseResult
+     x_unit: str = ""
+     y_unit: str = ""
++    # 坐标单元格无法构成完整数值时的中文说明（含行号/位号/轴/原值）；由一致性检查按行报 Error
++    coord_error: str = ""
+ 
+ 
+ @dataclass
+@@ -107,6 +119,11 @@ class CplParseResult:
+     # 生产交付包要求单位明确（见 delivery._validate_cpl_export）。
+     x_unit: str = ""
+     y_unit: str = ""
++    # v0.6.7 最终收尾（任务 E）：X/Y 两轴单位不一致时不静默换算，也不当作可直接生产的坐标文件。
++    # 解析仍然成功（便于诊断与人工核对），但 axis_unit_conflict 为真时一致性检查报 Error、
++    # 交付包校验拒绝（见 delivery._validate_cpl_export / check_delivery_package）。
++    axis_unit_conflict: bool = False
++    unit_message: str = ""
+ 
+ 
+ def _norm_header(text: Any) -> str:
+@@ -179,47 +196,67 @@ def _header_unit(header: Any) -> str:
+     return _normalize_unit(m.group(1)) if m else ""
+ 
+ 
+-def _parse_coord_cell(value: Any, axis: str, row_number: int) -> Tuple[Optional[float], str]:
+-    """解析单个 X/Y 坐标单元格，返回 (数值, 单元格单位)。
++def _coord_error_prefix(row_number: int, axis: str, designator: str) -> str:
++    """统一错误定位前缀：行号 + 位号（若已知）+ 坐标轴。"""
++    prefix = f"坐标文件第 {row_number} 行"
++    if designator:
++        prefix += f"（位号 {designator}）"
++    return f"{prefix} {axis} 坐标"
++
++
++def _parse_coord_cell(value: Any, axis: str, row_number: int,
++                     designator: str = "") -> Tuple[Optional[float], str, str]:
++    """解析单个 X/Y 坐标单元格，返回 (数值, 单元格单位, 错误说明)。
+ 
+     - 真实嘉立创 EDA 导出的 TSV/CSV 会把单位写在坐标里（如 ``60.706mm``、``2390mil``），
+       表头只有 ``Mid X``；单位必须随数值一起提取，不能只拿数字后丢掉。
+-    - 空值/纯文本无法解析时保持旧行为返回 (None, "")，交给一致性检查报 invalid_coordinate；
+-      但若出现无法识别的单位后缀（如 ``60cm``）则直接报错，避免静默按无单位处理。
++    - v0.6.7 最终收尾（任务 A）：生产坐标改为「完整字符串解析」。旧实现用正则在字符串里
++      搜第一个数字，会把 ``.5`` 读成 5、``-.5`` 读成正 5、``−12.5`` 读成正 12.5、
++      ``12.3.4`` 截成 12.3，属于静默产生错误生产坐标，必须改为整串匹配。
++    - 无法构成完整数值时返回 (None, "", 错误说明)，由一致性检查按行报 Error（含行号/位号/轴/原值）；
++      只有「看起来带单位但单位不认识」（如 60cm）才直接抛错，避免整列量纲被猜测。
++    - 空单元格返回 (None, "", "")，仍由 invalid_coordinate 报告缺坐标。
+     """
+-    text = _clean_text(value).replace("，", ".")
++    raw = _clean_text(value)
++    text = raw.translate(_MINUS_TRANSLATION)
++    # 去掉全角空格，但不做任何"容错截断"
++    text = text.replace("\u3000", " ").strip()
+     if not text:
+-        return None, ""
++        return None, "", ""
++    prefix = _coord_error_prefix(row_number, axis, designator)
++    if "," in text or "，" in text:
++        return None, "", (
++            f"{prefix}「{raw}」含逗号；不支持把逗号当作小数点或千分位分隔符，"
++            "请改用英文句点（例如 1.25）后重新导出。"
++        )
++    if _EXPONENT_RE.match(text):
++        return None, "", (
++            f"{prefix}「{raw}」是科学计数法；坐标必须写成普通十进制数字（例如 0.00125），"
++            "请改用十进制小数重新导出。"
++        )
+     match = _COORD_CELL_RE.match(text)
+-    if match:
+-        try:
+-            number = float(match.group(1))
+-        except ValueError:
+-            return None, ""
+-        raw_unit = match.group(2).lower()
+-        if not raw_unit:
+-            return number, ""
+-        unit = _normalize_unit(raw_unit)
+-        if not unit:
+-            raise ValueError(
+-                f"坐标文件第 {row_number} 行 {axis} 坐标单位「{match.group(2)}」无法识别；"
+-                "仅支持 mm、mil、in（inch/inches 视作 in），请统一后重新导出。"
+-            )
+-        return number, unit
+-    # 兼容旧数据中数字前后带轻微修饰的写法；没有数字时返回未解析
+-    num_match = _NUM_RE.search(text)
+-    if not num_match:
+-        return None, ""
+-    tail = text[num_match.end():].strip()
+-    if re.search(r"[A-Za-z]", tail):
++    if not match:
++        return None, "", (
++            f"{prefix}「{raw}」不是合法的数值坐标；只接受完整的十进制数字"
++            "（可带正负号、可带 mm/mil/in 单位），不接受字母、斜杠或多个小数点。"
++        )
++    number = float(match.group(1))
++    if not math.isfinite(number):
++        # NaN / Infinity / 溢出成 inf 的巨长数字都不是有效生产坐标
++        return None, "", (
++            f"{prefix}「{raw}」不是有限数值（NaN/Infinity 不能作为生产坐标），请检查原始导出。"
++        )
++    raw_unit = match.group(2)
++    if not raw_unit:
++        return number, "", ""
++    unit = _normalize_unit(raw_unit)
++    if not unit:
++        # 单位写法无法识别（60cm / 10mmabc 等）：整列量纲不可确认，直接拒绝解析
+         raise ValueError(
+-            f"坐标文件第 {row_number} 行 {axis} 坐标「{text}」包含无法识别的单位或后缀；"
+-            "请使用明确的 mm、mil 或 in。"
++            f"{prefix}「{raw}」的单位「{raw_unit}」无法识别；"
++            "仅支持 mm、mil、in（inch/inches 视作 in），请统一后重新导出。"
+         )
+-    try:
+-        return float(num_match.group(0)), ""
+-    except ValueError:
+-        return None, ""
++    return number, unit, ""
+ 
+ 
+ def _resolve_axis_unit(axis: str, header_unit: str,
+@@ -349,8 +386,11 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+         if not refs:
+             skipped += 1
+             continue
+-        x, cell_x_unit = _parse_coord_cell(cell(raw_row, "x"), "X", offset)
+-        y, cell_y_unit = _parse_coord_cell(cell(raw_row, "y"), "Y", offset)
++        # 位号用于错误定位：多器件共用一行时按首个位号提示
++        ref_label = refs[0] if len(refs) == 1 else "/".join(refs)
++        x, cell_x_unit, x_error = _parse_coord_cell(cell(raw_row, "x"), "X", offset, ref_label)
++        y, cell_y_unit, y_error = _parse_coord_cell(cell(raw_row, "y"), "Y", offset, ref_label)
++        coord_error = "；".join(msg for msg in (x_error, y_error) if msg)
+         if x is not None:
+             x_unit_samples.append((offset, cell_x_unit))
+         if y is not None:
+@@ -370,9 +410,20 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+                 rotation=rotation, rotation_raw=rotation_raw,
+                 package=package, source_row=offset, raw=dict(raw),
+                 x_unit=cell_x_unit, y_unit=cell_y_unit,
++                coord_error=coord_error,
+             ))
+     x_unit = _resolve_axis_unit("X", header_x_unit, x_unit_samples)
+     y_unit = _resolve_axis_unit("Y", header_y_unit, y_unit_samples)
++    # 任务 E：两轴单位各自都明确、但彼此不同（如 X 轴 mm、Y 轴 mil）时，
++    # 说明这份导出混用了量纲。这里不做任何换算，只标记冲突并给出可读说明，
++    # 由一致性检查与交付校验决定阻断（诊断可以看，生产不能直接交付）。
++    axis_unit_conflict = bool(x_unit and y_unit and x_unit != y_unit)
++    unit_message = ""
++    if axis_unit_conflict:
++        unit_message = (
++            f"坐标文件 X 轴单位为 {x_unit}、Y 轴单位为 {y_unit}，两轴单位不一致；"
++            "EasyBOM 不做静默换算，这份坐标不能直接作为生产 CPL，请统一单位后重新导出。"
++        )
+     return CplParseResult(
+         rows=rows,
+         has_layer="layer" in mapping,
+@@ -382,6 +433,8 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
+         source=name,
+         x_unit=x_unit,
+         y_unit=y_unit,
++        axis_unit_conflict=axis_unit_conflict,
++        unit_message=unit_message,
+     )
+ 
+ 
+@@ -539,12 +592,21 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
+             ))
+ 
+     # 3) 坐标、角度、层别字段可解析性
++    # 任务 E：X/Y 两轴单位不一致时，坐标数值本身不能直接用于贴片（mm/mil 混用会错位），
++    # 这里报 Error 明确阻断，且不提供任何自动换算。
++    if getattr(cpl, "axis_unit_conflict", False):
++        issues.append(_issue(
++            "Error", "cpl_axis_unit_mismatch", [],
++            getattr(cpl, "unit_message", "") or "坐标文件 X/Y 两轴单位不一致，不能直接作为生产坐标。",
++            "在 EDA 导出时把 X、Y 统一为同一单位（mm 或 mil）后重新导出坐标文件。",
++        ))
+     for row in cpl.rows:
+         if row.x is None or row.y is None:
++            detail = getattr(row, "coord_error", "") or ""
+             issues.append(_issue(
+                 "Error", "invalid_coordinate", [row.designator],
+-                f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
+-                "检查坐标文件格式与单位，重新从 EDA 导出带 X/Y 的坐标文件。",
++                detail or f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
++                "按原始导出核对这一行的 X/Y 数值与单位；修正或从 EDA 重新导出坐标文件。",
+                 row.source_row,
+             ))
+         if cpl.has_rotation and row.rotation_raw and row.rotation is None:
+diff --git a/easybom/delivery.py b/easybom/delivery.py
+index ddd16f7..db54f55 100644
+--- a/easybom/delivery.py
++++ b/easybom/delivery.py
+@@ -172,6 +172,55 @@ def _scrub_sensitive_text_tree(node: Any) -> Any:
+     return node
+ 
+ 
++# 自由文本列名（备注/描述一类）；对外生产包不能把这些列的原文带进报告、JSON 或 PDF
++_FREE_TEXT_KEY_RE = re.compile(
++    r"备注|注释|说明|描述|comment|remark|note|description|memo", re.I
++)
++_REMARK_PLACEHOLDER = "（内部备注已脱敏）"
++
++
++def _remark_secrets(items: Sequence[BomItem]) -> List[str]:
++    """收集 BOM 里的自由文本备注原文，用于对外包正文的整段替换。
++
++    只收集长度 >= 6 的备注：``10k``、``0603`` 这类短值本质是参数，
++    若一并替换会把正常报告改花，反而掩盖真实信息。
++    """
++    values: set[str] = set()
++    for it in items or []:
++        comment = _clean(getattr(it, "comment", ""))
++        if len(comment) >= 6:
++            values.add(comment)
++        raw = getattr(it, "raw", None) or {}
++        for key, val in raw.items():
++            if _FREE_TEXT_KEY_RE.search(str(key)):
++                text = _clean(val)
++                if len(text) >= 6:
++                    values.add(text)
++    # 长的先替换，避免短串先命中把长串切碎
++    return sorted(values, key=len, reverse=True)
++
++
++def _scrub_remarks(value: Any, secrets: Sequence[str]) -> str:
++    text = str(value if value is not None else "")
++    for secret in secrets:
++        if secret and secret in text:
++            text = text.replace(secret, _REMARK_PLACEHOLDER)
++    return text
++
++
++def _scrub_remarks_tree(node: Any, secrets: Sequence[str]) -> Any:
++    """递归把结构化数据里出现的备注原文替换为占位符（对外生产包专用）。"""
++    if not secrets:
++        return node
++    if isinstance(node, dict):
++        return {k: _scrub_remarks_tree(v, secrets) for k, v in node.items()}
++    if isinstance(node, list):
++        return [_scrub_remarks_tree(v, secrets) for v in node]
++    if isinstance(node, str):
++        return _scrub_remarks(node, secrets)
++    return node
++
++
+ # 对外生产 BOM 中不保留自由文本备注/描述列，避免备注中的价格或采购历史外泄
+ _PRODUCTION_FREE_TEXT_BOM_HEADERS = {
+     "comment", "comments", "remark", "remarks", "note", "notes",
+@@ -357,6 +406,16 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
+         if _clean(getattr(dst, "designator", "")) != ref:
+             errors.append(f"第 {idx} 行位号不一致：{ref} -> {getattr(dst, 'designator', '')}")
+             continue
++        # 任务 A：坐标格式非法（coord_error）或 X/Y 只解析出一半时，绝不能带着这份坐标进入生产交付包。
++        # 整行 X/Y 都为空按旧行为保留导出（一致性检查已报 invalid_coordinate），
++        # 但“写了一个值却解析不出来”属于静默风险，必须阻断。
++        src_x = getattr(src, "x", None)
++        src_y = getattr(src, "y", None)
++        coord_error = str(getattr(src, "coord_error", "") or "")
++        if coord_error or ((src_x is None) != (src_y is None)):
++            detail = coord_error or "X/Y 只解析出一个坐标"
++            errors.append(f"{ref} 的坐标不完整，不能生成生产 CPL：{detail}")
++            continue
+         if not _close(getattr(src, "x", None), getattr(dst, "x", None)):
+             errors.append(f"{ref} 的 X 坐标不一致")
+         if not _close(getattr(src, "y", None), getattr(dst, "y", None)):
+@@ -386,6 +445,13 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
+             errors.append(f"CPL {axis} 坐标单位未按原始声明保留：原始 {orig_unit}，导出 {exp_unit}")
+     _check_unit("X", getattr(original, "x_unit", ""), getattr(parsed, "x_unit", ""))
+     _check_unit("Y", getattr(original, "y_unit", ""), getattr(parsed, "y_unit", ""))
++    # 任务 E：X/Y 两轴单位都明确但彼此不同（如 X=mm、Y=mil）时，不做静默换算，
++    # 也不允许把这份坐标当作生产 CPL 交付——贴片厂按单一量纲读表会整体错位。
++    if getattr(original, "axis_unit_conflict", False) or getattr(parsed, "axis_unit_conflict", False):
++        errors.append(
++            getattr(original, "unit_message", "")
++            or "CPL X/Y 两轴单位不一致，不能作为生产交付坐标；请统一单位后重新导出。"
++        )
+     return {"ok": not errors, "errors": errors,
+             "originalRows": len(original_rows), "exportedRows": len(exported_rows)}
+ 
+@@ -710,18 +776,25 @@ def build_delivery_zip(
+         consistency_result if mode == "internal"
+         else _scrub_sensitive_text_tree(consistency_result)
+     )
++    # 对外生产包：备注原文可能被审计问题消息引用（如 comment_value_mismatch），
++    # 必须在生成 JSON / HTML / PDF 之前整段替换，否则内部备注会随报告外泄。
++    remark_secrets = [] if mode == "internal" else _remark_secrets(items_list)
++    if remark_secrets:
++        report_consistency = _scrub_remarks_tree(report_consistency, remark_secrets)
+ 
+     files: Dict[str, bytes] = {}
+ 
+     # 对外包统一使用脱敏后的检查状态与参数核对结果生成各类报告，避免 HTML/PDF 间接带出内部价格字段
+     report_preflight = preflight if mode == "internal" else _sanitized_preflight(preflight, mode)
++    if remark_secrets:
++        report_preflight = _scrub_remarks_tree(report_preflight, remark_secrets)
+     report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
+-    # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息
++    # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息与备注原文
+     audit_issues_report = audit_issues if mode == "internal" else [
+         _dataclass_replace(
+             issue,
+-            message=_scrub_sensitive_text(issue.message),
+-            suggestion=_scrub_sensitive_text(issue.suggestion),
++            message=_scrub_remarks(_scrub_sensitive_text(issue.message), remark_secrets),
++            suggestion=_scrub_remarks(_scrub_sensitive_text(issue.suggestion), remark_secrets),
+         )
+         for issue in audit_issues
+     ]
+@@ -1198,6 +1271,12 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
+                     errors.append(
+                         f"交付包 CPL 坐标单位未确认：{cpl_rel} 表头与单元格均未保留 mm/mil/in 单位"
+                     )
++                # 任务 E：两轴单位不一致的坐标文件不能作为生产 CPL（不静默换算）
++                elif getattr(parsed_pkg_cpl, "axis_unit_conflict", False):
++                    errors.append(
++                        f"交付包 CPL 两轴单位不一致：{cpl_rel} -> "
++                        + (getattr(parsed_pkg_cpl, "unit_message", "") or "X/Y 单位不同")
++                    )
+             except Exception as exc:
+                 errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")
+ 
+diff --git a/easybom/server.py b/easybom/server.py
+index 8b7abcf..3bb2593 100644
+--- a/easybom/server.py
++++ b/easybom/server.py
+@@ -368,15 +368,37 @@ def _invalidate_entry_verification(entry: Optional[Dict[str, Any]]) -> None:
+     entry["parameterVerificationStale"] = True
+ 
+ 
++def _verification_belongs_to_session(result: Optional[Dict[str, Any]],
++                                     entry: Optional[Dict[str, Any]]) -> bool:
++    """判断一条参数核对结果是否属于当前审计会话（任务 C/D）。
++
++    隔离规则：
++    - 没有活动会话（CLI 单次核对）时不限制；
++    - 结果带 ``sessionAuditId`` 时必须与会话 auditId 相同；
++    - 旧结果没有会话绑定字段时，只有当前会话确实把它记成 lastVerificationId 才算本会话结果。
++    这样即使两个工程 BOM 完全相同（来源哈希一致），也不会互相复用核对证据。
++    """
++    if not isinstance(result, dict):
++        return False
++    if entry is None:
++        return True
++    bound = str(result.get("sessionAuditId") or "")
++    if not bound:
++        return str(entry.get("lastVerificationId") or "") == str(result.get("verificationId") or "")
++    return bound == str(entry.get("auditId") or "")
++
++
+ def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Optional[Dict[str, Any]]:
+     """取当前会话可自动复用的最近参数核对结果；已失效时不回退旧结果。"""
+     with _LOCK:
+         if entry is not None:
+             vid = str(entry.get("lastVerificationId") or "")
+-            if vid:
+-                return _VERIFY_RESULTS.get(vid)
+-            if entry.get("verificationInvalidated"):
++            # 任务 C：当前会话没有自己的核对结果（或已失效）时必须返回空。
++            # 旧实现会回退到 scope / 全局最近结果，导致工程 B 看到工程 A 的核对证据。
++            if not vid or entry.get("verificationInvalidated"):
+                 return None
++            result = _VERIFY_RESULTS.get(vid)
++            return result if _verification_belongs_to_session(result, entry) else None
+         vid = _VERIFY_LATEST.get(scope, "")
+         return _VERIFY_RESULTS.get(vid) if vid else None
+ 
+@@ -412,18 +434,29 @@ def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind:
+ 
+ 
+ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any, text: str = "",
+-                            working_version_id: str = "") -> bool:
++                            working_version_id: str = "", *,
++                            entry: Optional[Dict[str, Any]] = None,
++                            require_version_binding: bool = False) -> bool:
+     """判断参数核对结果是否仍对应当前 BOM。
+ 
+     除了来源哈希，还会核对绑定的工作版本 ID：有些修复只改数量文本写法，
+     legacy 来源哈希可能不变，此时必须靠版本 ID 识别结果已过期。
++
++    v0.6.7 最终收尾（任务 C/D）：
++    - 传入 ``entry`` 时会检查结果是否属于该审计会话，避免跨工程复用；
++    - ``require_version_binding=True``（存在活动会话的生产链路）要求结果必须绑定
++      当前工作版本，无法确认版本关联的历史结果不再作为当前有效证据。
+     """
+     if not isinstance(verify_result, dict):
+         return False
++    if entry is not None and not _verification_belongs_to_session(verify_result, entry):
++        return False
++    bound_version = str(verify_result.get("workingVersionId") or "")
+     if working_version_id:
+-        bound_version = str(verify_result.get("workingVersionId") or "")
+-        if bound_version and bound_version != working_version_id:
++        if bound_version != working_version_id:
+             return False
++    elif require_version_binding and not bound_version:
++        return False
+     source_hash = str(verify_result.get("sourceBomHash") or "").strip()
+     if not source_hash:
+         return False
+@@ -977,6 +1010,8 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+             parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+ 
+     verify_result: Optional[Dict[str, Any]] = None
++    # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
++    verify_fresh = False
+     verification_id_req = str(req.get("verificationId") or "").strip()
+     if verification_id_req:
+         with _LOCK:
+@@ -996,31 +1031,29 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
+             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
+         params = req.get("params")
++        # 任务 B：计算前固定会话/版本快照，计算完成后在锁内复核再登记（与 /api/verify 同一路径）
++        verify_ctx = _verification_session_ctx()
+         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
+         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+-        if not bom_text:
+-            verify_result["workingVersionId"] = working_version_id
+-        with _LOCK:
+-            global _VERIFY_SEQ
+-            _VERIFY_SEQ += 1
+-            verify_id = f"VF-{_VERIFY_SEQ:04d}"
+-            verify_result["verificationId"] = verify_id
+-            verify_result["auditId"] = scope
+-            _VERIFY_RESULTS[verify_id] = verify_result
+-            _VERIFY_LATEST[scope] = verify_id
+-            if entry is not None and not bom_text:
+-                entry["lastVerificationId"] = verify_id
+-                entry["verificationInvalidated"] = False
+-                entry["parameterVerificationStale"] = False
++        bind_verify = verify_ctx["entry"] is not None and (
++            not bom_text or _text_matches_session(verify_ctx, bom_text, bom_name)
++        )
++        if bind_verify:
++            verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
++        verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
++        verify_fresh = True
+     elif isinstance(req.get("catalog"), (dict, list)):
+         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
+         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+         if not bom_text:
+             verify_result["workingVersionId"] = working_version_id
+-    if verify_result is not None and not _verify_matches_current(
++        verify_fresh = True
++    if verify_result is not None and not verify_fresh and not _verify_matches_current(
+         verify_result, items, bom_text,
+-        working_version_id=working_version_id if not bom_text else "",
++        working_version_id=working_version_id,
++        entry=entry,
++        require_version_binding=entry is not None,
+     ):
+         verify_result = None
+ 
+@@ -1118,6 +1151,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+ 
+     # 参数核对：优先使用本次请求携带的目录；否则按显式 verificationId 或当前标签页最近一次核对复用
+     verify_result: Optional[Dict[str, Any]] = None
++    # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
++    verify_fresh = False
+     verification_id_req = str(req.get("verificationId") or "").strip()
+     catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
+     if isinstance(catalog_b64, str) and catalog_b64:
+@@ -1126,22 +1161,17 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+         except Exception as exc:
+             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
+         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
++        # 任务 B：与 /api/verify 使用同一套“先固定会话/版本、再复核登记”的路径
++        verify_ctx = _verification_session_ctx()
+         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
+         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
+-        if not bom_text:
+-            verify_result["workingVersionId"] = working_version_id
+-        with _LOCK:
+-            global _VERIFY_SEQ
+-            _VERIFY_SEQ += 1
+-            verify_id = f"VF-{_VERIFY_SEQ:04d}"
+-            verify_result["verificationId"] = verify_id
+-            verify_result["auditId"] = scope
+-            _VERIFY_RESULTS[verify_id] = verify_result
+-            _VERIFY_LATEST[scope] = verify_id
+-            if entry is not None and not bom_text:
+-                entry["lastVerificationId"] = verify_id
+-                entry["verificationInvalidated"] = False
+-                entry["parameterVerificationStale"] = False
++        bind_verify = verify_ctx["entry"] is not None and (
++            not bom_text or _text_matches_session(verify_ctx, bom_text, bom_name)
++        )
++        if bind_verify:
++            verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
++        verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
++        verify_fresh = True
+     elif verification_id_req:
+         with _LOCK:
+             verify_result = _VERIFY_RESULTS.get(verification_id_req)
+@@ -1149,10 +1179,14 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
+             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
+     elif req.get("useLatestVerify", True) is not False:
+         verify_result = _latest_verification_for(entry, scope)
+-    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用
+-    if verify_result is not None and not _verify_matches_current(
++    # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用。
++    # 任务 C/D：复用结果还必须属于当前审计会话，并绑定当前工作版本；无法确认版本关联的
++    # 历史结果不作为生产交付证据（现场计算的结果不受此限）。
++    if verify_result is not None and not verify_fresh and not _verify_matches_current(
+         verify_result, items, bom_text,
+-        working_version_id=working_version_id if not bom_text else "",
++        working_version_id=working_version_id,
++        entry=entry,
++        require_version_binding=entry is not None,
+     ):
+         verify_result = None
+         verification_stale_ignored = True
+@@ -1625,6 +1659,94 @@ def _verification_scope() -> str:
+     return str(getattr(_REQ, "audit_id", "") or "").strip()
+ 
+ 
++def _verification_session_ctx() -> Dict[str, Any]:
++    """锁内抓取本次核对依据的会话 / 工作版本快照（任务 B）。
++
++    参数核对是纯计算，可能持续数秒；期间用户可能自动修复、撤销或重新导入，
++    使当前会话的工作版本发生变化。旧实现“锁外计算、锁内按当时的会话登记”，
++    会把旧 BOM 的核对结果写成新版本的有效结果。这里固定计算所依据的版本，
++    登记时再校验一次。
++    """
++    with _LOCK:
++        entry = _active_entry()
++        return {
++            "entry": entry,
++            "auditId": str((entry or {}).get("auditId") or ""),
++            "versionId": _entry_version_id(entry),
++            "scope": _verification_scope(),
++            "items": list((entry or {}).get("items") or []),
++            "text": str((entry or {}).get("text") or ""),
++        }
++
++
++def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv") -> bool:
++    """判断请求携带的 BOM 文本是否就是当前会话的工作版本（任务 D）。
++
++    前端默认会把当前 BOM 文本一起提交；只有确认文本等于当前工作版本，
++    才能把核对结果绑定为会话当前证据，否则只作为独立文本证据。
++    """
++    if ctx.get("entry") is None or not str(text or "").strip():
++        return False
++    session_text = str(ctx.get("text") or "")
++    if session_text and _text_bom_hash(text) == _text_bom_hash(session_text):
++        return True
++    try:
++        parsed = _parse_items_from_text(text, name)
++    except Exception:
++        return False
++    return _items_source_hash(parsed) == _items_source_hash(ctx.get("items"))
++
++
++def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
++                           bind_entry: bool) -> Dict[str, Any]:
++    """锁内登记核对结果；会话或工作版本已变化时只保留证据，不登记为当前有效结果。
++
++    ``bind_entry=False`` 表示这次核对基于独立文本（无法确认与当前工作版本一致），
++    只作为可检索证据，不覆盖会话的 lastVerificationId。
++    """
++    global _VERIFY_SEQ
++    with _LOCK:
++        _VERIFY_SEQ += 1
++        verification_id = f"VF-{_VERIFY_SEQ:04d}"
++        result["verificationId"] = verification_id
++        result["auditId"] = ctx.get("scope", "")
++        result["sessionAuditId"] = ctx.get("auditId", "")
++        entry = ctx.get("entry")
++        same_entry = entry is not None and _active_entry() is entry
++        same_version = bool(same_entry and _entry_version_id(entry) == ctx.get("versionId"))
++        for ev in result.get("evidence") or []:
++            ev["verificationId"] = verification_id
++            ev["auditId"] = ctx.get("scope", "")
++        result["registeredAsCurrent"] = bool(bind_entry and same_version)
++        if bind_entry and not same_version and entry is not None:
++            # 计算期间 BOM 已变化：结果仍然保留（可追溯这次到底算了什么），
++            # 但不能成为当前版本的有效证据，也不能覆盖新版本已有的核对结果。
++            result["stale"] = True
++            reasons: List[str] = []
++            if not same_entry:
++                reasons.append("核对期间审计会话已切换")
++            elif not same_version:
++                reasons.append("核对期间 BOM 工作版本已变化（自动修复/撤销/重新导入）")
++            result["staleReasons"] = reasons
++        _VERIFY_RESULTS[verification_id] = result
++        if result["registeredAsCurrent"]:
++            _VERIFY_LATEST[ctx.get("scope", "")] = verification_id
++            entry["lastVerificationId"] = verification_id
++            entry["verificationInvalidated"] = False
++            entry["parameterVerificationStale"] = False
++        elif entry is None:
++            # 无会话的独立核对：保持“最近一次结果”可检索的旧行为
++            _VERIFY_LATEST[ctx.get("scope", "")] = verification_id
++        # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
++        while len(_VERIFY_RESULTS) > 5:
++            oldest = next(iter(_VERIFY_RESULTS))
++            _VERIFY_RESULTS.pop(oldest, None)
++            for key, value in list(_VERIFY_LATEST.items()):
++                if value == oldest:
++                    _VERIFY_LATEST.pop(key, None)
++    return result
++
++
+ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
+     """执行 /api/verify：在请求体给 bomText 或复用当前审计会话的物料。
+ 
+@@ -1713,60 +1835,37 @@ def run_parameter_verification(req: Dict[str, Any]) -> Dict[str, Any]:
+         source="页面上传参数目录" if catalog_payload else "页面上传 JSON 参数目录",
+     )
+     text = str(req.get("bomText") or "").strip()
++    # 任务 B：计算前先固定本次核对依据的会话与工作版本，计算完成后再校验是否仍然一致
++    ctx = _verification_session_ctx()
++    bind_entry = False
+     if text:
+         name = str(req.get("name") or "粘贴的BOM.csv")
+         bom_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
++        # 前端默认会把当前 BOM 文本一起提交；只有确认这段文本就是当前工作版本时，
++        # 才把结果登记为会话当前证据（否则只作为独立文本证据保存）。
++        if ctx["entry"] is not None:
++            bind_entry = _text_matches_session(ctx, text, name)
+         result = verify_bom_text(text, catalog, params, name=name)
+     else:
+-        with _LOCK:
+-            items = list(_current().get("items") or [])
+-            session_name = _current().get("name") or "当前BOM"
++        # 直接复用会话物料：必须用同一份快照计算，避免计算期间工作版本被替换
++        items = list(ctx.get("items") or [])
+         if not items:
+             raise ValueError("还没有审计结果，请先导入并审计 BOM，或提供 bomText")
+-        name = str(req.get("name") or session_name)
+-        bom_hash = hashlib.sha256(
+-            json.dumps([getattr(it, "raw", None) or vars(it) for it in items],
+-                       ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+-        ).hexdigest()[:16]
++        name = str(req.get("name") or (_current().get("name") or "当前BOM"))
++        bom_hash = _items_source_hash(items)
++        bind_entry = ctx["entry"] is not None
+         result = verify_items(items, catalog, params, name=name)
+ 
+     catalog_hash = hashlib.sha256(catalog_hash_source.encode("utf-8")).hexdigest()[:16]
+-    scope = _verification_scope()
+-    global _VERIFY_SEQ
+-    with _LOCK:
+-        # _current() 只返回浅拷贝，写 lastVerificationId 必须用 _current_ref() 指向真实会话对象。
+-        # v0.6.7 真机修复：原来用 _current() 写副本，导致会话上从未保存过 lastVerificationId，
+-        # 修复/撤销时清理不到旧核对结果，交付包也继续挂载旧 verificationId。
+-        current_entry = _current_ref() if not text else None
+-        _VERIFY_SEQ += 1
+-        verification_id = f"VF-{_VERIFY_SEQ:04d}"
+-        result["verificationId"] = verification_id
+-        result["auditId"] = scope
+-        result["createdAt"] = result.get("generatedAt") or ""
+-        result["sourceBomHash"] = bom_hash
+-        result["sourceCatalogHash"] = catalog_hash
+-        result["rulesetVersion"] = "1.0"
+-        result["parserVersion"] = "0.6.1"
+-        if current_entry:
+-            # 把核对结果绑定到当前工作版本 ID，防止“只改数量文本但来源哈希不变”时被误复用
+-            result["workingVersionId"] = _entry_version_id(current_entry)
+-        for ev in result.get("evidence") or []:
+-            ev["verificationId"] = verification_id
+-            ev["auditId"] = scope
+-        _VERIFY_RESULTS[verification_id] = result
+-        _VERIFY_LATEST[scope] = verification_id
+-        if current_entry:
+-            current_entry["lastVerificationId"] = verification_id
+-            current_entry["verificationInvalidated"] = False
+-            current_entry["parameterVerificationStale"] = False
+-        # 只保留最近 5 次，避免服务长跑时内存积累整份证据链
+-        while len(_VERIFY_RESULTS) > 5:
+-            oldest = next(iter(_VERIFY_RESULTS))
+-            _VERIFY_RESULTS.pop(oldest, None)
+-            for key, value in list(_VERIFY_LATEST.items()):
+-                if value == oldest:
+-                    _VERIFY_LATEST.pop(key, None)
+-    return result
++    result["createdAt"] = result.get("generatedAt") or ""
++    result["sourceBomHash"] = bom_hash
++    result["sourceCatalogHash"] = catalog_hash
++    result["rulesetVersion"] = "1.0"
++    result["parserVersion"] = "0.6.1"
++    if bind_entry:
++        # 把核对结果绑定到计算时的工作版本 ID，防止“只改数量文本但来源哈希不变”时被误复用
++        result["workingVersionId"] = ctx.get("versionId", "")
++    return _register_verification(result, ctx, bind_entry=bind_entry)
+ 
+ 
+ def latest_verification() -> Optional[Dict[str, Any]]:
+@@ -1775,16 +1874,15 @@ def latest_verification() -> Optional[Dict[str, Any]]:
+         entry = _active_entry()
+         if entry is not None:
+             vid = str(entry.get("lastVerificationId") or "")
+-            if vid:
+-                return _VERIFY_RESULTS.get(vid)
+-            if entry.get("verificationInvalidated"):
++            # 任务 C：只认“本会话 + 本工作版本”的核对结果。
++            # 旧实现会在没有结果时回退到 _VERIFY_LATEST 的任意最近一条，
++            # 造成工程 B（甚至还没核对过）看到工程 A 的核对证据。
++            if not vid or entry.get("verificationInvalidated"):
+                 return None
++            result = _VERIFY_RESULTS.get(vid)
++            return result if _verification_belongs_to_session(result, entry) else None
+         vid = _VERIFY_LATEST.get(_verification_scope(), "")
+-        result = _VERIFY_RESULTS.get(vid) if vid else None
+-        if result is None and _VERIFY_LATEST:
+-            latest_values = list(_VERIFY_LATEST.values())
+-            result = _VERIFY_RESULTS.get(latest_values[-1])
+-        return result
++        return _VERIFY_RESULTS.get(vid) if vid else None
+ 
+ 
+ def get_verification(verification_id: str) -> Optional[Dict[str, Any]]:
+diff --git a/pyproject.toml b/pyproject.toml
+index d2f55d9..ebfb67a 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -26,4 +26,11 @@ easybom = "easybom.cli:main"
+ Homepage = "https://github.com/MYY2798/easybom"
+ 
+ [tool.setuptools]
+-packages = ["easybom"]
+\ No newline at end of file
++packages = ["easybom"]
++
++[tool.pytest.ini_options]
++# 只收集正式测试目录。output/ 下可能留有历史工程副本、验收临时工程和
++# 独立 git worktree（例如 output/_base_repo、output/_review_baseline），
++# 直接执行 pytest 时不能把它们里面的测试文件一并收集，否则会重复跑、
++# 甚至导入旧版本源码造成“看起来全绿其实测的是旧代码”。
++testpaths = ["tests"]
+\ No newline at end of file
+diff --git a/tests/test_v067_final_review.py b/tests/test_v067_final_review.py
+new file mode 100644
+index 0000000..806e8f9
+--- /dev/null
++++ b/tests/test_v067_final_review.py
+@@ -0,0 +1,430 @@
++"""v0.6.7 第一阶段最终收尾（独立技术评审 A–E）回归测试。
++
++A. CPL 坐标必须整串解析：``.5`` / ``-.5`` / ``−12.5`` 不能被读错，非法格式不能被截断成数字。
++B. BOM 工作版本在核对计算期间变化（自动修复/撤销/重新导入）时，旧结果不得登记为新版本有效结果。
++C. 参数核对结果读取必须按审计会话隔离，工程 B 不能拿到工程 A 的结果（即使 BOM 完全相同）。
++D. 带 bomText 的预检/打包不得绕过工作版本绑定；无法确认版本关联的历史结果不算当前证据。
++E. X/Y 两轴单位不一致时不做静默换算，一致性检查报 Error、交付包拒绝。
++"""
++from __future__ import annotations
++
++import threading
++
++import pytest
++
++from easybom import server
++from easybom.cpl import check_bom_cpl, parse_cpl
++from easybom.delivery import build_delivery_zip
++from easybom.model import BomItem
++
++HEADER_MM = "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation\n"
++
++BOM = (
++    "位号,值,封装,制造商,料号,供应商料号,数量,分类\n"
++    "R1,10k,0603,YAGEO,RC0603-10K,C25804,2 个,电阻\n"
++    "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻\n"
++    "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容\n"
++)
++
++CATALOG = {
++    "name": "最终收尾参数目录",
++    "entries": {
++        "C25804": {
++            "mpn": "RC0603FR-0710KL",
++            "manufacturer": "YAGEO",
++            "category": "电阻",
++            "package": "0603",
++            "parameters": {"resistance": "10kΩ", "tolerance": "±1%", "power": "0.1W"},
++        },
++        "C14663": {
++            "mpn": "CC0603KRX7R9BB104",
++            "manufacturer": "YAGEO",
++            "category": "电容",
++            "package": "0603",
++            "parameters": {
++                "capacitance": "100nF", "voltage": "50V", "tolerance": "±10%",
++                "dielectric": "X7R", "polarity": "nonpolarized",
++            },
++        },
++    },
++}
++
++ITEMS = [
++    BomItem(designators=["R1"], value="10k", footprint="0603", quantity=2),
++    BomItem(designators=["R2"], value="10k", footprint="0603", quantity=1),
++    BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=1),
++]
++
++
++def _parse(tmp_path, text: str, name: str = "cpl.csv"):
++    path = tmp_path / name
++    path.write_text(text, encoding="utf-8")
++    return parse_cpl(path)
++
++
++def _reset_server_state() -> None:
++    server._SESSIONS.clear()
++    server._AUDIT_SESSIONS.clear()
++    server._CURRENT["key"] = ""
++    server._VERIFY_RESULTS.clear()
++    server._VERIFY_LATEST.clear()
++    server._REQ.audit_id = ""
++
++
++def _procurement_check(preflight: dict) -> dict:
++    return next(c for c in preflight["checklist"] if c["key"] == "procurement")
++
++
++def _audit(text: str, name: str, project_id: str) -> dict:
++    server.audit_text(text, name, context={"projectName": name, "projectId": project_id})
++    return server._active_entry()
++
++
++# ---------------------------------------------------------------------------
++# A. CPL 完整字符串解析
++# ---------------------------------------------------------------------------
++
++@pytest.mark.parametrize("cell,expected", [
++    (".5", 0.5),
++    ("-.5", -0.5),
++    ("−12.5", -12.5),   # U+2212 负号
++    ("+3.", 3.0),
++    ("-0.0", 0.0),
++    ("60.706mm", 60.706),
++])
++def test_coordinate_parsed_as_whole_string(tmp_path, cell, expected):
++    parsed = _parse(tmp_path, HEADER_MM + f"R1,{cell},1.25,Top,0\n")
++    row = parsed.rows[0]
++    assert row.coord_error == ""
++    assert row.x == pytest.approx(expected)
++
++
++@pytest.mark.parametrize("cell", [
++    "12.3.4", "12/34", "1,25", "--10", "NaN", "Infinity", "1e3", "10厘米", "10μm", "abc", "1 2",
++])
++def test_malformed_coordinate_is_never_silently_parsed(tmp_path, cell):
++    # 统一给单元格加引号：像 1,25 这种带逗号的值在 CSV 里必须是一个字段
++    parsed = _parse(tmp_path, HEADER_MM + f'"R1","{cell}","1.25","Top","0"\n')
++    row = parsed.rows[0]
++    # 不能猜出任何数值
++    assert row.x is None
++    message = row.coord_error
++    assert message, f"{cell} 必须给出错误说明"
++    # 错误信息必须含行号、位号、坐标轴与原始值
++    assert "第 2 行" in message
++    assert "R1" in message
++    assert "X 坐标" in message
++    assert cell in message
++    # 一致性检查必须按 Error 报告，而不是当作通过
++    result = check_bom_cpl(ITEMS, parsed)
++    errors = [i for i in result["issues"] if i.rule == "invalid_coordinate"]
++    assert errors and errors[0].level == "Error"
++    assert cell in errors[0].message
++    # 交付包必须拒绝这份坐标
++    with pytest.raises(ValueError, match="坐标不完整"):
++        build_delivery_zip({}, ITEMS, cpl=parsed)
++
++
++def test_unknown_ascii_unit_still_rejected(tmp_path):
++    with pytest.raises(ValueError, match="无法识别"):
++        _parse(tmp_path, HEADER_MM + "R1,60cm,2mm,Top,0\n")
++
++
++def test_real_eda_tsv_cell_units_and_values_preserved(tmp_path):
++    tsv = (
++        "Designator\tDevice\tFootprint\tMid X\tMid Y\tLayer\tRotation\n"
++        "R1\t10k\t0603\t60.706mm\t-61.849mm\tTop\t0\n"
++        "R2\t10k\t0603\t0mm\t2.5mm\tBottom\t90\n"
++        "C1\t100nF\t0603\t-1.25mm\t0.5mm\tTop\t180\n"
++    )
++    parsed = _parse(tmp_path, tsv, "PickAndPlace.txt")
++    assert [(r.designator, r.x, r.y) for r in parsed.rows] == [
++        ("R1", 60.706, -61.849),
++        ("R2", 0.0, 2.5),
++        ("C1", -1.25, 0.5),
++    ]
++    assert parsed.x_unit == "mm" and parsed.y_unit == "mm"
++    assert parsed.axis_unit_conflict is False
++
++
++def test_real_eda_tsv_mil_cells_parsed(tmp_path):
++    tsv = (
++        "Designator\tFootprint\tMid X\tMid Y\tLayer\tRotation\n"
++        "R1\t0603\t2390mil\t-2435mil\tTop\t0\n"
++    )
++    parsed = _parse(tmp_path, tsv, "PickAndPlace_mil.txt")
++    assert parsed.x_unit == "mil" and parsed.y_unit == "mil"
++    assert parsed.rows[0].x == 2390.0 and parsed.rows[0].y == -2435.0
++
++
++def test_empty_coordinate_still_reported_as_invalid(tmp_path):
++    parsed = _parse(tmp_path, HEADER_MM + "R1,,2,Top,0\n")
++    row = parsed.rows[0]
++    assert row.x is None and row.coord_error == ""
++    result = check_bom_cpl(ITEMS, parsed)
++    assert any(i.rule == "invalid_coordinate" and i.level == "Error" for i in result["issues"])
++
++
++# ---------------------------------------------------------------------------
++# E. X/Y 跨轴单位一致性
++# ---------------------------------------------------------------------------
++
++def test_cross_axis_header_units_conflict_flagged(tmp_path):
++    parsed = _parse(tmp_path, "Designator,Mid X (mm),Mid Y (mil),Layer,Rotation\nR1,1.5,-2,Top,0\n")
++    assert parsed.x_unit == "mm" and parsed.y_unit == "mil"
++    assert parsed.axis_unit_conflict is True
++    assert "不一致" in parsed.unit_message
++    result = check_bom_cpl(ITEMS, parsed)
++    assert any(i.rule == "cpl_axis_unit_mismatch" and i.level == "Error" for i in result["issues"])
++    with pytest.raises(ValueError, match="单位不一致"):
++        build_delivery_zip({}, ITEMS, cpl=parsed)
++
++
++def test_cross_axis_cell_units_conflict_flagged(tmp_path):
++    tsv = (
++        "Designator\tMid X\tMid Y\tLayer\tRotation\n"
++        "R1\t1mm\t2mil\tTop\t0\n"
++        "R2\t3mm\t4mil\tTop\t0\n"
++    )
++    parsed = _parse(tmp_path, tsv, "cpl.tsv")
++    assert parsed.x_unit == "mm" and parsed.y_unit == "mil"
++    assert parsed.axis_unit_conflict is True
++    assert parsed.rows[0].x == 1.0 and parsed.rows[0].y == 2.0
++
++
++def test_same_axis_mixed_units_still_rejected(tmp_path):
++    with pytest.raises(ValueError, match="混用单位"):
++        _parse(tmp_path, "Designator,Mid X,Mid Y\nR1,1mm,2mm\nR2,3mil,4mm\n")
++
++
++# ---------------------------------------------------------------------------
++# B. 核对期间工作版本变化
++# ---------------------------------------------------------------------------
++
++def test_verification_started_before_fix_is_not_registered_as_current(monkeypatch):
++    _reset_server_state()
++    entry = _audit(BOM, "concurrent-fix.csv", "PRJ-CONCURRENT")
++    v0 = entry["workingVersion"]["versionId"]
++
++    import easybom.verify as verify_mod
++
++    real_verify_items = verify_mod.verify_items
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_verify(*args, **kwargs):
++        started.set()
++        assert release.wait(15), "测试等待核对释放超时"
++        return real_verify_items(*args, **kwargs)
++
++    monkeypatch.setattr(verify_mod, "verify_items", slow_verify)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_parameter_verification({"catalog": CATALOG})
++
++    thread = threading.Thread(target=worker, daemon=True)
++    thread.start()
++    assert started.wait(15), "核对线程未开始"
++
++    # 核对计算期间执行自动修复，工作版本从 v0 变成 v1
++    applied = server.apply_fix(None)
++    assert applied["versionId"] != v0
++    assert entry["lastVerificationId"] == ""
++
++    release.set()
++    thread.join(15)
++    result = captured["result"]
++    # 结果仍然保留可追溯，但被明确标记为过期，且不登记为当前有效结果
++    assert result.get("stale") is True
++    assert result.get("registeredAsCurrent") is False
++    assert result["workingVersionId"] == v0
++    assert result.get("staleReasons")
++    assert entry["lastVerificationId"] == ""
++    assert server.latest_verification() is None
++    assert result["verificationId"] not in server._VERIFY_LATEST.values()
++    assert _procurement_check(server.run_preflight_check({}))["details"].get("verificationId", "") == ""
++    # 当前版本重新核对后可正常取回
++    fresh = server.run_parameter_verification({"catalog": CATALOG})
++    assert entry["lastVerificationId"] == fresh["verificationId"]
++    assert server.latest_verification()["verificationId"] == fresh["verificationId"]
++
++
++def test_verification_started_before_new_audit_is_not_registered(monkeypatch):
++    _reset_server_state()
++    entry_a = _audit(BOM, "project-a.csv", "PRJ-A")
++
++    import easybom.verify as verify_mod
++
++    real_verify_items = verify_mod.verify_items
++    started = threading.Event()
++    release = threading.Event()
++
++    def slow_verify(*args, **kwargs):
++        started.set()
++        assert release.wait(15)
++        return real_verify_items(*args, **kwargs)
++
++    monkeypatch.setattr(verify_mod, "verify_items", slow_verify)
++    captured = {}
++
++    def worker():
++        captured["result"] = server.run_parameter_verification({"catalog": CATALOG})
++
++    thread = threading.Thread(target=worker, daemon=True)
++    thread.start()
++    assert started.wait(15)
++    # 核对期间导入另一个工程的 BOM：当前会话已切换
++    entry_b = _audit(BOM, "project-b.csv", "PRJ-B")
++    release.set()
++    thread.join(15)
++    result = captured["result"]
++    assert result.get("stale") is True
++    assert result.get("registeredAsCurrent") is False
++    assert entry_a["lastVerificationId"] == ""
++    assert entry_b["lastVerificationId"] == ""
++    assert server.latest_verification() is None
++
++
++def test_two_concurrent_verifications_on_same_version_both_usable():
++    _reset_server_state()
++    entry = _audit(BOM, "concurrent-ok.csv", "PRJ-OK")
++    started = threading.Barrier(2)
++    results = []
++
++    def worker():
++        started.wait(10)
++        results.append(server.run_parameter_verification({"catalog": CATALOG}))
++
++    threads = [threading.Thread(target=worker, daemon=True) for _ in range(2)]
++    for t in threads:
++        t.start()
++    for t in threads:
++        t.join(15)
++    assert len(results) == 2
++    ids = {r["verificationId"] for r in results}
++    assert len(ids) == 2
++    # 同一版本上两次核对都有效，会话指向最后一次，不能出现互相破坏
++    assert entry["lastVerificationId"] in ids
++    assert server.latest_verification()["verificationId"] == entry["lastVerificationId"]
++    for vid in ids:
++        assert server.get_verification(vid) is not None
++
++
++# ---------------------------------------------------------------------------
++# C. 跨会话读取隔离
++# ---------------------------------------------------------------------------
++
++def test_other_project_without_verification_sees_nothing():
++    _reset_server_state()
++    _audit(BOM, "iso-a.csv", "PRJ-ISO-A")
++    verified = server.run_parameter_verification({"catalog": CATALOG})
++    vid_a = verified["verificationId"]
++
++    # 工程 B 还没有核对过
++    _audit(BOM, "iso-b.csv", "PRJ-ISO-B")
++    assert server.latest_verification() is None
++    assert _procurement_check(server.run_preflight_check({}))["details"].get("verificationId", "") == ""
++    # 但 A 的结果仍然可以通过显式 ID 检索（审计留痕）
++    assert server.get_verification(vid_a) is not None
++
++
++def test_identical_bom_across_projects_not_reused():
++    _reset_server_state()
++    _audit(BOM, "same-a.csv", "PRJ-SAME-A")
++    vid_a = server.run_parameter_verification({"catalog": CATALOG})["verificationId"]
++
++    entry_b = _audit(BOM, "same-b.csv", "PRJ-SAME-B")
++    assert server.latest_verification() is None
++    # 显式带上别的工程的 verificationId 也不能作为 B 的证据
++    preflight_b = server.run_preflight_check({"verificationId": vid_a})
++    procurement = _procurement_check(preflight_b)
++    assert procurement["details"].get("verificationId", "") == ""
++    assert preflight_b.get("verificationStaleIgnored") is True
++    assert entry_b["lastVerificationId"] == ""
++
++
++def test_switching_back_to_original_audit_returns_its_own_result():
++    _reset_server_state()
++    entry_a = _audit(BOM, "switch-a.csv", "PRJ-SWITCH-A")
++    vid_a = server.run_parameter_verification({"catalog": CATALOG})["verificationId"]
++    audit_a = entry_a["auditId"]
++
++    entry_b = _audit(BOM, "switch-b.csv", "PRJ-SWITCH-B")
++    vid_b = server.run_parameter_verification({"catalog": CATALOG})["verificationId"]
++    audit_b = entry_b["auditId"]
++
++    # 模拟前端按标签页回传 auditId：A/B 各自取回自己的结果
++    server._REQ.audit_id = audit_a
++    assert server.latest_verification()["verificationId"] == vid_a
++    server._REQ.audit_id = audit_b
++    assert server.latest_verification()["verificationId"] == vid_b
++    server._REQ.audit_id = ""
++
++
++def test_explicit_other_project_verification_id_rejected_in_package():
++    _reset_server_state()
++    _audit(BOM, "pkg-a.csv", "PRJ-PKG-A")
++    vid_a = server.run_parameter_verification({"catalog": CATALOG})["verificationId"]
++
++    _audit(BOM, "pkg-b.csv", "PRJ-PKG-B")
++    # 打包链路会先跑预检；若旧证据被静默复用，这里就会把 A 的 ID 写进交付包
++    data, manifest, _ = server.run_package_request({"mode": "production", "verificationId": vid_a})
++    assert vid_a not in str(manifest.get("files") or "")
++    import io
++    import json
++    import zipfile
++    with zipfile.ZipFile(io.BytesIO(data)) as zf:
++        evidence = json.loads(zf.read(next(n for n in zf.namelist() if n.endswith("06_证据/verification.json"))).decode("utf-8"))
++        status = json.loads(zf.read(next(n for n in zf.namelist() if n.endswith("00_交付说明/检查状态.json"))).decode("utf-8"))
++    assert evidence.get("verificationId", "") == ""
++    assert status["procurement"]["verificationId"] == ""
++    assert vid_a not in json.dumps(status, ensure_ascii=False)
++
++
++# ---------------------------------------------------------------------------
++# D. bomText 与历史结果
++# ---------------------------------------------------------------------------
++
++def test_bom_text_matching_working_version_is_bound():
++    _reset_server_state()
++    entry = _audit(BOM, "bomtext-match.csv", "PRJ-TEXT")
++    verified = server.run_parameter_verification({"catalog": CATALOG, "bomText": BOM})
++    assert verified["workingVersionId"] == entry["workingVersion"]["versionId"]
++    assert entry["lastVerificationId"] == verified["verificationId"]
++    preflight = server.run_preflight_check({"bomText": BOM})
++    assert _procurement_check(preflight)["details"].get("verificationId", "") == verified["verificationId"]
++
++
++def test_bom_text_not_matching_working_version_is_not_current_evidence():
++    _reset_server_state()
++    entry = _audit(BOM, "bomtext-other.csv", "PRJ-TEXT-OTHER")
++    old_text = (
++        "位号,值,封装,数量\n"
++        "R1,10k,0603,1\n"
++    )
++    verified = server.run_parameter_verification({"catalog": CATALOG, "bomText": old_text})
++    # 独立文本核对：不绑定当前工作版本，也不覆盖会话当前证据
++    assert "workingVersionId" not in verified or not verified["workingVersionId"]
++    assert entry["lastVerificationId"] == ""
++    preflight = server.run_preflight_check({"bomText": old_text})
++    assert _procurement_check(preflight)["details"].get("verificationId", "") == ""
++    # 旧文本的核对结果只作为独立证据，不能被当成当前版本的有效核对
++    assert preflight.get("verificationId", "") == ""
++
++
++def test_legacy_result_without_version_binding_not_used_for_session():
++    _reset_server_state()
++    entry = _audit(BOM, "legacy.csv", "PRJ-LEGACY")
++    legacy = {
++        "verificationId": "VF-LEGACY",
++        "sourceBomHash": server._items_source_hash(entry["items"]),
++    }
++    server._VERIFY_RESULTS["VF-LEGACY"] = legacy
++    entry["lastVerificationId"] = "VF-LEGACY"
++    entry["verificationInvalidated"] = False
++    preflight = server.run_preflight_check({})
++    assert _procurement_check(preflight)["details"].get("verificationId", "") == ""
++    assert preflight.get("verificationStaleIgnored") is True
++    # 无会话的 CLI 兼容路径仍可用来源哈希判断（不改变既有行为）
++    assert server._verify_matches_current(legacy, entry["items"], "") is True
+\ No newline at end of file
+diff --git a/tools/move_pcb_no_group.js b/tools/move_pcb_no_group.js
+new file mode 100644
+index 0000000..debdee8
+--- /dev/null
++++ b/tools/move_pcb_no_group.js
+@@ -0,0 +1,52 @@
++// 只读试探：不加命令组，直接 modify 一个元件坐标，看是否被接受并落盘（仍只在副本上执行）
++const a = __CLI__.args || {};
++const designator = a.designator || "R1";
++const dx = Number(a.dxMil || 0);
++const dy = Number(a.dyMil || 0);
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++const info = await eda.dmt_Project.getCurrentProjectInfo();
++const boards = (info && info.data) || [];
++let pcbUuid = "";
++for (const b of boards) { if (b && b.pcb && b.pcb.uuid) { pcbUuid = b.pcb.uuid; break; } }
++if (!pcbUuid) throw new Error("未找到 PCB");
++const tabId = await eda.dmt_EditorControl.openDocument(pcbUuid);
++if (tabId) { await eda.dmt_EditorControl.activateDocument(tabId); await eda.dmt_EditorControl.waitForDocumentReady(tabId, 8000); }
++await sleep(300);
++
++const getAll = async () => {
++  const res = await eda.pcb_PrimitiveComponent.getAll();
++  return Array.isArray(res) ? res : (res && res.data) || [];
++};
++const listBefore = await getAll();
++const target = listBefore.find((c) => c.designator === designator);
++if (!target) throw new Error("PCB 中未找到位号 " + designator);
++const before = { x: target.x, y: target.y, rotation: target.rotation, layer: target.layer };
++const patch = { x: Number(target.x) + dx, y: Number(target.y) + dy, rotation: target.rotation, layer: target.layer };
++
++const attempts = [];
++let ok = "";
++const forms = [
++  ["modify(id, patch)", () => eda.pcb_PrimitiveComponent.modify(target.primitiveId, patch)],
++  ["modify({primitiveId, ...patch})", () => eda.pcb_PrimitiveComponent.modify(Object.assign({ primitiveId: target.primitiveId }, patch))],
++  ["modify([{primitiveId, ...patch}])", () => eda.pcb_PrimitiveComponent.modify([Object.assign({ primitiveId: target.primitiveId }, patch)])],
++];
++for (const [label, fn] of forms) {
++  try {
++    await fn();
++    ok = label;
++    break;
++  } catch (e) {
++    attempts.push(label + " -> " + (e && e.message));
++  }
++}
++if (!ok) return { designator, before, attempts, ok: false };
++
++let saved = "";
++try { await eda.pcb_Document.save(); saved = "save() ok"; } catch (e) { saved = "save() 失败: " + e.message; }
++await sleep(500);
++
++const afterTarget = (await getAll()).find((c) => c.designator === designator);
++const after = afterTarget ? { x: afterTarget.x, y: afterTarget.y, rotation: afterTarget.rotation, layer: afterTarget.layer } : null;
++return { designator, ok: true, used: ok, attempts, before, after, saved,
++         movedMil: after ? Math.round(Math.hypot(after.x - before.x, after.y - before.y) * 1000) / 1000 : null };
+\ No newline at end of file
+diff --git a/tools/read_pcb_component.js b/tools/read_pcb_component.js
+new file mode 100644
+index 0000000..7d844ee
+--- /dev/null
++++ b/tools/read_pcb_component.js
+@@ -0,0 +1,15 @@
++// 只读：重新打开工程后读取 R1 坐标，确认修改已写入文件
++const a = __CLI__.args || {};
++const designator = a.designator || "R1";
++const info = await eda.dmt_Project.getCurrentProjectInfo();
++const boards = (info && info.data) || [];
++let pcbUuid = "";
++for (const b of boards) { if (b && b.pcb && b.pcb.uuid) { pcbUuid = b.pcb.uuid; break; } }
++if (!pcbUuid) throw new Error("未找到 PCB");
++const tabId = await eda.dmt_EditorControl.openDocument(pcbUuid);
++if (tabId) { await eda.dmt_EditorControl.activateDocument(tabId); await eda.dmt_EditorControl.waitForDocumentReady(tabId, 8000); }
++const res = await eda.pcb_PrimitiveComponent.getAll();
++const list = Array.isArray(res) ? res : (res && res.data) || [];
++const t = list.find((c) => c.designator === designator);
++return { designator, found: !!t, x: t ? t.x : null, y: t ? t.y : null,
++         rotation: t ? t.rotation : null, layer: t ? t.layer : null };
+\ No newline at end of file
