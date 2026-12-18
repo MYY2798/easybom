@@ -304,7 +304,7 @@ PAGE_HTML = """<!doctype html>
     <div class="consbox" id="consBox">
       <div class="row">
         <b>多源工程一致性 · 原理图 / PCB / BOM / CPL / 采购核对</b>
-        <span class="muted">v0.6.3 · 14 条跨源规则 + 一致性矩阵 + 联合核对报告；缺少数据不当作通过</span>
+        <span class="muted">v0.6.3 · 15 条跨源规则 + 一致性矩阵 + 联合核对报告；缺少数据不当作通过</span>
         <span class="grow"></span>
         <select id="consProfile" title="分级检查模板">
           <option value="strict">工程严格（BOM+原理图+PCB+CPL）</option>
@@ -533,6 +533,18 @@ function renderCpl(){
     html += '<div style="margin-top:6px">没有发现位号/坐标字段异常（' + esc(d.cpl || 'CPL') + '）。</div>';
   }
   if(d.skippedRows) html += '<div class="muted" style="margin-top:4px">坐标文件有空位号行已跳过：' + d.skippedRows + ' 行</div>';
+  const sv = d.cplSnapshotValidation || {};
+  if(sv.status){
+    const svLabel = {PASSED:'快照坐标校验通过', FAILED:'快照坐标校验失败', UNVERIFIED:'快照坐标未验证', NOT_APPLICABLE:'未提供快照/CPL，不适用'}[sv.status] || sv.status;
+    const svBadge = {PASSED:'Info', FAILED:'Error', UNVERIFIED:'Warning'}[sv.status] || 'muted';
+    html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">' +
+      '<span class="badge ' + svBadge + '">' + esc(svLabel) + '</span>' +
+      (sv.status === 'PASSED' || sv.status === 'FAILED'
+        ? '<span class="muted">匹配 ' + (sv.matched||0) + ' · 不一致 ' + (sv.mismatched||0) + ' · 容差 ' + esc(String((sv.tolerance||{}).positionMm ?? '')) + ' mm</span>'
+        : '') +
+      (sv.reason ? '<span class="muted">' + esc(sv.reason) + '</span>' : '') +
+      '</div>';
+  }
   out.className = 'cplout';
   out.innerHTML = html;
 }

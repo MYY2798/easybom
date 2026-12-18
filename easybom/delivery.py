@@ -30,7 +30,7 @@ import re
 import zipfile
 
 from .consistency import check_consistency, consistency_html, parse_cpl, parse_cpl_bytes, parse_pcb_export
-from .cpl import _normalize_unit
+from .cpl import _normalize_unit, classify_bom_item, snapshot_validation_brief, snapshot_validation_summary
 from .model import BomItem
 from .preflight import preflight_bom
 from .pdf_report import build_preflight_pdf
@@ -178,46 +178,82 @@ _FREE_TEXT_KEY_RE = re.compile(
 )
 _REMARK_PLACEHOLDER = "（内部备注已脱敏）"
 
+# 任务 05：字段级脱敏时受保护的生产物料字段。备注可能恰好等于正常 MPN、型号子串、
+# 阻容参数值（10k/100nF 等），无差别全局字符串替换会把交付包里的正常生产信息改坏。
+# 这些字段（及其列表元素）保持原样，只清洗自由文本/说明性字段。
+_REMARK_PROTECTED_KEYS = {
+    "designator", "designators", "ref", "refs", "reference", "referencedesignator",
+    "mpn", "manufacturer", "mfr", "manufacturerpartnumber",
+    "supplierpn", "supplierpartnumber", "lcsc", "lcscpart", "supplier",
+    "footprint", "package", "value", "category", "family", "assemblystatus",
+    "quantity", "quantityraw", "unitprice", "unit",
+    "expected", "actual", "required", "normalized", "raw", "parameter", "parameterkey",
+    "bomversion", "workingversionid", "versionid", "sha256", "hash",
+    "sourcebomhash", "sourcecataloghash", "verificationid", "auditid", "projectid",
+}
+
+
+def _remark_key_compact(key: Any) -> str:
+    return re.sub(r"[\s_\-./()（）\[\]]+", "", str(key or "").lower())
+
+
+def _is_remark_protected_key(key: Any) -> bool:
+    compact = _remark_key_compact(key)
+    return compact in _REMARK_PROTECTED_KEYS
+
 
 def _remark_secrets(items: Sequence[BomItem]) -> List[str]:
-    """收集 BOM 里的自由文本备注原文，用于对外包正文的整段替换。
+    """收集 BOM 自由文本备注原文（含 <6 字短备注、中文短备注与多物料相同备注）。
 
-    只收集长度 >= 6 的备注：``10k``、``0603`` 这类短值本质是参数，
-    若一并替换会把正常报告改花，反而掩盖真实信息。
+    这里不再按长度过滤：短备注只在“备注/说明/消息”等非生产字段中做边界匹配替换，
+    受保护的物料字段（型号、参数值、位号、封装等）不会被改动。
     """
     values: set[str] = set()
     for it in items or []:
         comment = _clean(getattr(it, "comment", ""))
-        if len(comment) >= 6:
+        if comment:
             values.add(comment)
         raw = getattr(it, "raw", None) or {}
         for key, val in raw.items():
             if _FREE_TEXT_KEY_RE.search(str(key)):
                 text = _clean(val)
-                if len(text) >= 6:
+                if text:
                     values.add(text)
     # 长的先替换，避免短串先命中把长串切碎
     return sorted(values, key=len, reverse=True)
 
 
 def _scrub_remarks(value: Any, secrets: Sequence[str]) -> str:
+    """在非生产字段文本中按 token 边界替换备注原文。
+
+    边界约束避免把备注 ``RC0603`` 命中到正常型号 ``RC0603-10K`` 中间；完整出现
+    的备注原文仍会替换为占位符。中文短备注在引号/标点/空格分隔处同样可替换。
+    """
     text = str(value if value is not None else "")
     for secret in secrets:
-        if secret and secret in text:
-            text = text.replace(secret, _REMARK_PLACEHOLDER)
+        if not secret:
+            continue
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_\-])" + re.escape(secret) + r"(?![A-Za-z0-9_\-])"
+        )
+        text = pattern.sub(_REMARK_PLACEHOLDER, text)
     return text
 
 
-def _scrub_remarks_tree(node: Any, secrets: Sequence[str]) -> Any:
-    """递归把结构化数据里出现的备注原文替换为占位符（对外生产包专用）。"""
+def _scrub_remarks_tree(node: Any, secrets: Sequence[str], *, protect: bool = False) -> Any:
+    """字段级备注脱敏：递归清洗非受保护字段，正常生产参数字段保持原样。"""
     if not secrets:
         return node
     if isinstance(node, dict):
-        return {k: _scrub_remarks_tree(v, secrets) for k, v in node.items()}
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            child_protect = _is_remark_protected_key(k)
+            out[k] = _scrub_remarks_tree(v, secrets, protect=child_protect)
+        return out
     if isinstance(node, list):
-        return [_scrub_remarks_tree(v, secrets) for v in node]
+        return [_scrub_remarks_tree(v, secrets, protect=protect) for v in node]
     if isinstance(node, str):
-        return _scrub_remarks(node, secrets)
+        return node if protect else _scrub_remarks(node, secrets)
     return node
 
 
@@ -380,9 +416,17 @@ def _cpl_bytes(cpl: Any) -> Optional[bytes]:
     return _csv_bytes(headers, out_rows)
 
 
-def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
-    """导出后回读 CPL，逐项核对位号/坐标/层别/角度/封装，防止静默丢字段。"""
+def _validate_cpl_export(original: Any, exported: bytes,
+                         excluded_designators: Optional[set] = None) -> Dict[str, Any]:
+    """导出后回读 CPL，逐项核对位号/坐标/层别/角度/封装，防止静默丢字段。
+
+    v0.6.7 第四轮评审任务 02：凡进入生产 CPL 的记录，X 和 Y 必须同时存在且为有限合法数值。
+    0、负数、小数都是合法值；空值不能当作 0；单轴空、双轴空、非法文本一律阻断。
+    ``excluded_designators`` 是 BOM 中明确标为 DNP/选装/手焊/结构件的位号：
+    它们本来就不参与贴装，不因缺少坐标误阻断合法任务；但若给出了坐标仍按正常一致性核对。
+    """
     errors: List[str] = []
+    excluded = {_clean(x).upper() for x in (excluded_designators or set()) if _clean(x)}
     original_rows = list(getattr(original, "rows", None) or [])
     try:
         parsed = parse_cpl_bytes(exported, "CPL.csv")
@@ -406,20 +450,38 @@ def _validate_cpl_export(original: Any, exported: bytes) -> Dict[str, Any]:
         if _clean(getattr(dst, "designator", "")) != ref:
             errors.append(f"第 {idx} 行位号不一致：{ref} -> {getattr(dst, 'designator', '')}")
             continue
-        # 任务 A：坐标格式非法（coord_error）或 X/Y 只解析出一半时，绝不能带着这份坐标进入生产交付包。
-        # 整行 X/Y 都为空按旧行为保留导出（一致性检查已报 invalid_coordinate），
-        # 但“写了一个值却解析不出来”属于静默风险，必须阻断。
+        # 任务 02：生产 CPL 强制坐标完整性。此前“整行 X/Y 都为空”被保留导出（只靠一致性检查报错），
+    # 现改为：只要不是 BOM 明确排除的 DNP/非贴装位号，X/Y 任一为空/非法/单轴缺失都阻断；
+    # 0、负数、小数是合法坐标，不在此阻断。
         src_x = getattr(src, "x", None)
         src_y = getattr(src, "y", None)
         coord_error = str(getattr(src, "coord_error", "") or "")
-        if coord_error or ((src_x is None) != (src_y is None)):
-            detail = coord_error or "X/Y 只解析出一个坐标"
+        is_excluded = ref.upper() in excluded
+        axis_missing = []
+        if src_x is None:
+            axis_missing.append("X")
+        if src_y is None:
+            axis_missing.append("Y")
+        if not is_excluded and (coord_error or axis_missing):
+            if coord_error:
+                detail = coord_error
+            elif len(axis_missing) == 2:
+                detail = "X 和 Y 都为空（空值不能当作 0）"
+            else:
+                detail = f"{axis_missing[0]} 轴为空（生产 CPL 要求 X、Y 同时存在）"
             errors.append(f"{ref} 的坐标不完整，不能生成生产 CPL：{detail}")
             continue
+        if not is_excluded:
+            for axis_name, val in (("X", src_x), ("Y", src_y)):
+                if isinstance(val, float) and not (val == val and abs(val) != float("inf")):
+                    errors.append(f"{ref} 的 {axis_name} 坐标不是有限合法数值：{val!r}")
         if not _close(getattr(src, "x", None), getattr(dst, "x", None)):
             errors.append(f"{ref} 的 X 坐标不一致")
         if not _close(getattr(src, "y", None), getattr(dst, "y", None)):
             errors.append(f"{ref} 的 Y 坐标不一致")
+        if not is_excluded and (getattr(dst, "x", None) is None or getattr(dst, "y", None) is None
+                                or getattr(dst, "coord_error", "")):
+            errors.append(f"{ref} 导出回读后 X/Y 坐标缺失或非法（导出不能丢坐标）")
         if _clean(getattr(src, "layer", "")) != _clean(getattr(dst, "layer", "")):
             errors.append(f"{ref} 的层别不一致")
         if not _close(getattr(src, "rotation", None), getattr(dst, "rotation", None)):
@@ -789,6 +851,9 @@ def build_delivery_zip(
     if remark_secrets:
         report_preflight = _scrub_remarks_tree(report_preflight, remark_secrets)
     report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
+    if remark_secrets:
+        # 任务 05：参数证据也按字段级脱敏，但 mpn/expected/actual/value 等正常生产字段受保护
+        report_verify = _scrub_remarks_tree(report_verify, remark_secrets)
     # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息与备注原文
     audit_issues_report = audit_issues if mode == "internal" else [
         _dataclass_replace(
@@ -817,14 +882,29 @@ def build_delivery_zip(
     files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(report_items)
 
     # 02_贴片装配
+    # 任务 02：BOM 明确排除的非 SMT 位号（DNP/选装/手焊/测试点结构件/0 数量）不因缺坐标误阻断；
+    # 其余应贴 SMT 位号进入生产 CPL 时 X/Y 必须同时存在且为有限合法数值。
+    excluded_designators = {
+        str(ref).upper()
+        for it in items_list if classify_bom_item(it) != "smt"
+        for ref in (it.designators or [])
+    }
     cpl_bytes = _cpl_bytes(cpl)
     cpl_validation: Dict[str, Any] = {"present": cpl is not None, "ok": True, "errors": []}
+    snapshot_validation = consistency_result.get("cplSnapshotValidation") or snapshot_validation_summary({})
     if cpl_bytes is not None:
-        cpl_validation = _validate_cpl_export(cpl, cpl_bytes)
+        cpl_validation = _validate_cpl_export(cpl, cpl_bytes, excluded_designators=excluded_designators)
         if not cpl_validation.get("ok"):
             raise ValueError(
                 "CPL 导出回读校验失败，不能将交付包标记为完整成功：" +
                 "；".join(cpl_validation.get("errors") or [])
+            )
+        # 任务 01：明确发现旧 CPL 与当前工程快照坐标/旋转不一致时，阻止它作为生产资料交付
+        if str(snapshot_validation.get("status") or "") == "FAILED":
+            raise ValueError(
+                "CPL 与工程快照坐标一致性校验失败（cplSnapshotValidation=FAILED），"
+                "旧坐标不能作为生产资料交付：" + snapshot_validation_brief(snapshot_validation)
+                + "；请在 EDA 中重新导出当前工程的 CPL 后再重新预检与打包。"
             )
     files["02_贴片装配/装配差异.csv"] = _csv_bytes(
         ["级别", "规则", "位号", "说明", "建议"],
@@ -878,6 +958,8 @@ def build_delivery_zip(
         change_record = _build_fix_record_preview(items_list, raw_audit_issues, bom_name)
     if mode == "production":
         change_record = _scrub_sensitive_text_tree(_strip_sensitive_fields(change_record))
+        if remark_secrets:
+            change_record = _scrub_remarks_tree(change_record, remark_secrets)
     files["05_工程变更/修复记录.json"] = json.dumps(change_record, ensure_ascii=False, indent=2).encode("utf-8")
     files["05_工程变更/变更摘要.csv"] = _change_summary_csv(change_record)
     files["05_工程变更/版本对比报告.html"] = _diff_report_html(
@@ -896,6 +978,8 @@ def build_delivery_zip(
         "consistencyCounts": consistency_result.get("counts") or {},
         "consistencyStatus": (consistency_result.get("conclusion") or {}).get("status") or "",
         "consistencyFailedRules": [r.get("rule") for r in consistency_result.get("failedRules") or []],
+        # 任务 01：独立记录 CPL↔快照坐标校验结果（PASSED / FAILED / UNVERIFIED / NOT_APPLICABLE）
+        "cplSnapshotValidation": snapshot_validation,
         "verification": {
             "available": verify_result is not None,
             "verificationId": (verify_result or {}).get("verificationId", "") if verify_result else "",
@@ -993,6 +1077,8 @@ def build_delivery_zip(
         },
         "files": file_entries,
         "cplValidation": cpl_validation,
+        # 任务 01：与 cplValidation（导出回读）并列的独立快照坐标校验结果，不混用布尔语义
+        "cplSnapshotValidation": snapshot_validation,
         "bomVersion": dict(bom_version or preflight.get("bomVersion") or {}),
         "excludedForProduction": sorted([
             "03_采购/参考价格明细.csv",
@@ -1263,6 +1349,19 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                 errors.append("04_审计报告/综合审计报告.pdf 内容过小，可能未正确生成")
 
         # 交付包若包含 CPL，必须能从文件本身确认坐标单位；不能只信 manifest 里的 ok 布尔值。
+        # 任务 02：同时逐行重新解析包内 CPL，核对每条实际进入生产的记录 X/Y 是否完整合法。
+        # 明确列入 01_BOM/DNP及选装清单.csv 的位号属于不贴装器件，不因缺坐标误报。
+        excluded_refs: set = set()
+        if "01_BOM/DNP及选装清单.csv" in seen:
+            try:
+                dnp_text = read_rel("01_BOM/DNP及选装清单.csv").decode("utf-8-sig", "ignore")
+                for row in csv.DictReader(io.StringIO(dnp_text)):
+                    raw_refs = _clean(row.get("位号") or row.get("designators") or "")
+                    for part in re.split(r"[\s,，、;；]+", raw_refs):
+                        if part.strip():
+                            excluded_refs.add(part.strip().upper())
+            except Exception:
+                pass
         cpl_rel = next((n for n in sorted(seen) if n.endswith("02_贴片装配/CPL.csv")), "")
         if cpl_rel:
             try:
@@ -1277,8 +1376,44 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                         f"交付包 CPL 两轴单位不一致：{cpl_rel} -> "
                         + (getattr(parsed_pkg_cpl, "unit_message", "") or "X/Y 单位不同")
                     )
+                # 任务 02：X/Y 必须同时存在且为有限合法数值；0/负数/小数合法，空值不能当 0
+                for row in parsed_pkg_cpl.rows:
+                    ref = _clean(getattr(row, "designator", ""))
+                    if ref.upper() in excluded_refs:
+                        continue
+                    axis_missing = []
+                    if row.x is None:
+                        axis_missing.append("X")
+                    if row.y is None:
+                        axis_missing.append("Y")
+                    coord_error = _clean(getattr(row, "coord_error", ""))
+                    if coord_error or axis_missing:
+                        detail = coord_error or (
+                            "X 和 Y 都为空" if len(axis_missing) == 2 else f"{axis_missing[0]} 轴为空"
+                        )
+                        errors.append(
+                            f"交付包 CPL 第 {row.source_row} 行 {ref} 坐标不完整或非法：{detail}"
+                            "（生产 CPL 要求 X、Y 同时存在且为有限合法数值，空值不能当 0）"
+                        )
             except Exception as exc:
                 errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")
+
+        # 任务 01：包内 manifest 声明的快照↔CPL 坐标一致性结果不得是 FAILED（UNVERIFIED 如实保留）
+        snap_val = manifest.get("cplSnapshotValidation")
+        if isinstance(snap_val, dict):
+            snap_status = str(snap_val.get("status") or "").upper()
+            result["cplSnapshotValidation"] = {
+                "status": snap_status,
+                "checked": bool(snap_val.get("checked")),
+                "matched": snap_val.get("matched"),
+                "mismatched": snap_val.get("mismatched"),
+                "reason": snap_val.get("reason") or "",
+            }
+            if snap_status == "FAILED":
+                errors.append(
+                    "CPL 与工程快照坐标一致性校验未通过（cplSnapshotValidation=FAILED）："
+                    + snapshot_validation_brief(snap_val)
+                )
 
         # 对外生产交付包脱敏校验：既看文件名，也看实际 JSON/CSV 内容
         if mode == "production":

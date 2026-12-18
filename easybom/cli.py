@@ -255,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cpl.add_argument("bom", help="BOM CSV/XLSX 文件")
     cpl.add_argument("cpl", help="贴片坐标文件 CSV/XLSX（需含位号、X、Y 列）")
+    cpl.add_argument("--snapshot", help="可选：project-snapshot 导出的工程快照 JSON；提供后追加快照↔CPL 坐标/旋转/层别校验")
     cpl.add_argument("-o", "--output", help="输出路径：.json 输出结构化结果，其余输出 Markdown（默认打印）")
     cpl.add_argument("--strict", action="store_true", help="存在 Error 时返回退出码 1，便于 CI 门禁")
 
@@ -279,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     # v0.6.3 多源工程一致性：原理图 / PCB / BOM / CPL / 采购目录联合检查
     cons = subparsers.add_parser(
         "consistency",
-        help="多源工程一致性联合检查（原理图/PCB/BOM/CPL/采购目录，14 条跨源规则与一致性矩阵）",
+        help="多源工程一致性联合检查（原理图/PCB/BOM/CPL/采购目录，15 条跨源规则与一致性矩阵）",
     )
     cons.add_argument("bom", help="BOM CSV/XLSX 文件")
     cons.add_argument("--snapshot", help="project-snapshot 导出的工程快照 JSON（含原理图与 PCB 器件）")
@@ -738,22 +739,88 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command in {"cpl-check", "cpl"}:
         import json as _json
-        from .cpl import check_bom_cpl, cpl_markdown, cpl_result_to_dict, parse_cpl
+        from .cpl import (
+            COORDINATE_MISMATCH_SUGGESTION,
+            check_bom_cpl,
+            classify_bom_item,
+            compare_cpl_to_pcb,
+            cpl_markdown,
+            cpl_result_to_dict,
+            parse_cpl,
+            snapshot_validation_brief,
+            snapshot_validation_summary,
+        )
+        from .instances import normalize_snapshot
+        from .rules import AuditIssue, summarize_issues
 
         bom_path = Path(args.bom)
         cpl_path = Path(args.cpl)
         items = load_bom(bom_path)
         parsed_cpl = parse_cpl(cpl_path)
         raw_result = check_bom_cpl(items, parsed_cpl)
+        cpl_snapshot_validation: Dict[str, Any] = {}
+        if getattr(args, "snapshot", None):
+            try:
+                raw_snapshot = _json.loads(Path(args.snapshot).read_text(encoding="utf-8-sig"))
+            except (OSError, _json.JSONDecodeError) as exc:
+                print(f"[EasyBOM] 工程快照读取失败：{exc}", file=sys.stderr)
+                return 2
+            boards = normalize_snapshot(raw_snapshot).get("boards") or []
+            non_smt_refs = {
+                str(ref).upper()
+                for it in items if classify_bom_item(it) != "smt"
+                for ref in (it.designators or [])
+            }
+            cpl_snapshot_validation = compare_cpl_to_pcb(
+                boards, parsed_cpl, excluded_designators=non_smt_refs
+            )
+            if cpl_snapshot_validation.get("status") == "FAILED":
+                for it in cpl_snapshot_validation.get("issues") or []:
+                    if it.get("severity") != "error":
+                        continue
+                    code = it.get("code") or ""
+                    if code in {"invalid_cpl_coordinate", "duplicate_cpl_designator", "cpl_only_designators"}:
+                        continue
+                    ev = it.get("evidence") or {}
+                    row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
+                    raw_result["issues"].append(AuditIssue(
+                        level="Error",
+                        rule="pcb_cpl_side_mismatch" if code == "layer_mismatch" else "pcb_cpl_coordinate_mismatch",
+                        designators=[it.get("designator")] if it.get("designator") else [],
+                        message=it.get("message") or "",
+                        suggestion=COORDINATE_MISMATCH_SUGGESTION,
+                        row_number=row_no,
+                    ))
+                raw_result["counts"] = summarize_issues(raw_result["issues"])
+                raw_result["ok"] = int(raw_result["counts"].get("Error") or 0) == 0
+        else:
+            cpl_snapshot_validation = compare_cpl_to_pcb([], parsed_cpl)
         if args.output and Path(args.output).suffix.lower() == ".json":
             result = cpl_result_to_dict(raw_result, bom_path.name, cpl_path.name)
+            result["cplSnapshotValidation"] = snapshot_validation_summary(cpl_snapshot_validation)
             _write_output(_json.dumps(result, ensure_ascii=False, indent=2), args.output)
         else:
-            _write_output(cpl_markdown(raw_result, bom_path.name, cpl_path.name), args.output)
+            md = cpl_markdown(raw_result, bom_path.name, cpl_path.name)
+            snap_status = str(cpl_snapshot_validation.get("status") or "")
+            if snap_status:
+                block = ["", "## 快照 ↔ CPL 坐标校验", "",
+                         f"- 状态：{snap_status}",
+                         f"- 一致位号：{cpl_snapshot_validation.get('matched', 0)}，"
+                         f"不一致位号：{cpl_snapshot_validation.get('mismatched', 0)}，"
+                         f"比对位号：{cpl_snapshot_validation.get('compared', 0)}"]
+                unit_info = cpl_snapshot_validation.get("unit") or {}
+                block.append(f"- 单位：快照 {unit_info.get('snapshot') or '未声明'}，"
+                             f"CPL {unit_info.get('cpl') or {}}")
+                if snap_status in {"FAILED", "UNVERIFIED"}:
+                    block.append(f"- 说明：{snapshot_validation_brief(cpl_snapshot_validation) or cpl_snapshot_validation.get('reason', '')}")
+                md = md.rstrip() + "\n" + "\n".join(block) + "\n"
+            _write_output(md, args.output)
         counts = raw_result.get("counts") or {}
         print(
             f"[EasyBOM] BOM↔CPL 检查：Error {counts.get('Error', 0)}，"
-            f"Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}",
+            f"Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}"
+            + (f"；快照↔CPL：{cpl_snapshot_validation.get('status', '')}"
+               if getattr(args, "snapshot", None) else ""),
             file=sys.stderr,
         )
         if args.strict and counts.get("Error", 0) > 0:

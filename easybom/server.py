@@ -322,6 +322,39 @@ def _text_bom_hash(text: str) -> str:
     return hashlib.sha256(str(text or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+def _items_content_hash(items: Any) -> str:
+    """v0.6.7 第四轮评审任务 04：基于有效 BOM 字段的内容摘要。
+
+    旧 ``_items_source_hash`` 在解析后优先哈希原始 ``raw`` 行，而数量规范化修复
+    （``2 个`` → ``2``）不改 raw 行，导致修复前后来源哈希可能相同；旧 bomText 会借
+    这个哈希被当成当前工作版本。这里改为哈希真正参与下游计算/导出的字段，并把
+    ``quantity_raw`` 纳入，确保“2 个”和“2”不会被当成同一份有效版本的文本。
+    """
+    rows: List[Dict[str, Any]] = []
+    for it in items or []:
+        qty = getattr(it, "quantity", None)
+        try:
+            qty_val = None if qty is None else float(qty)
+        except (TypeError, ValueError):
+            qty_val = None
+        rows.append({
+            "designators": [str(d).strip().upper() for d in (getattr(it, "designators", None) or [])],
+            "comment": str(getattr(it, "comment", "") or "").strip(),
+            "value": str(getattr(it, "value", "") or "").strip(),
+            "footprint": str(getattr(it, "footprint", "") or "").strip(),
+            "manufacturer": str(getattr(it, "manufacturer", "") or "").strip(),
+            "mpn": str(getattr(it, "mpn", "") or "").strip(),
+            "supplier_pn": str(getattr(it, "supplier_pn", "") or "").strip(),
+            "quantity": qty_val,
+            "quantity_raw": str(getattr(it, "quantity_raw", "") or "").strip(),
+            "category": str(getattr(it, "category", "") or "").strip(),
+            "assembly_status": str(getattr(it, "assembly_status", "") or "").strip().lower(),
+            "alternative": str(getattr(it, "alternative", "") or "").strip(),
+        })
+    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def _make_version_meta(items: Any, csv_text: str, kind: str, *,
                        parent_version_id: str = "", source: str = "",
                        record_id: str = "") -> Dict[str, Any]:
@@ -398,6 +431,13 @@ def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Opt
             if not vid or entry.get("verificationInvalidated"):
                 return None
             result = _VERIFY_RESULTS.get(vid)
+            if not isinstance(result, dict):
+                return None
+            # 任务 03/04：latest 只返回未被标 stale、仍绑定当前工作版本的结果
+            if result.get("stale") is True or result.get("registeredAsCurrent") is False:
+                return None
+            if str(result.get("workingVersionId") or "") != str(entry.get("workingVersion", {}).get("versionId") or ""):
+                return None
             return result if _verification_belongs_to_session(result, entry) else None
         vid = _VERIFY_LATEST.get(scope, "")
         return _VERIFY_RESULTS.get(vid) if vid else None
@@ -449,6 +489,9 @@ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any,
     """
     if not isinstance(verify_result, dict):
         return False
+    # 任务 03：被登记流程明确标为 stale / 未登记为当前有效结果的，不得再作为当前证据
+    if verify_result.get("stale") is True or verify_result.get("registeredAsCurrent") is False:
+        return False
     if entry is not None and not _verification_belongs_to_session(verify_result, entry):
         return False
     bound_version = str(verify_result.get("workingVersionId") or "")
@@ -463,7 +506,13 @@ def _verify_matches_current(verify_result: Optional[Dict[str, Any]], items: Any,
     if source_hash == _items_source_hash(items):
         return True
     if text and source_hash == _text_bom_hash(text):
-        return True
+        # 任务 04：文本哈希命中还不够，文本解析后的有效 BOM 内容必须与 items 一致，
+        # 防止只改数量写法（raw 来源哈希相同）的旧文本借哈希通过
+        try:
+            parsed = _parse_items_from_text(text, "BOM.csv")
+        except Exception:
+            return False
+        return _items_content_hash(parsed) == _items_content_hash(items)
     return False
 
 
@@ -958,13 +1007,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
     """
     from .verify import ParameterCatalog, verify_items
 
-    with _LOCK:
-        entry = _active_entry()
-        session_items = list((entry or {}).get("items") or [])
-        session_name = (entry or {}).get("name") or "当前BOM.csv"
-        scope = _verification_scope()
-        working_version_id = _entry_version_id(entry)
-        session_snapshot = (entry or {}).get("projectSnapshot")
+    # 任务 03：整次请求只取一次会话/版本/物料/快照依据，后续不得再分别取第二份可能已变化的状态
+    basis_ctx = _verification_session_ctx()
+    entry = basis_ctx["entry"]
+    session_items = list(basis_ctx["items"])
+    session_name = basis_ctx["name"] or "当前BOM.csv"
+    scope = basis_ctx["scope"]
+    working_version_id = basis_ctx["versionId"]
+    session_snapshot = basis_ctx.get("snapshot")
 
     bom_text = str(req.get("bomText") or "").strip()
     bom_name = str(req.get("bomName") or req.get("name") or session_name)
@@ -1012,6 +1062,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
     verify_result: Optional[Dict[str, Any]] = None
     # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
     verify_fresh = False
+    verification_stale_ignored = False
     verification_id_req = str(req.get("verificationId") or "").strip()
     if verification_id_req:
         with _LOCK:
@@ -1031,8 +1082,8 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
         params = req.get("params")
-        # 任务 B：计算前固定会话/版本快照，计算完成后在锁内复核再登记（与 /api/verify 同一路径）
-        verify_ctx = _verification_session_ctx()
+        # 任务 03：与请求开头同一份 basis_ctx 固定会话/版本快照，不在计算前另取新的会话状态
+        verify_ctx = basis_ctx
         verify_result = verify_items(items, catalog, params if isinstance(params, dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
         bind_verify = verify_ctx["entry"] is not None and (
@@ -1041,7 +1092,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         if bind_verify:
             verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
         verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
-        verify_fresh = True
+        # 任务 03：verify_fresh 只表示现场新算；登记时若发现计算期间版本/快照变化，
+        # registeredAsCurrent=False 的结果不得当作当前会话有效证据
+        if bind_verify and not verify_result.get("registeredAsCurrent"):
+            verify_result = None
+            verification_stale_ignored = True
+        else:
+            verification_stale_ignored = False
+            verify_fresh = True
     elif isinstance(req.get("catalog"), (dict, list)):
         catalog = ParameterCatalog.from_obj(req["catalog"], name=str(req.get("catalogName") or "catalog"))
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
@@ -1050,7 +1108,7 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             verify_result["workingVersionId"] = working_version_id
         verify_fresh = True
     if verify_result is not None and not verify_fresh and not _verify_matches_current(
-        verify_result, items, bom_text,
+        verify_result, items, bom_text or str(basis_ctx.get("text") or ""),
         working_version_id=working_version_id,
         entry=entry,
         require_version_binding=entry is not None,
@@ -1068,9 +1126,17 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
     )
     result["auditId"] = (entry or {}).get("auditId", "")
     result["verificationId"] = (verify_result or {}).get("verificationId", "")
+    if verification_stale_ignored:
+        result["verificationStaleIgnored"] = True
     with _LOCK:
         if entry is not None:
-            entry["consistencyResult"] = result
+            # 任务 03：仅当会话/版本/快照仍与本次请求开始时一致，才写入 latest 一致性结果
+            basis_ok, basis_reason = _basis_still_current(basis_ctx)
+            if basis_ok:
+                entry["consistencyResult"] = result
+            else:
+                result["staleDuringCheck"] = True
+                result["staleDuringCheckReason"] = basis_reason
     return result
 
 
@@ -1089,18 +1155,20 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
     from .verify import ParameterCatalog, verify_items
 
     with _LOCK:
-        entry = _active_entry()
-        session_items = list((entry or {}).get("items") or [])
-        session_name = (entry or {}).get("name") or "当前BOM.csv"
-        scope = _verification_scope()
-        session_snapshot = (entry or {}).get("projectSnapshot")
+        # 任务 03：整次预检只取一次会话/版本/物料/快照依据（含深拷贝物料），后续统一使用 basis_ctx
+        basis_ctx = _verification_session_ctx()
+        entry = basis_ctx["entry"]
+        session_items = list(basis_ctx["items"])
+        session_name = basis_ctx["name"] or "当前BOM.csv"
+        scope = basis_ctx["scope"]
+        session_snapshot = basis_ctx.get("snapshot")
         raw_session_supply = dict((entry or {}).get("supply") or {})
         session_supply = raw_session_supply if not raw_session_supply.get("stale") else {}
         rule_pack = (entry or {}).get("rule_pack") or ""
         session_waivers = dict((entry or {}).get("waivedIssues") or {}) if entry is not None else None
         session_fix_record = _effective_change_record(entry)
-        session_version = dict((entry or {}).get("workingVersion") or {}) if entry is not None else {}
-        working_version_id = _entry_version_id(entry)
+        session_version = dict(basis_ctx.get("versionMeta") or {})
+        working_version_id = basis_ctx["versionId"]
         session_context = dict((entry or {}).get("context") or {}) if entry is not None else {}
         session_audit_id = str((entry or {}).get("auditId") or "") if entry is not None else ""
         session_stale = bool((entry or {}).get("stale")) if entry is not None else False
@@ -1153,6 +1221,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
     verify_result: Optional[Dict[str, Any]] = None
     # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
     verify_fresh = False
+    tried_latest_verify = False
+    verification_stale_ignored = False
     verification_id_req = str(req.get("verificationId") or "").strip()
     catalog_b64 = req.get("catalogFileBase64") or req.get("catalogBase64")
     if isinstance(catalog_b64, str) and catalog_b64:
@@ -1161,8 +1231,8 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as exc:
             raise ValueError(f"参数目录文件解码失败：{exc}") from exc
         catalog = ParameterCatalog.from_bytes(cat_data, str(req.get("catalogName") or "catalog.json"))
-        # 任务 B：与 /api/verify 使用同一套“先固定会话/版本、再复核登记”的路径
-        verify_ctx = _verification_session_ctx()
+        # 任务 03：与请求开头同一份 basis_ctx 固定会话/版本快照，不在计算前另取新的会话状态
+        verify_ctx = basis_ctx
         verify_result = verify_items(items, catalog, req.get("params") if isinstance(req.get("params"), dict) else None, name=bom_name)
         verify_result["sourceBomHash"] = _text_bom_hash(bom_text) if bom_text else _items_source_hash(items)
         bind_verify = verify_ctx["entry"] is not None and (
@@ -1171,26 +1241,42 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         if bind_verify:
             verify_result["workingVersionId"] = verify_ctx.get("versionId", "")
         verify_result = _register_verification(verify_result, verify_ctx, bind_entry=bind_verify)
-        verify_fresh = True
+        # 任务 03：verify_fresh 仅表示现场新算；若登记结果显示计算期间版本/快照已变化，
+        # 该结果不得作为当前有效证据进入预检采购结论
+        if bind_verify and not verify_result.get("registeredAsCurrent"):
+            verify_result = None
+            verification_stale_ignored = True
+            verify_fresh = False
+        else:
+            verification_stale_ignored = False
+            verify_fresh = True
     elif verification_id_req:
         with _LOCK:
             verify_result = _VERIFY_RESULTS.get(verification_id_req)
         if verify_result is None:
             raise ValueError(f"找不到参数核对结果：{verification_id_req}")
     elif req.get("useLatestVerify", True) is not False:
+        tried_latest_verify = True
         verify_result = _latest_verification_for(entry, scope)
     # v0.6.7：修复/撤销/新 BOM 后旧参数核对失效，来源哈希/工作版本不匹配一律不复用。
     # 任务 C/D：复用结果还必须属于当前审计会话，并绑定当前工作版本；无法确认版本关联的
     # 历史结果不作为生产交付证据（现场计算的结果不受此限）。
     if verify_result is not None and not verify_fresh and not _verify_matches_current(
-        verify_result, items, bom_text,
+        verify_result, items, bom_text or str(basis_ctx.get("text") or ""),
         working_version_id=working_version_id,
         entry=entry,
         require_version_binding=entry is not None,
     ):
         verify_result = None
         verification_stale_ignored = True
-    else:
+    elif (
+        verify_result is None and tried_latest_verify and not verify_fresh
+        and entry is not None and str(entry.get("lastVerificationId") or "").strip()
+    ):
+        # 会话指向的最近核对结果存在但已被判定失效（版本/来源哈希不匹配或未绑定当前会话）
+        verification_stale_ignored = True
+    elif not verification_stale_ignored:
+        # 保留上方 catalogFileBase64 分支中“登记时发现版本变化”的 stale 标记
         verification_stale_ignored = False
 
     # 供应链结果：请求可显式传入，否则复用当前审计会话的查询结果（不主动联网）
@@ -1283,7 +1369,26 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
                     }
     with _LOCK:
         if entry is not None:
-            entry["preflightResult"] = result
+            # 任务 03：保存 latest 预检结果前，复核会话/工作版本/工程快照仍与开始检查时一致；
+            # 且请求若携带 bomText，必须确认为当前工作版本，旧文本的预检不得覆盖当前 latest。
+            basis_ok, basis_reason = _basis_still_current(basis_ctx)
+            request_matches_session = (not bom_text) or _text_matches_session(basis_ctx, bom_text, bom_name)
+            # 兼容旧流程：会话因工程快照发生“影响 BOM”的变更而 stale 时，显式提交与最新快照
+            # 完全一致的新 BOM 文本可作为本次预检/打包依据（旧 BOM 仍会因 projectStale 被阻断；
+            # 任务 04 的“修复后旧文本”场景 stale_context 不成立，不会走此分支）。
+            request_matches_snapshot = (
+                not request_matches_session
+                and bool(bom_text)
+                and stale_context
+                and isinstance(snapshot, dict)
+                and bool(snapshot.get("boards"))
+                and not _bom_snapshot_mismatches(items, snapshot)
+            )
+            if basis_ok and (request_matches_session or request_matches_snapshot):
+                entry["preflightResult"] = result
+            else:
+                result["staleDuringCheck"] = True
+                result["staleDuringCheckReason"] = basis_reason or "请求携带的 BOM 文本不是当前工作版本"
     return result
 
 
@@ -1300,7 +1405,20 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
     """
     from .delivery import build_delivery_zip
 
+    # 任务 03：打包全过程绑定同一份会话/版本/快照依据；预检后、读取状态、生成交付包前后都复核
+    package_basis_ctx = _verification_session_ctx()
     result = run_preflight_check(req)
+    if result.get("staleDuringCheck"):
+        raise ValueError(
+            "预检未绑定到当前会话工作版本（"
+            + str(result.get("staleDuringCheckReason") or "会话或版本已变化")
+            + "），不能生成交付包；请刷新或重新审计、预检后再打包"
+        )
+    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
+    if not basis_ok:
+        raise ValueError(
+            "预检期间项目状态已变化（" + basis_reason + "），预检结果已过期，不能生成交付包；请重新预检后再打包"
+        )
     # v0.6.7 二次复核修复：旧 BOM 经预检/打包入口绕过 stale 时不得生成交付包。
     # 必须在 build_delivery_zip 之前阻断，避免旧 BOM 进入任何交付流程。
     if result.get("projectStale"):
@@ -1311,6 +1429,11 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
             "请先重新核对并使用最新 BOM" + detail
         )
     with _LOCK:
+        basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
+        if not basis_ok:
+            raise ValueError(
+                "读取打包材料前项目状态已变化（" + basis_reason + "），已取消打包；请重新预检后再打包"
+            )
         entry = _active_entry()
         session_items = list((entry or {}).get("items") or [])
         session_text = str((entry or {}).get("text") or "")
@@ -1373,6 +1496,15 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
     if vid:
         with _LOCK:
             verify_result = _VERIFY_RESULTS.get(vid)
+            current_entry = _active_entry()
+            # 任务 03/04：交付包只能引用绑定当前会话/当前工作版本、仍未过期的参数核对结果
+            if verify_result is not None and current_entry is not None and not _verify_matches_current(
+                verify_result, items, bom_text_req or session_text,
+                working_version_id=_entry_version_id(current_entry),
+                entry=current_entry,
+                require_version_binding=True,
+            ):
+                verify_result = None
 
     supply = req.get("supply") if isinstance(req.get("supply"), dict) else None
     if supply is None and session_supply.get("enabled"):
@@ -1396,6 +1528,11 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         fix_record = session_fix_record
     else:
         fix_record = None
+    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
+    if not basis_ok:
+        raise ValueError(
+            "生成交付包期间项目状态已变化（" + basis_reason + "），本次交付包已取消；请重新预检后再打包"
+        )
     data, manifest = build_delivery_zip(
         result,
         items,
@@ -1415,6 +1552,12 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         previous_bom_name=previous_bom_name,
         bom_version=dict(result.get("bomVersion") or session_version),
     )
+    # 任务 03：构建完成后再复核一次，若打包期间发生修复/撤销/重新导入/快照更新，丢弃本次结果
+    basis_ok, basis_reason = _basis_still_current(package_basis_ctx)
+    if not basis_ok:
+        raise ValueError(
+            "生成交付包期间项目状态已变化（" + basis_reason + "），本次交付包已取消；请重新预检后再打包"
+        )
     project = (manifest.get("project") or {}).get("name") or ""
     # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线
     stem = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "_" for ch in (project or "EasyBOM"))
@@ -1669,14 +1812,39 @@ def _verification_session_ctx() -> Dict[str, Any]:
     """
     with _LOCK:
         entry = _active_entry()
+        # 任务 03：深拷贝物料快照，防止后续修复/撤销流程原地修改 item 时影响本次计算依据；
+        # 工程快照对象在同步时整体替换而非原地修改，保存引用用于身份校验即可。
         return {
             "entry": entry,
             "auditId": str((entry or {}).get("auditId") or ""),
             "versionId": _entry_version_id(entry),
+            "versionMeta": copy.deepcopy((entry or {}).get("workingVersion") or {}) if entry is not None else {},
             "scope": _verification_scope(),
-            "items": list((entry or {}).get("items") or []),
+            "items": copy.deepcopy(list((entry or {}).get("items") or [])),
             "text": str((entry or {}).get("text") or ""),
+            "name": str((entry or {}).get("name") or "当前BOM.csv"),
+            "snapshot": (entry or {}).get("projectSnapshot"),
+            "snapshotRef": (entry or {}).get("projectSnapshot"),
         }
+
+
+def _basis_still_current(ctx: Dict[str, Any]) -> Tuple[bool, str]:
+    """锁内核对：当前活动会话、工作版本与工程快照是否仍是 ctx 捕获的那一份。
+
+    任务 03：预检/一致性计算完成后，保存 latest 结果或进入打包前必须调用，
+    避免把旧版本的检查结果写进新会话。
+    """
+    entry = ctx.get("entry")
+    if entry is None:
+        return True, ""
+    with _LOCK:
+        if _active_entry() is not entry:
+            return False, "审计会话已切换"
+        if _entry_version_id(entry) != str(ctx.get("versionId") or ""):
+            return False, "BOM 工作版本已变化（自动修复/撤销/重新导入）"
+        if entry.get("projectSnapshot") is not ctx.get("snapshotRef"):
+            return False, "工程快照已更新"
+    return True, ""
 
 
 def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv") -> bool:
@@ -1694,7 +1862,13 @@ def _text_matches_session(ctx: Dict[str, Any], text: str, name: str = "BOM.csv")
         parsed = _parse_items_from_text(text, name)
     except Exception:
         return False
-    return _items_source_hash(parsed) == _items_source_hash(ctx.get("items"))
+    # 任务 04：改用基于有效 BOM 字段的内容摘要，而不是只哈希 raw 行的 _items_source_hash。
+    # 数量写法修复（2 个 → 2）会改变 quantity_raw，旧文本 V1 与当前工作版本 V2 摘要不同，
+    # 不会被误认成当前工作版本（哪怕 raw 来源哈希恰好相同）。
+    ctx_items = ctx.get("items") or []
+    if not ctx_items:
+        return False
+    return _items_content_hash(parsed) == _items_content_hash(ctx_items)
 
 
 def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
@@ -1714,12 +1888,14 @@ def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
         entry = ctx.get("entry")
         same_entry = entry is not None and _active_entry() is entry
         same_version = bool(same_entry and _entry_version_id(entry) == ctx.get("versionId"))
+        # 任务 03：登记时同时核对工程快照身份（预检/核对期间快照被同步更新也不能当旧版本证据）
+        same_snapshot = bool(same_entry and entry.get("projectSnapshot") is ctx.get("snapshotRef"))
         for ev in result.get("evidence") or []:
             ev["verificationId"] = verification_id
             ev["auditId"] = ctx.get("scope", "")
-        result["registeredAsCurrent"] = bool(bind_entry and same_version)
-        if bind_entry and not same_version and entry is not None:
-            # 计算期间 BOM 已变化：结果仍然保留（可追溯这次到底算了什么），
+        result["registeredAsCurrent"] = bool(bind_entry and same_version and same_snapshot)
+        if bind_entry and not (same_version and same_snapshot) and entry is not None:
+            # 计算期间 BOM 或工程快照已变化：结果仍然保留（可追溯这次到底算了什么），
             # 但不能成为当前版本的有效证据，也不能覆盖新版本已有的核对结果。
             result["stale"] = True
             reasons: List[str] = []
@@ -1727,6 +1903,8 @@ def _register_verification(result: Dict[str, Any], ctx: Dict[str, Any], *,
                 reasons.append("核对期间审计会话已切换")
             elif not same_version:
                 reasons.append("核对期间 BOM 工作版本已变化（自动修复/撤销/重新导入）")
+            elif not same_snapshot:
+                reasons.append("核对期间工程快照已更新")
             result["staleReasons"] = reasons
         _VERIFY_RESULTS[verification_id] = result
         if result["registeredAsCurrent"]:
@@ -1880,6 +2058,13 @@ def latest_verification() -> Optional[Dict[str, Any]]:
             if not vid or entry.get("verificationInvalidated"):
                 return None
             result = _VERIFY_RESULTS.get(vid)
+            if not isinstance(result, dict):
+                return None
+            # 任务 03/04：latest 只返回未被标 stale、仍绑定当前工作版本的结果
+            if result.get("stale") is True or result.get("registeredAsCurrent") is False:
+                return None
+            if str(result.get("workingVersionId") or "") != str(entry.get("workingVersion", {}).get("versionId") or ""):
+                return None
             return result if _verification_belongs_to_session(result, entry) else None
         vid = _VERIFY_LATEST.get(_verification_scope(), "")
         return _VERIFY_RESULTS.get(vid) if vid else None
@@ -3319,15 +3504,26 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     self._error(400, "坐标文件内容为空")
                     return
                 with _LOCK:
-                    items = list(_current().get("items") or [])
-                    bom_name = _current().get("name") or ""
+                    entry = _active_entry()
+                    items = list((entry or {}).get("items") or [])
+                    bom_name = (entry or {}).get("name") or ""
+                    # 任务 01：/api/cpl-check 也取当前会话的工程快照，走同一套快照↔CPL 核心比对
+                    session_snapshot = (entry or {}).get("projectSnapshot")
                 if not items:
                     self._error(400, "还没有审计结果，请先导入并审计 BOM，再上传坐标文件")
                     return
                 suffix = Path(name).suffix.lower()
                 if suffix not in {".csv", ".xlsx", ".xls"}:
                     suffix = ".csv"
-                from .cpl import check_bom_cpl, cpl_result_to_dict, parse_cpl
+                from .cpl import (
+                    COORDINATE_MISMATCH_SUGGESTION,
+                    check_bom_cpl,
+                    classify_bom_item,
+                    compare_cpl_to_pcb,
+                    cpl_result_to_dict,
+                    parse_cpl,
+                    snapshot_validation_summary,
+                )
 
                 try:
                     with tempfile.TemporaryDirectory(prefix="easybom-cpl-") as tmp:
@@ -3335,7 +3531,48 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                         cpl_path.write_bytes(data)
                         parsed_cpl = parse_cpl(cpl_path, source_name=name)
                     result = check_bom_cpl(items, parsed_cpl)
+                    boards = (
+                        normalize_snapshot(session_snapshot).get("boards") or []
+                        if isinstance(session_snapshot, dict) else []
+                    )
+                    non_smt_refs = {
+                        str(ref).upper()
+                        for it in items if classify_bom_item(it) != "smt"
+                        for ref in (it.designators or [])
+                    }
+                    cpl_snapshot_validation = compare_cpl_to_pcb(
+                        boards, parsed_cpl, excluded_designators=non_smt_refs
+                    )
+                    added = 0
+                    if cpl_snapshot_validation.get("status") == "FAILED":
+                        for it in cpl_snapshot_validation.get("issues") or []:
+                            if it.get("severity") != "error":
+                                continue
+                            code = it.get("code") or ""
+                            # 非法坐标/重复位号/CPL 多余位号由 check_bom_cpl 既有规则报告，避免重复
+                            if code in {"invalid_cpl_coordinate", "duplicate_cpl_designator", "cpl_only_designators"}:
+                                continue
+                            rule_name = (
+                                "pcb_cpl_side_mismatch" if code == "layer_mismatch"
+                                else "pcb_cpl_coordinate_mismatch"
+                            )
+                            ev = it.get("evidence") or {}
+                            row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
+                            result["issues"].append(AuditIssue(
+                                level="Error",
+                                rule=rule_name,
+                                designators=[it.get("designator")] if it.get("designator") else [],
+                                message=it.get("message") or "",
+                                suggestion=COORDINATE_MISMATCH_SUGGESTION,
+                                row_number=row_no,
+                            ))
+                            added += 1
+                    if added:
+                        result["counts"] = summarize_issues(result["issues"])
+                        result["ok"] = int(result["counts"].get("Error") or 0) == 0
                     result_json = cpl_result_to_dict(result, bom_name, name)
+                    # 独立字段完整保留状态/匹配数/不一致数/issues/unit/tolerance/reason
+                    result_json["cplSnapshotValidation"] = snapshot_validation_summary(cpl_snapshot_validation)
                 except ValueError as exc:
                     self._error(400, str(exc))
                     return

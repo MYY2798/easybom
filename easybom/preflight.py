@@ -1310,7 +1310,10 @@ def preflight_bom(
             "issueCount": len(consistency.get("issues") or []),
             "sources": consistency.get("sources") or {},
             "matrix": consistency.get("matrix") or [],
+            "cplSnapshotValidation": consistency.get("cplSnapshotValidation") or {},
         },
+        # 任务 01：把独立的快照↔CPL 坐标校验结果透出到预检结果，避免只存在于规则深处
+        "cplSnapshotValidation": consistency.get("cplSnapshotValidation") or {},
         "procurement": {
             "available": verify_result is not None,
             "verificationId": (verify_result or {}).get("verificationId", ""),

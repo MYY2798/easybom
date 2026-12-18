@@ -2,6 +2,8 @@
 
 定位是**辅助核对生产文件**，不是完整 DFM 引擎：
 - 只核对位号是否一致、应贴/不贴是否一致、坐标/角度/层别是否可解析、封装是否明显冲突；
+- v0.6.7 补强：提供 ``compare_cpl_to_pcb`` 把 CPL 坐标与工程快照 PCB 坐标换算到 mm 后比对
+  （默认容差 0.05 mm），用于发现“工程里移动了器件但 CPL 还是旧的”；
 - 手焊直插件、测试点、安装孔、DNP/选装件按原因跳过，并在结果里说明跳过了多少，
   不静默忽略；
 - 不判断坐标是否在板框内、不判断角度方向是否正确（缺少板框和器件封装旋转基准）。
@@ -43,6 +45,9 @@ CPL_HEADER_ALIASES: Dict[str, List[str]] = {
     "package": [
         "package", "footprint", "package/footprint", "封装", "封装名", "pattern",
     ],
+    # v0.6.7 补强（任务 01）：部分导出会在坐标文件带板卡列；有该列时按（板卡, 位号）匹配，
+    # 没有该列且工程为多板同名位号时不做静默覆盖，而是报歧义并置 UNVERIFIED。
+    "board": ["board", "board name", "boardname", "board id", "板卡", "板名", "板卡名"],
 }
 
 # 明确属于非贴片/非 SMT 的类别；连接器不在这里一刀切，因为很多 Type-C/HDR 是贴片件。
@@ -80,6 +85,30 @@ _UNIT_ALIASES = {
     "inches": "in",
 }
 
+# v0.6.7 补强：坐标换算到毫米的系数（与 _UNIT_ALIASES 归一后的单位配套）。
+# 嘉立创 EDA 专业版 PCB 内部坐标实测为 mil（2390 mil ≈ 60.706 mm），CPL 可能是 mm 或 mil，
+# 必须统一换算到 mm 后再比较，不能直接拿原始数字相减。
+UNIT_TO_MM: Dict[str, float] = {"mm": 1.0, "mil": 0.0254, "in": 25.4}
+
+# CPL 坐标 ↔ 工程快照 PCB 坐标的允许偏差（毫米），来源可追溯、不拍脑袋放宽：
+# - F1 真实嘉立创 EDA 专业版 V4.1.128 导出实测（base/mod 快照 vs mm/mil 两版 CPL，26 位号）：
+#   最大偏差 0.018 mm（C1/C2，快照内部整数 mil 与 CPL 导出量化/舍入差异），其余位号 ≤ 0.0012 mm；
+# - 真实器件移动 R1 79 mil = 2.007 mm，远大于该容差；
+# - 因此取 0.05 mm（≈1.97 mil，约 2.8 倍实测最大偏差），既能吸收导出量化误差，又能稳定检出真实移位。
+COORD_TOLERANCE_MM = 0.05
+COORD_TOLERANCE_SOURCE = (
+    "F1 真实 EDA 导出实测 26 位号快照↔CPL 最大偏差 0.018 mm（快照/CPL 导出量化与舍入）；"
+    "取约 2.8 倍余量 0.05 mm（≈1.97 mil），远小于真实器件移位（R1 79 mil = 2.007 mm）"
+)
+# 旋转角度容差（度）：先对 360 取模（0° 与 360° 等价、-90° 与 270° 等价），再吸收浮点误差
+# （快照实测 -90.00000000000001 与 CPL 270° 差 1e-14 度）。
+ROTATION_TOLERANCE_DEG = 0.01
+
+COORDINATE_MISMATCH_SUGGESTION = (
+    "在 EDA 中确认该位号的当前 PCB 位置/旋转/层别后重新导出坐标文件（CPL），"
+    "再重新执行多源一致性检查、预检与打包。"
+)
+
 
 def _normalize_unit(text: Any) -> str:
     """把单位写法归一为 mm / mil / in；无法识别返回空串。"""
@@ -105,6 +134,8 @@ class CplRow:
     y_unit: str = ""
     # 坐标单元格无法构成完整数值时的中文说明（含行号/位号/轴/原值）；由一致性检查按行报 Error
     coord_error: str = ""
+    # 可选的板卡列（多板工程按板卡身份 + 位号匹配，避免同名位号静默覆盖）
+    board: str = ""
 
 
 @dataclass
@@ -124,6 +155,9 @@ class CplParseResult:
     # 交付包校验拒绝（见 delivery._validate_cpl_export / check_delivery_package）。
     axis_unit_conflict: bool = False
     unit_message: str = ""
+    # v0.6.7 补强（任务 01）：从表头识别出的坐标基准语义（坐标系/原点/旋转/层别约定），
+    # 只有与工程快照声明的 coordinate 基准兼容时才允许换算到 mm 做 PASSED/FAILED 判定。
+    basis: Dict[str, Any] = field(default_factory=dict)
 
 
 def _norm_header(text: Any) -> str:
@@ -374,6 +408,32 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
     y_col = mapping.get("y")
     header_x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
     header_y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
+    # v0.6.7 补强（任务 01）：从表头识别坐标基准语义，只有与快照声明兼容时才允许判定 PASSED/FAILED
+    def _hdr(field_name: str) -> str:
+        idx = mapping.get(field_name)
+        return _clean_text(header_row[idx]) if idx is not None and idx < len(header_row) else ""
+    _x_hdr, _y_hdr = _hdr("x"), _hdr("y")
+    _norm_hdr_key = lambda s: re.sub(r"[\s_\-./()（）]+", "", s.lower())
+    _xk, _yk = _norm_hdr_key(_x_hdr), _norm_hdr_key(_y_hdr)
+    _center = any(t in _xk or t in _yk for t in ("mid", "pos", "center", "中心"))
+    _rot_hdr = _hdr("rotation")
+    _rot_low = _rot_hdr.lower()
+    _has_rot = "rotation" in mapping
+    _rot_unit = "deg" if _has_rot and any(t in _rot_low for t in ("deg", "rotation", "angle", "角度", "旋转")) else ""
+    cpl_basis = {
+        "system": "cartesian-2d" if _center else "",
+        "frame": "board-absolute" if _center else "",
+        "origin": "board-origin" if _center else "",
+        "yAxis": "up" if _center else "",
+        "rotationUnit": _rot_unit,
+        "rotationDirection": "ccw" if _rot_unit else "",
+        "rotationConvention": "mod360" if _has_rot else "",
+        "layerConvention": "top-bottom" if "layer" in mapping else "",
+        "xHeader": _x_hdr,
+        "yHeader": _y_hdr,
+        "rotationHeader": _rot_hdr,
+        "layerHeader": _hdr("layer"),
+    }
 
     rows: List[CplRow] = []
     skipped = 0
@@ -399,6 +459,7 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         rotation_raw = _clean_text(cell(raw_row, "rotation"))
         rotation = _parse_number(rotation_raw)
         package = _clean_text(cell(raw_row, "package"))
+        board_name = _clean_text(cell(raw_row, "board"))
         raw = {
             _clean_text(h): (raw_row[i] if i < len(raw_row) else "")
             for i, h in enumerate(raw_rows[header_idx])
@@ -411,6 +472,7 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
                 package=package, source_row=offset, raw=dict(raw),
                 x_unit=cell_x_unit, y_unit=cell_y_unit,
                 coord_error=coord_error,
+                board=board_name,
             ))
     x_unit = _resolve_axis_unit("X", header_x_unit, x_unit_samples)
     y_unit = _resolve_axis_unit("Y", header_y_unit, y_unit_samples)
@@ -435,7 +497,555 @@ def parse_cpl(path: Path, source_name: str = "") -> CplParseResult:
         y_unit=y_unit,
         axis_unit_conflict=axis_unit_conflict,
         unit_message=unit_message,
+        basis=cpl_basis,
     )
+
+
+def _num_or_none(value: Any) -> Optional[float]:
+    """把快照里的坐标/角度值转成有限 float；非数字/NaN/Inf 返回 None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        text = _clean_text(value)
+        if not text:
+            return None
+        try:
+            num = float(text)
+        except ValueError:
+            return None
+    return num if math.isfinite(num) else None
+
+
+_SIDE_ALIASES = {
+    "top": "Top", "t": "Top", "front": "Top", "顶层": "Top", "顶面": "Top", "正面": "Top",
+    "top layer": "Top", "1": "Top",
+    "bottom": "Bottom", "b": "Bottom", "back": "Bottom", "底层": "Bottom", "底面": "Bottom",
+    "背面": "Bottom", "bottom layer": "Bottom", "2": "Bottom",
+}
+
+
+def _normalize_side(value: Any) -> str:
+    """贴装面归一：Top/Bottom；无法识别返回空串。"""
+    return _SIDE_ALIASES.get(_clean_text(value).lower(), "")
+
+
+def _angle_diff_deg(a: float, b: float) -> float:
+    """按 mod 360 约定求两角最小差：0° 与 360°、-90° 与 270° 判等价。"""
+    diff = abs((a % 360.0) - (b % 360.0))
+    return min(diff, 360.0 - diff)
+
+
+# 快照侧与 CPL 侧必须同时明确声明且彼此一致的坐标基准语义字段（任务 01 要求 2/4/9/10）。
+_SNAPSHOT_BASIS_REQUIRED = (
+    "system", "frame", "origin", "yAxis",
+    "rotationUnit", "rotationDirection", "rotationConvention", "layerConvention",
+)
+_CPL_BASIS_REQUIRED = (
+    "system", "frame", "origin", "yAxis",
+    "rotationUnit", "rotationDirection", "rotationConvention", "layerConvention",
+)
+
+
+def _new_snapshot_validation(tolerance_mm: float, rotation_tol: float) -> Dict[str, Any]:
+    """初始化 cplSnapshotValidation 结果骨架（字段与评审要求对齐）。"""
+    return {
+        "status": "NOT_APPLICABLE",
+        "checked": False,
+        "matched": 0,
+        "mismatched": 0,
+        "unverifiedCount": 0,
+        "issues": [],
+        "unit": {"snapshot": [], "cpl": {"x": "", "y": ""}},
+        "tolerance": {
+            "positionMm": float(tolerance_mm),
+            "rotationDeg": float(rotation_tol),
+            "source": COORD_TOLERANCE_SOURCE,
+        },
+        "reason": "",
+        "compared": 0,
+        "comparedDesignators": [],
+        "matchedDesignators": [],
+        "mismatchedDesignators": [],
+        "ambiguousDesignators": [],
+        "uncomparedBoards": [],
+        "onlyInSnapshot": [],
+        "onlyInCpl": [],
+        "ignoredDesignators": [],
+        "coordinateBasis": {"snapshot": {}, "cpl": {}},
+    }
+
+
+def _fail_validation(result: Dict[str, Any], status: str, reason: str,
+                     issue: Optional[Dict[str, Any]] = None, code: str = "unverified") -> Dict[str, Any]:
+    """设置终态；issues 保留原因，方便接口/交付包直接展示未通过原因。"""
+    result["status"] = status
+    result["checked"] = status in {"PASSED", "FAILED"}
+    result["reason"] = reason
+    if issue is not None:
+        result["issues"].append(issue)
+    return result
+
+
+def compare_cpl_to_pcb(
+    boards: Any,
+    cpl: Optional[CplParseResult],
+    *,
+    tolerance_mm: float = COORD_TOLERANCE_MM,
+    rotation_tolerance_deg: float = ROTATION_TOLERANCE_DEG,
+    excluded_designators: Any = None,
+) -> Dict[str, Any]:
+    """CPL 坐标 ↔ 工程快照 PCB 坐标的独立校验（返回 cplSnapshotValidation）。
+
+    背景（F2 真机验收缺口）：在 EDA 里移动 PCB 器件（R1 79 mil = 2.007 mm）后，旧 CPL
+    的位号/层别/角度都没变，``check_bom_cpl`` 与导出回读全部通过，贴片厂却会贴错位置。
+    这里以工程快照的 PCB 坐标为独立基准，统一换算到 mm 后检查 X/Y、旋转、层别。
+
+    规则（对应第四轮评审任务 01）：
+    - 只有快照明确声明坐标单位 + 坐标基准（坐标系/原点/y 轴/旋转约定/层别约定），且 CPL
+      表头能确认同一套基准时才判定 PASSED/FAILED；否则明确 UNVERIFIED，不冒充通过；
+    - 单位只接受快照/CPL 明确声明的 mm/mil/in，绝不按坐标数值大小猜单位；
+    - 按（板卡身份, 位号）匹配；多板同名位号未提供板卡列时不做静默覆盖，记 FAILED 并报歧义；
+    - 位置容差按真实导出精度推导（见 COORD_TOLERANCE_SOURCE），旋转按 mod 360 比较；
+    - CPL 缺坐标/坐标非法、快照缺旋转/层别等不会被静默忽略，而是记入 issues。
+    """
+    tol = float(tolerance_mm)
+    rot_tol = float(rotation_tolerance_deg)
+    result = _new_snapshot_validation(tol, rot_tol)
+    # 任务 02：BOM 明确排除的 DNP/选装/手焊/测试点结构件/0 数量位号不参与生产坐标核对，
+    # 既不因缺坐标误阻断合法任务，也不把它们算进 matched/mismatched。
+    excluded = {_clean_text(x).upper() for x in (excluded_designators or []) if _clean_text(x)}
+    result["ignoredDesignators"] = sorted(excluded)
+    if cpl is None or not getattr(cpl, "rows", None):
+        return _fail_validation(result, "NOT_APPLICABLE", "未提供 CPL 坐标文件，无需做快照坐标一致性校验")
+    cpl_x_unit = _normalize_unit(getattr(cpl, "x_unit", ""))
+    cpl_y_unit = _normalize_unit(getattr(cpl, "y_unit", ""))
+    result["unit"]["cpl"] = {"x": cpl_x_unit, "y": cpl_y_unit}
+    cpl_basis_raw = getattr(cpl, "basis", None)
+    cpl_basis = {
+        key: _clean_text((cpl_basis_raw or {}).get(key)).lower() if isinstance(cpl_basis_raw, dict) else ""
+        for key in _CPL_BASIS_REQUIRED
+    }
+    # 归一 cpl 基准取值（与快照侧 canonical 保持一致）
+    _cpl_basis_alias = {
+        "rotationUnit": {"degree": "deg", "degrees": "deg"},
+        "rotationDirection": {"counterclockwise": "ccw", "counter-clockwise": "ccw"},
+        "rotationConvention": {"mod-360": "mod360"},
+        "layerConvention": {"top/bottom": "top-bottom"},
+    }
+    for key, aliases in _cpl_basis_alias.items():
+        if cpl_basis.get(key) in aliases:
+            cpl_basis[key] = aliases[cpl_basis[key]]
+    result["coordinateBasis"]["cpl"] = dict(cpl_basis)
+    if not boards:
+        return _fail_validation(
+            result, "NOT_APPLICABLE",
+            "未提供工程快照 PCB 数据，无法执行 CPL 坐标 ↔ 快照坐标校验",
+        )
+    if not isinstance(boards, (list, tuple)):
+        return _fail_validation(result, "UNVERIFIED", "工程快照 boards 结构非法，无法执行坐标一致性校验")
+
+    # ---- 1) 收集快照侧板卡、坐标基准与元件 ----
+    usable_boards: List[Dict[str, Any]] = []
+    board_basis_missing: List[str] = []
+    comp_count = 0
+    snap_units: set = set()
+    for idx, board in enumerate(boards):
+        if not isinstance(board, dict):
+            continue
+        pcb = board.get("pcb") if isinstance(board.get("pcb"), dict) else {}
+        comps = [c for c in (pcb.get("components") or []) if isinstance(c, dict)]
+        if not comps:
+            continue
+        comp_count += len(comps)
+        board_name = _clean_text(board.get("name") or board.get("boardId") or f"BOARD-{idx + 1}")
+        coord_raw = pcb.get("coordinate") if isinstance(pcb.get("coordinate"), dict) else {}
+        coord = {
+            key: _clean_text(coord_raw.get(key)).lower() for key in _SNAPSHOT_BASIS_REQUIRED
+        }
+        for key, aliases in _cpl_basis_alias.items():
+            if coord.get(key) in aliases:
+                coord[key] = aliases[coord[key]]
+        unit = _normalize_unit(coord_raw.get("unit") or pcb.get("unit") or pcb.get("pcbUnit") or pcb.get("coordUnit") or "")
+        missing = [key for key in _SNAPSHOT_BASIS_REQUIRED if not coord.get(key)]
+        if not unit:
+            missing.insert(0, "unit")
+        if missing:
+            board_basis_missing.append(f"{board_name}（缺 {'/'.join(missing)}）")
+        else:
+            snap_units.add(unit)
+        usable_boards.append({
+            "name": board_name,
+            "id": _clean_text(board.get("boardId") or ""),
+            "pcb_name": _clean_text(pcb.get("name") or ""),
+            "unit": unit,
+            "coord": coord,
+            "components": comps,
+            "basis_ok": not missing and unit in UNIT_TO_MM,
+        })
+    if comp_count == 0:
+        return _fail_validation(result, "NOT_APPLICABLE", "工程快照没有 PCB 元件，无法执行坐标一致性校验")
+
+    # 快照基准：至少一块板有完整声明才记录，供上层展示
+    snap_basis_sample: Dict[str, str] = {}
+    for b in usable_boards:
+        if b["basis_ok"]:
+            snap_basis_sample = dict(b["coord"], unit=b["unit"])
+            break
+    result["coordinateBasis"]["snapshot"] = snap_basis_sample
+    result["unit"]["snapshot"] = sorted(snap_units)
+
+    # 坐标基准无法确认 → 明确 UNVERIFIED（需求 4/10），不按数值猜单位
+    if board_basis_missing:
+        reason = (
+            "工程快照未声明/未完整声明 PCB 坐标基准，无法确认单位与坐标/旋转语义（"
+            + "；".join(board_basis_missing[:4])
+            + ("…" if len(board_basis_missing) > 4 else "")
+            + "）；不按坐标数值猜测单位，坐标一致性未验证（UNVERIFIED）。"
+        )
+        return _fail_validation(
+            result, "UNVERIFIED", reason,
+            issue={"code": "snapshot_basis_unverified", "severity": "unverified", "designator": "", "board": "",
+                   "message": reason, "evidence": {"boards": board_basis_missing}},
+        )
+    if not cpl_x_unit or not cpl_y_unit:
+        reason = "CPL 坐标单位未确认（表头与单元格均无单位），坐标一致性未验证（UNVERIFIED）。"
+        return _fail_validation(
+            result, "UNVERIFIED", reason,
+            issue={"code": "cpl_unit_unverified", "severity": "unverified", "designator": "", "board": "",
+                   "message": reason, "evidence": {"cplUnits": result["unit"]["cpl"]}},
+        )
+    if getattr(cpl, "axis_unit_conflict", False):
+        reason = getattr(cpl, "unit_message", "") or "CPL X/Y 两轴单位不一致，坐标一致性未验证（UNVERIFIED）。"
+        return _fail_validation(
+            result, "UNVERIFIED", reason,
+            issue={"code": "cpl_axis_unit_conflict", "severity": "unverified", "designator": "", "board": "",
+                   "message": reason, "evidence": {"cplUnits": result["unit"]["cpl"]}},
+        )
+    # 基准语义逐项比对（任何缺失/不一致都不允许判 PASSED，只给 UNVERIFIED）
+    basis_diffs: List[str] = []
+    for key in _CPL_BASIS_REQUIRED:
+        sv = snap_basis_sample.get(key, "")
+        cv = cpl_basis.get(key, "")
+        if not cv:
+            basis_diffs.append(f"CPL 缺少 {key}")
+        elif sv != cv:
+            basis_diffs.append(f"{key} 不一致（快照={sv or '未声明'}，CPL={cv}）")
+    if basis_diffs:
+        reason = "坐标基准无法确认兼容：" + "；".join(basis_diffs) + "；坐标一致性未验证（UNVERIFIED）。"
+        return _fail_validation(
+            result, "UNVERIFIED", reason,
+            issue={"code": "coordinate_basis_incompatible", "severity": "unverified", "designator": "", "board": "",
+                   "message": reason,
+                   "evidence": {"snapshotBasis": snap_basis_sample, "cplBasis": cpl_basis, "diffs": basis_diffs}},
+        )
+
+    # ---- 2) 建索引：按板卡身份 + 位号 ---- 
+    def _norm_board_key(v: str) -> str:
+        return re.sub(r"[\s_\-]+", "", _clean_text(v).lower())
+
+    entries_by_ref: Dict[str, List[Dict[str, Any]]] = {}
+    for b in usable_boards:
+        board_keys = {_norm_board_key(b["name"]), _norm_board_key(b["id"]), _norm_board_key(b["pcb_name"])}
+        board_keys.discard("")
+        for comp in b["components"]:
+            ref = _clean_text(comp.get("designator")).upper()
+            if not ref:
+                continue
+            entries_by_ref.setdefault(ref, []).append({
+                "board": b["name"],
+                "boardKeys": board_keys,
+                "unit": b["unit"],
+                "x": _num_or_none(comp.get("x")),
+                "y": _num_or_none(comp.get("y")),
+                "rotation": _num_or_none(comp.get("rotation")),
+                "rotationRaw": comp.get("rotation"),
+                "layer": _normalize_side(comp.get("layer")),
+                "layerRaw": comp.get("layer"),
+            })
+
+    cpl_by_ref: Dict[str, List[CplRow]] = {}
+    for row in cpl.rows:
+        ref = _clean_text(getattr(row, "designator", "")).upper()
+        if ref:
+            cpl_by_ref.setdefault(ref, []).append(row)
+
+    issues: List[Dict[str, Any]] = result["issues"]
+    matched_refs: List[str] = []
+    mismatched_refs: List[str] = []
+    unverified_refs: List[str] = []
+    compared_refs: List[str] = []
+    only_in_snapshot = sorted(set(entries_by_ref) - set(cpl_by_ref) - excluded)
+    only_in_cpl = sorted(set(cpl_by_ref) - set(entries_by_ref) - excluded)
+    result["onlyInSnapshot"] = only_in_snapshot
+    result["onlyInCpl"] = only_in_cpl
+
+    def add_issue(code: str, severity: str, ref: str, board: str, message: str, evidence: Dict[str, Any]) -> None:
+        issues.append({
+            "code": code, "severity": severity, "designator": ref, "board": board,
+            "message": message, "evidence": evidence,
+        })
+
+    if only_in_snapshot:
+        add_issue(
+            "snapshot_only_designators", "unverified", "", "",
+            f"工程快照有 {len(only_in_snapshot)} 个 PCB 位号未出现在 CPL 中：{'、'.join(only_in_snapshot[:8])}"
+            + ("…" if len(only_in_snapshot) > 8 else "") + "；坐标一致性无法完整确认。",
+            {"designators": only_in_snapshot},
+        )
+    if only_in_cpl:
+        add_issue(
+            "cpl_only_designators", "error", "", "",
+            f"CPL 有 {len(only_in_cpl)} 个位号在工程快照 PCB 中找不到：{'、'.join(only_in_cpl[:8])}"
+            + ("…" if len(only_in_cpl) > 8 else "") + "；坐标文件可能来自旧版本或其它工程。",
+            {"designators": only_in_cpl},
+        )
+
+    # ---- 3) 逐位号比对 X/Y、旋转、层别 ----
+    for ref in sorted(set(entries_by_ref) & set(cpl_by_ref)):
+        if ref in excluded:
+            continue
+        entries = entries_by_ref[ref]
+        rows = cpl_by_ref[ref]
+        if len(rows) != 1:
+            add_issue(
+                "duplicate_cpl_designator", "error", ref, "",
+                f"CPL 中位号 {ref} 出现 {len(rows)} 次，无法确定以哪一行为准，坐标一致性校验失败。",
+                {"rows": [r.source_row for r in rows]},
+            )
+            mismatched_refs.append(ref)
+            continue
+        row = rows[0]
+        row_board = _clean_text(getattr(row, "board", ""))
+        if row_board:
+            row_key = _norm_board_key(row_board)
+            cand = [e for e in entries if row_key in e["boardKeys"]]
+            if len(cand) != 1:
+                add_issue(
+                    "board_designator_mismatch", "error", ref, row_board,
+                    f"CPL 位号 {ref} 标注板卡「{row_board}」，但工程快照中没有唯一匹配的板卡，无法确认对应器件。",
+                    {"cplRow": row.source_row, "cplBoard": row_board,
+                     "snapshotBoards": sorted({e["board"] for e in entries})},
+                )
+                mismatched_refs.append(ref)
+                continue
+            entry = cand[0]
+        else:
+            if len(entries) > 1:
+                boards_text = "、".join(sorted({e["board"] for e in entries}))
+                result["ambiguousDesignators"].append(ref)
+                add_issue(
+                    "ambiguous_designator", "error", ref, "",
+                    f"位号 {ref} 在多块 PCB 板（{boards_text}）中同名出现，且 CPL 未提供板卡列；"
+                    "不允许静默覆盖，坐标一致性校验失败。",
+                    {"boards": sorted({e["board"] for e in entries}), "cplRow": row.source_row},
+                )
+                mismatched_refs.append(ref)
+                continue
+            entry = entries[0]
+
+        compared_refs.append(ref)
+        ref_issues_start = len(issues)
+        board_name = entry["board"]
+        pcb_unit = entry["unit"]
+        pcb_x, pcb_y = entry["x"], entry["y"]
+        cpl_x, cpl_y = row.x, row.y
+        coord_error = _clean_text(getattr(row, "coord_error", ""))
+        # 3.1 X/Y 坐标（必须同时存在且为有限数值；0/负数有效，空值不能当 0）
+        if pcb_x is None or pcb_y is None:
+            add_issue(
+                "snapshot_missing_coordinate", "unverified", ref, board_name,
+                f"位号 {ref} 工程快照 PCB 坐标缺失（x={entry.get('x')!r} 不可用或为空），无法完成坐标比对。",
+                {"pcb": {"x": entry.get("x"), "y": entry.get("y"), "unit": pcb_unit}},
+            )
+        if coord_error or cpl_x is None or cpl_y is None:
+            missing_axes = []
+            if cpl_x is None:
+                missing_axes.append("X")
+            if cpl_y is None:
+                missing_axes.append("Y")
+            detail = coord_error or ("缺少 " + "/".join(missing_axes) + " 坐标" if missing_axes else "坐标无法解析")
+            add_issue(
+                "invalid_cpl_coordinate", "error", ref, board_name,
+                f"CPL 第 {row.source_row} 行位号 {ref} 坐标不完整或非法：{detail}。"
+                "生产 CPL 的 X 与 Y 必须同时存在且为有限合法数值（0/负数有效，空值不能当作 0）。",
+                {"cpl": {"row": row.source_row, "x": cpl_x, "y": cpl_y, "coordError": coord_error}},
+            )
+        if pcb_x is not None and pcb_y is not None and cpl_x is not None and cpl_y is not None and not coord_error:
+            pcb_x_mm = pcb_x * UNIT_TO_MM[pcb_unit]
+            pcb_y_mm = pcb_y * UNIT_TO_MM[pcb_unit]
+            cpl_x_mm = cpl_x * UNIT_TO_MM[cpl_x_unit]
+            cpl_y_mm = cpl_y * UNIT_TO_MM[cpl_y_unit]
+            dx = abs(cpl_x_mm - pcb_x_mm)
+            dy = abs(cpl_y_mm - pcb_y_mm)
+            if dx > tol + 1e-9 or dy > tol + 1e-9:
+                add_issue(
+                    "position_mismatch", "error", ref, board_name,
+                    f"位号 {ref} 位置坐标不一致：工程快照 ({pcb_x:g}, {pcb_y:g}) {pcb_unit}"
+                    f" ≈ ({pcb_x_mm:.4f}, {pcb_y_mm:.4f}) mm，CPL 第 {row.source_row} 行为 "
+                    f"({cpl_x:g}, {cpl_y:g}) {cpl_x_unit} ≈ ({cpl_x_mm:.4f}, {cpl_y_mm:.4f}) mm，"
+                    f"ΔX={dx:.4f} mm、ΔY={dy:.4f} mm，超过位置容差 {tol:g} mm；"
+                    "可能工程里移动过器件但 CPL 未重新导出，或坐标文件来自旧版本。",
+                    {
+                        "pcb": {"x": pcb_x, "y": pcb_y, "unit": pcb_unit,
+                                "xMm": round(pcb_x_mm, 4), "yMm": round(pcb_y_mm, 4), "board": board_name},
+                        "cpl": {"x": cpl_x, "y": cpl_y, "xUnit": cpl_x_unit, "yUnit": cpl_y_unit,
+                                "xMm": round(cpl_x_mm, 4), "yMm": round(cpl_y_mm, 4), "row": row.source_row},
+                        "dxMm": round(dx, 4), "dyMm": round(dy, 4),
+                        "distanceMm": round(math.hypot(dx, dy), 4),
+                        "toleranceMm": tol,
+                    },
+                )
+        # 3.2 旋转（按 mod 360 比较，0° 与 360° 等价）
+        snap_rot = entry["rotation"]
+        cpl_rot = _num_or_none(getattr(row, "rotation", None))
+        if snap_rot is None or not _clean_text(getattr(row, "rotation_raw", "")):
+            missing_side = "工程快照" if snap_rot is None else "CPL"
+            add_issue(
+                "missing_rotation", "unverified", ref, board_name,
+                f"位号 {ref} {missing_side} 缺少可解析的旋转角，无法完成旋转一致性核对。",
+                {"pcbRotation": entry.get("rotationRaw"), "cplRotation": row.rotation_raw, "row": row.source_row},
+            )
+        elif cpl_rot is None:
+            add_issue(
+                "missing_rotation", "unverified", ref, board_name,
+                f"位号 {ref} CPL 旋转角「{row.rotation_raw}」无法解析，无法完成旋转一致性核对。",
+                {"pcbRotation": entry.get("rotationRaw"), "cplRotation": row.rotation_raw, "row": row.source_row},
+            )
+        else:
+            rd = _angle_diff_deg(snap_rot, cpl_rot)
+            if rd > rot_tol + 1e-9:
+                add_issue(
+                    "rotation_mismatch", "error", ref, board_name,
+                    f"位号 {ref} 旋转角不一致：工程快照为 {snap_rot:g}°，CPL 第 {row.source_row} 行为 "
+                    f"{cpl_rot:g}°（按 mod 360 比较相差 {rd:.4f}°，超过容差 {rot_tol:g}°）。",
+                    {"pcbRotation": snap_rot, "cplRotation": cpl_rot,
+                     "pcbRotationMod360": round(snap_rot % 360.0, 4),
+                     "cplRotationMod360": round(cpl_rot % 360.0, 4),
+                     "diffDeg": round(rd, 4), "toleranceDeg": rot_tol, "row": row.source_row},
+                )
+        # 3.3 层别（Top/Bottom）
+        snap_side = entry["layer"]
+        cpl_side = _normalize_side(row.layer)
+        if not snap_side or not cpl_side:
+            missing_side = "工程快照" if not snap_side else "CPL"
+            add_issue(
+                "missing_layer", "unverified", ref, board_name,
+                f"位号 {ref} {missing_side} 层别缺失或无法识别（快照「{entry.get('layerRaw') or ''}」，"
+                f"CPL「{row.layer or ''}」），无法完成层别一致性核对。",
+                {"pcbLayer": entry.get("layerRaw"), "cplLayer": row.layer, "row": row.source_row},
+            )
+        elif snap_side != cpl_side:
+            add_issue(
+                "layer_mismatch", "error", ref, board_name,
+                f"位号 {ref} 贴装面不一致：工程快照为 {snap_side} 面，CPL 第 {row.source_row} 行为 {cpl_side} 面。",
+                {"pcbLayer": snap_side, "cplLayer": cpl_side, "row": row.source_row},
+            )
+
+        ref_issues = issues[ref_issues_start:]
+        if any(i["severity"] == "error" for i in ref_issues):
+            mismatched_refs.append(ref)
+        elif ref_issues:
+            unverified_refs.append(ref)
+        else:
+            matched_refs.append(ref)
+
+    result["compared"] = len(compared_refs)
+    result["comparedDesignators"] = compared_refs
+    result["matched"] = len(matched_refs)
+    result["mismatched"] = len(mismatched_refs)
+    result["unverifiedCount"] = len(unverified_refs)
+    result["matchedDesignators"] = matched_refs
+    result["mismatchedDesignators"] = mismatched_refs
+
+    error_issues = [i for i in issues if i["severity"] == "error"]
+    unverified_issues = [i for i in issues if i["severity"] == "unverified"]
+    if error_issues:
+        first = error_issues[0]["message"]
+        more = f"（另有 {len(error_issues) - 1} 项）" if len(error_issues) > 1 else ""
+        result["status"] = "FAILED"
+        result["checked"] = True
+        result["reason"] = first + more
+        return result
+    if unverified_issues or not compared_refs:
+        if not compared_refs:
+            result["reason"] = "CPL 与工程快照没有可共同比对的位号，坐标一致性未验证（UNVERIFIED）。"
+        else:
+            result["reason"] = unverified_issues[0]["message"]
+        result["status"] = "UNVERIFIED"
+        result["checked"] = False
+        return result
+    result["status"] = "PASSED"
+    result["checked"] = True
+    result["reason"] = ""
+    return result
+
+
+def snapshot_validation_summary(check: Optional[Dict[str, Any]], *, max_issues: int = 20) -> Dict[str, Any]:
+    """裁剪成可写入 manifest / HTTP 响应的 cplSnapshotValidation 摘要（保留必需字段）。"""
+    data = check if isinstance(check, dict) else {}
+    issues = list(data.get("issues") or [])
+    status = _clean_text(data.get("status")).upper()
+    if status not in {"PASSED", "FAILED", "UNVERIFIED", "NOT_APPLICABLE"}:
+        status = "NOT_APPLICABLE"
+    return {
+        "status": status,
+        "checked": bool(data.get("checked")) if status in {"PASSED", "FAILED"} else False,
+        "matched": int(data.get("matched") or 0),
+        "mismatched": int(data.get("mismatched") or 0),
+        "unverifiedCount": int(data.get("unverifiedCount") or 0),
+        "issues": issues[:max_issues],
+        "issueCount": len(issues),
+        "unit": data.get("unit") or {"snapshot": [], "cpl": {"x": "", "y": ""}},
+        "tolerance": data.get("tolerance") or {
+            "positionMm": COORD_TOLERANCE_MM, "rotationDeg": ROTATION_TOLERANCE_DEG,
+            "source": COORD_TOLERANCE_SOURCE,
+        },
+        "reason": str(data.get("reason") or ""),
+        "compared": int(data.get("compared") or 0),
+        "mismatchedDesignators": list(data.get("mismatchedDesignators") or []),
+        "ambiguousDesignators": list(data.get("ambiguousDesignators") or []),
+        "onlyInSnapshot": list(data.get("onlyInSnapshot") or []),
+        "onlyInCpl": list(data.get("onlyInCpl") or []),
+        "ignoredDesignators": list(data.get("ignoredDesignators") or []),
+        "coordinateBasis": data.get("coordinateBasis") or {"snapshot": {}, "cpl": {}},
+    }
+
+
+def snapshot_validation_brief(check: Dict[str, Any], *, max_items: int = 4) -> str:
+    """把 FAILED/UNVERIFIED 的坐标校验结果压成一句阻断/提示说明（报错与 finding 共用）。"""
+    issues = list(check.get("issues") or [])
+    errors = [i for i in issues if i.get("severity") == "error"] or issues
+    parts = [str(i.get("message") or "").strip() for i in errors[:max_items] if i.get("message")]
+    text = "；".join(parts)
+    if len(errors) > max_items:
+        text += f"（另有 {len(errors) - max_items} 项）"
+    return text
+
+
+def coordinate_mismatch_message(mismatch: Dict[str, Any], tolerance_mm: float = COORD_TOLERANCE_MM) -> str:
+    """兼容旧调用：把 position_mismatch 证据整理成中文说明。"""
+    pcb = mismatch.get("pcb") or {}
+    cpl = mismatch.get("cpl") or {}
+    ref = _clean_text(mismatch.get("designator")) or "（未知位号）"
+    return (
+        f"位号 {ref} 工程快照 PCB 坐标为 ({pcb.get('x')}, {pcb.get('y')}) {pcb.get('unit')}"
+        f" ≈ ({pcb.get('xMm')}, {pcb.get('yMm')}) mm，坐标文件为 ({cpl.get('x')}, {cpl.get('y')}) "
+        f"{cpl.get('xUnit') or ''} ≈ ({cpl.get('xMm')}, {cpl.get('yMm')}) mm，"
+        f"ΔX={mismatch.get('dxMm')} mm、ΔY={mismatch.get('dyMm')} mm，超过容差 {tolerance_mm:g} mm；"
+        "可能是工程里移动过器件但 CPL 未重新导出，或坐标文件来自旧版本。"
+    )
+
+
+def coordinate_check_summary(check: Optional[Dict[str, Any]], *, max_mismatches: int = 20) -> Dict[str, Any]:
+    """兼容旧命名：转调 snapshot_validation_summary。"""
+    return snapshot_validation_summary(check, max_issues=max_mismatches)
+
+
+def coordinate_mismatch_text(check: Dict[str, Any]) -> str:
+    """兼容旧命名：转调 snapshot_validation_brief。"""
+    return snapshot_validation_brief(check)
 
 
 def _leading_prefix(designator: str) -> str:
@@ -601,11 +1211,21 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
             "在 EDA 导出时把 X、Y 统一为同一单位（mm 或 mil）后重新导出坐标文件。",
         ))
     for row in cpl.rows:
-        if row.x is None or row.y is None:
+        # 任务 02：只要求“实际进入生产贴装”的位号 X/Y 完整；BOM 明确标为 DNP/选装/手焊/测试点结构件/
+        # 0 数量的非贴装器件不因缺坐标误阻断合法任务（它们已在上面给出对应 Warning/Info）。
+        role = roles.get(row.designator)
+        non_placed = (
+            row.designator in bom_by_ref
+            and role in {"dnp", "optional", "through_hole", "test_or_mechanical", "zero_qty"}
+        )
+        if (row.x is None or row.y is None) and not non_placed:
             detail = getattr(row, "coord_error", "") or ""
             issues.append(_issue(
                 "Error", "invalid_coordinate", [row.designator],
-                detail or f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）。",
+                detail or (
+                    f"坐标文件位号 {row.designator} 的 X/Y 坐标缺失或无法解析（行 {row.source_row}）；"
+                    "生产 CPL 要求 X、Y 同时存在且为有限合法数值（0/负数有效，空值不能当作 0）。"
+                ),
                 "按原始导出核对这一行的 X/Y 数值与单位；修正或从 EDA 重新导出坐标文件。",
                 row.source_row,
             ))

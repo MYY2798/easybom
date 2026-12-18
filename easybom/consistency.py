@@ -4,8 +4,8 @@
 - 复用 v0.6.2 的统一器件实例模型（``instances.build_instance_index``）与 v0.5 的
   BOM↔CPL 检查（``cpl.check_bom_cpl``），把原理图、PCB、BOM、CPL、采购核对结果
   汇总到一张“位号 × 数据源”一致性矩阵，并输出联合核对报告与规则证据；
-- 14 条跨源规则覆盖器件缺漏、封装/参数/层别冲突、装配变体、生产版本、来源过期
-  与实例歧义；已有 CPL 规则直接复用，不把同一个缺陷重复报告；
+- 15 条跨源规则覆盖器件缺漏、封装/参数/层别冲突、PCB↔CPL 坐标偏差、装配变体、生产版本、
+  来源过期与实例歧义；已有 CPL 规则直接复用，不把同一个缺陷重复报告；
 - 数据源缺失时不会当成通过：对应规则记入“跳过原因”，结论状态变为 INCOMPLETE，
   避免用户误以为工程已经完整检查。
 
@@ -27,13 +27,20 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .cpl import (
+    COORDINATE_MISMATCH_SUGGESTION,
     CplParseResult,
     CplRow,
+    _header_unit,
+    _normalize_unit,
     _packages_compatible,
     _read_cpl_rows,
     check_bom_cpl,
+    classify_bom_item,
+    compare_cpl_to_pcb,
+    coordinate_mismatch_message,
     map_cpl_headers,
     parse_cpl,
+    snapshot_validation_summary,
 )
 from .instances import (
     ASSEMBLY_DNP,
@@ -67,7 +74,7 @@ from .parameters import (
 
 CONSISTENCY_VERSION = "1.0"
 
-# 14 条跨源一致性规则：顺序固定，供矩阵、报告与测试稳定引用。
+# 15 条跨源一致性规则：顺序固定，供矩阵、报告与测试稳定引用。
 CONSISTENCY_RULES: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
     ("schematic_missing_in_bom", {
         "title": "原理图器件未进入 BOM", "level": "Error", "column": "bom",
@@ -108,6 +115,11 @@ CONSISTENCY_RULES: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
     ("pcb_cpl_side_mismatch", {
         "title": "PCB 与坐标文件装配面冲突", "level": "Error", "column": "cpl",
         "description": "同一器件在 PCB 与坐标文件中的贴装面（Top/Bottom）不一致。",
+    }),
+    ("pcb_cpl_coordinate_mismatch", {
+        "title": "PCB 与坐标文件坐标不一致", "level": "Error", "column": "cpl",
+        "description": "同一器件在工程快照 PCB 坐标与坐标文件（CPL）坐标换算到毫米后偏差超过容差（默认 0.05 mm），"
+                       "通常表示工程里移动了器件但 CPL 还是旧版本。",
     }),
     ("assembly_variant_mismatch", {
         "title": "装配版本不一致", "level": "Error", "column": "",
@@ -203,6 +215,7 @@ RULE_SHORT_LABELS = {
     "pcb_missing_in_cpl": "缺少坐标",
     "cpl_missing_in_pcb": "CPL 未知器件",
     "pcb_cpl_side_mismatch": "贴片面冲突",
+    "pcb_cpl_coordinate_mismatch": "坐标不一致",
     "bom_missing_in_cpl": "缺少坐标",
     "cpl_missing_in_bom": "CPL 多余位号",
     "duplicate_cpl_ref": "坐标重复",
@@ -434,6 +447,15 @@ def parse_pcb_export(path: Path, source_name: str = "") -> Dict[str, Any]:
     if header_idx is None:
         raise ValueError("没有识别到 PCB 元件清单表头：至少需要位号（Designator/位号）列。")
 
+    # v0.6.7 补强：若 PCB 导出清单表头明确写了坐标单位（如 Mid X (mm) / Mid Y (mm)），
+    # 则把单位随导出结果带给快照，供 CPL 坐标↔快照坐标比对使用；表头未写或两轴不同则留空不猜。
+    header_row = raw_rows[header_idx]
+    x_col = mapping.get("x")
+    y_col = mapping.get("y")
+    pcb_x_unit = _header_unit(header_row[x_col]) if x_col is not None and x_col < len(header_row) else ""
+    pcb_y_unit = _header_unit(header_row[y_col]) if y_col is not None and y_col < len(header_row) else ""
+    pcb_unit = pcb_x_unit if (pcb_x_unit and pcb_x_unit == pcb_y_unit) else ""
+
     def cell(row: List[Any], field: str) -> Any:
         idx = mapping.get(field)
         return row[idx] if idx is not None and idx < len(row) else ""
@@ -478,6 +500,7 @@ def parse_pcb_export(path: Path, source_name: str = "") -> Dict[str, Any]:
         "name": source_name or name or p.name,
         "source": "pcb_export",
         "components": components,
+        "unit": _normalize_unit(pcb_unit) or pcb_unit,
         "skippedRows": skipped,
         "rowCount": len(components),
     }
@@ -527,6 +550,7 @@ def merge_pcb_export(snapshot: Optional[Dict[str, Any]], pcb_export: Optional[Di
             "docId": "PCB-EXPORT",
             "name": pcb_export.get("name") or "PCB 导出",
             "uuid": "",
+            "unit": pcb_export.get("unit") or "",
             "components": list(pcb_export.get("components") or []),
         },
     })
@@ -1012,7 +1036,61 @@ def check_consistency(
         else:
             skip("pcb_cpl_side_mismatch", "缺少 PCB 或 CPL 数据")
 
-    # ---- 11. assembly_variant_mismatch ----
+    # ---- 11. pcb_cpl_coordinate_mismatch（v0.6.7 第四轮评审任务 01：快照坐标 ↔ CPL 坐标/旋转/层别） ----
+    cpl_snapshot_validation: Dict[str, Any] = {}
+    if "pcb_cpl_coordinate_mismatch" in enabled_rules:
+        # 核心比对只算一次：/api/consistency、/api/preflight、/api/package 与 CLI 均复用同一结果。
+        # BOM 明确标为 DNP/选装/手焊/测试点结构件/0 数量的位号不参与生产坐标核对（任务 02）。
+        non_smt_refs = {
+            str(ref).upper()
+            for it in (items or []) if classify_bom_item(it) != "smt"
+            for ref in (getattr(it, "designators", None) or [])
+        }
+        cpl_snapshot_validation = compare_cpl_to_pcb(
+            (norm_snapshot or {}).get("boards") or [], cpl,
+            excluded_designators=non_smt_refs,
+        )
+        if not cpl_available:
+            skip("pcb_cpl_coordinate_mismatch", "缺少 CPL 坐标文件")
+        elif not pcb_available:
+            skip("pcb_cpl_coordinate_mismatch", "缺少 PCB 数据")
+        else:
+            core_status = str(cpl_snapshot_validation.get("status") or "")
+            core_issues = list(cpl_snapshot_validation.get("issues") or [])
+            # 位置/旋转/板卡位号歧义归本规则；层别冲突由 pcb_cpl_side_mismatch 报，
+            # 重复位号/非法坐标/缺位号由 check_bom_cpl 复用规则报，避免同一缺陷重复计数。
+            rule_codes = {"position_mismatch", "rotation_mismatch", "ambiguous_designator", "board_designator_mismatch"}
+            rule_issues = [i for i in core_issues if i.get("code") in rule_codes]
+            if rule_issues:
+                evaluated.add("pcb_cpl_coordinate_mismatch")
+                for it in rule_issues:
+                    ref = _clean(it.get("designator"))
+                    ev = dict(it.get("evidence") or {})
+                    row_no = int((ev.get("cpl") or {}).get("row") or ev.get("cplRow") or 0)
+                    evidence = {
+                        "code": it.get("code"),
+                        "board": it.get("board") or ev.get("board") or "",
+                        "toleranceMm": (cpl_snapshot_validation.get("tolerance") or {}).get("positionMm"),
+                        "rotationToleranceDeg": (cpl_snapshot_validation.get("tolerance") or {}).get("rotationDeg"),
+                        "toleranceSource": (cpl_snapshot_validation.get("tolerance") or {}).get("source"),
+                        **ev,
+                    }
+                    add_finding(
+                        "pcb_cpl_coordinate_mismatch", "Error", [ref] if ref else [],
+                        it.get("message") or f"位号 {ref} 与坐标文件不一致，超过位置/旋转容差。",
+                        COORDINATE_MISMATCH_SUGGESTION,
+                        column="cpl", row=row_no, evidence=evidence,
+                    )
+            elif core_status == "PASSED":
+                evaluated.add("pcb_cpl_coordinate_mismatch")
+            elif core_status == "FAILED":
+                # 只有层别/重复位号/非法坐标/缺位号等既有规则已覆盖的阻塞项：不重复报 Error
+                skip("pcb_cpl_coordinate_mismatch", "坐标与旋转无新增不一致；其余不一致已由既有 CPL/PCB 规则报告")
+            else:  # UNVERIFIED / NOT_APPLICABLE
+                skip("pcb_cpl_coordinate_mismatch",
+                     _clean(cpl_snapshot_validation.get("reason")) or "未能完成快照↔CPL 坐标一致性校验")
+
+    # ---- 12. assembly_variant_mismatch ----
     if "assembly_variant_mismatch" in enabled_rules:
         variant_declared: Dict[str, str] = {}
         if norm_snapshot and _clean(norm_snapshot.get("variant")):
@@ -1033,7 +1111,7 @@ def check_consistency(
                     "确认本次打样/生产对应的装配变体，重新从同一版本导出 BOM、PCB 与坐标文件。",
                     evidence={"declared": variant_declared},
                 )
-    # ---- 12. manufacturing_revision_mismatch ----
+    # ---- 13. manufacturing_revision_mismatch ----
     if "manufacturing_revision_mismatch" in enabled_rules:
         rev_declared: Dict[str, str] = {}
         if norm_snapshot and _clean(norm_snapshot.get("revision")):
@@ -1055,7 +1133,7 @@ def check_consistency(
                     evidence={"declared": rev_declared},
                 )
 
-    # ---- 13. source_document_stale ----
+    # ---- 14. source_document_stale ----
     if "source_document_stale" in enabled_rules:
         if not has_explicit_meta:
             skip("source_document_stale", "缺少来源文件元数据（revision/generatedAt/snapshotDigest）")
@@ -1084,7 +1162,7 @@ def check_consistency(
                         evidence={"source": src, "reasons": reasons, "meta": dict(m)},
                     )
 
-    # ---- 14. component_identity_ambiguous ----
+    # ---- 15. component_identity_ambiguous ----
     if "component_identity_ambiguous" in enabled_rules:
         if norm_snapshot and instances and (sch_available or pcb_available):
             evaluated.add("component_identity_ambiguous")
@@ -1122,7 +1200,7 @@ def check_consistency(
             skipped.setdefault(rule, "当前检查模板未启用")
 
     # ------------------------------------------------------------------
-    # 采购核对结果映射到矩阵（不重复进 14 条规则计数）
+    # 采购核对结果映射到矩阵（不重复进 15 条规则计数）
     # ------------------------------------------------------------------
     verify_by_ref: Dict[str, List[Dict[str, Any]]] = {}
     verify_findings: List[Dict[str, Any]] = []
@@ -1275,7 +1353,8 @@ def check_consistency(
         ("pcb_bom", "PCB ↔ BOM 封装核对",
          ["pcb_bom_package_mismatch"], ["pcb", "bom"]),
         ("cpl", "PCB/BOM ↔ CPL 贴装一致性",
-         ["pcb_missing_in_cpl", "cpl_missing_in_pcb", "pcb_cpl_side_mismatch"], ["cpl"]),
+         ["pcb_missing_in_cpl", "cpl_missing_in_pcb", "pcb_cpl_side_mismatch",
+          "pcb_cpl_coordinate_mismatch"], ["cpl"]),
         ("version", "装配版本、生产版本与来源时效",
          ["assembly_variant_mismatch", "manufacturing_revision_mismatch", "source_document_stale"],
          ["bom"]),
@@ -1455,6 +1534,8 @@ def check_consistency(
             for rule, count in sorted(reused_rules.items())
         ],
         "procurement": proc_summary,
+        # v0.6.7 第四轮评审任务 01：独立的 CPL↔快照坐标一致性结果（PASSED/FAILED/UNVERIFIED/NOT_APPLICABLE）
+        "cplSnapshotValidation": snapshot_validation_summary(cpl_snapshot_validation),
         "conclusion": conclusion,
         "checklist": checklist,
         "checklistCounts": check_counts,

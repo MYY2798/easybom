@@ -98,8 +98,8 @@ def test_clean_project_passes_with_full_matrix_and_procurement_column(tmp_path):
     assert result["conclusion"]["status"] == "PASS"
     assert result["counts"] == {"Error": 0, "Warning": 0, "Info": 0}
     assert result["issues"] == []
-    assert len(result["rules"]) == 14
-    assert len(result["rulesEvaluated"]) == 12  # revision/stale 无元数据时跳过；变体来自快照故装配变体规则已执行
+    assert len(result["rules"]) == 15
+    assert len(result["rulesEvaluated"]) == 12  # revision/stale 无元数据时跳过；变体来自快照故装配变体规则已执行；新增坐标规则因快照/CPL 无单位声明跳过
     rows = {r["designator"]: r for r in result["matrix"]}
     assert rows["R1"]["cells"] == {"schematic": "✓", "pcb": "✓", "bom": "✓", "cpl": "✓", "procurement": "✓"}
     assert rows["R1"]["result"] == "正常"
@@ -382,7 +382,7 @@ def test_server_consistency_endpoint_latest_and_isolation(base_url):
     health = _get_json(base_url + "/api/health")
     caps = health.get("capabilities") or {}
     assert caps.get("consistency") is True
-    assert caps.get("consistency_rules") == 14
+    assert caps.get("consistency_rules") == 15
 
     # latest 尚无结果 -> 404
     with pytest.raises(urllib.error.HTTPError) as excinfo:

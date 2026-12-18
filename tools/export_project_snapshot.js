@@ -3,6 +3,29 @@
 // 返回可直接交给 easybom.instances.normalize_snapshot 的工程快照对象。
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const includePcb = !(__CLI__.args && __CLI__.args.includePcb === false);
+// v0.6.7 补强：声明 PCB 元件坐标 x/y 的单位，供 EasyBOM 做“CPL 坐标 ↔ 快照坐标”比对。
+// 2026-12-18 对嘉立创 EDA 专业版 V4.1.128 实测：pcb_Document / pcb_PrimitiveComponent
+// 的原型上没有任何读取单位的接口（只有命令组/修改/读取引脚等方法），无法动态查询；
+// 而实际导出值 BUZZER1 x=2390 / y=-2435 与 mm 版 CPL 的 60.706mm / -61.849mm 正好相差
+// ×0.0254，可确认 EDA 内部 PCB 坐标单位是 mil。若未来 EDA 改变内部单位，
+// 该声明会让坐标校验报“偏差超过容差”，从而暴露约定失配而不是静默贴错。
+const PCB_COORD_UNIT = "mil";
+// v0.6.7 第四轮评审任务 01：同时保留并规范化坐标系、原点与旋转语义，供 CPL 坐标比对确认基准兼容。
+// 这些语义不是从坐标数值大小猜测，而是来自 F1 实测对照（快照 -90° ↔ CPL 270°、Top ↔ T、
+// 快照 y=-2435 mil ↔ CPL -61.849 mm 符号一致）与嘉立创 EDA 专业版常规约定；unitSource 记录依据，
+// 非嘉立创来源的快照（没有这份 coordinate 声明）会被明确判为 UNVERIFIED，而不是默认按 mil 处理。
+const PCB_COORDINATE_BASIS = {
+  system: "cartesian-2d",
+  frame: "board-absolute",
+  origin: "board-origin",
+  yAxis: "up",
+  rotationUnit: "deg",
+  rotationDirection: "ccw",
+  rotationConvention: "mod360",
+  layerConvention: "top-bottom",
+  unit: PCB_COORD_UNIT,
+  unitSource: "lceda-pro-v4.1.128-measured",
+};
 
 const call = (obj, prop, method) => {
   try {
@@ -71,7 +94,14 @@ for (const board of (info?.data || [])) {
     boardId,
     name: boardName,
     pages: [],
-    pcb: { docId: str(board.pcb?.uuid || ""), name: str(board.pcb?.name || `${boardName} PCB`), uuid: str(board.pcb?.uuid || ""), components: [] },
+    pcb: {
+      docId: str(board.pcb?.uuid || ""),
+      name: str(board.pcb?.name || `${boardName} PCB`),
+      uuid: str(board.pcb?.uuid || ""),
+      unit: PCB_COORD_UNIT,
+      coordinate: { ...PCB_COORDINATE_BASIS },
+      components: [],
+    },
   };
   const schPages = board.schematic && Array.isArray(board.schematic.page) ? board.schematic.page : [];
   for (const page of schPages) {

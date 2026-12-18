@@ -102,14 +102,17 @@ def test_cpl_export_keeps_zero_negative_decimal_and_units():
         ],
         x_unit="mm", y_unit="mm",
     )
+    # 第四轮任务 02 后：生产 CPL 中未排除的位号缺坐标必须阻断；C1 以 DNP 非贴装行保留空坐标，
+    # 用于继续验证零坐标/负数/小数/单位与空行导出格式不被破坏。
+    c1_dnp = BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=0, assembly_status="dnp")
     preflight = preflight_bom(
         [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
          BomItem(designators=["R2"], value="10k", footprint="0603", quantity=1),
-         BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=1)],
+         c1_dnp],
         snapshot=_snapshot(), cpl=cpl, profile="personal",
     )
     data, manifest = build_delivery_zip(
-        preflight, [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1)],
+        preflight, [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1), c1_dnp],
         cpl=cpl,
     )
     with zipfile.ZipFile(io.BytesIO(data)) as zf:

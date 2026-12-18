@@ -183,6 +183,45 @@ def _layer_label(value: Any) -> str:
     return text
 
 
+# v0.6.7 补强：PCB 坐标单位归一（与 cpl._UNIT_ALIASES 保持同一套写法）。
+# 快照只有在明确声明单位（如 tools/export_project_snapshot.js 的 pcb.unit = "mil"）时
+# 才参与 CPL 坐标比对；不认识或未声明一律视为空串，不做默认猜测。
+_PCB_UNIT_ALIASES = {"mm": "mm", "mil": "mil", "in": "in", "inch": "in", "inches": "in"}
+
+
+def _pcb_coord_unit(value: Any) -> str:
+    return _PCB_UNIT_ALIASES.get(_clean(value).lower(), "")
+
+
+# v0.6.7 第四轮评审任务 01：坐标基准语义归一表。只接受明确写出的约定，
+# 任何缺失/未知字段保持空串（由 CPL 坐标比对判 UNVERIFIED），不隐式补默认值。
+_COORD_VALUE_ALIASES = {
+    "system": {"cartesian-2d": "cartesian-2d", "cartesian": "cartesian-2d"},
+    "frame": {"board-absolute": "board-absolute", "absolute": "board-absolute", "board_absolute": "board-absolute"},
+    "origin": {"board-origin": "board-origin", "board_origin": "board-origin"},
+    "yAxis": {"up": "up", "y-up": "up"},
+    "rotationUnit": {"deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg"},
+    "rotationDirection": {"ccw": "ccw", "counterclockwise": "ccw", "counter-clockwise": "ccw"},
+    "rotationConvention": {"mod360": "mod360", "mod-360": "mod360", "0-360": "mod360"},
+    "layerConvention": {"top-bottom": "top-bottom", "topbottom": "top-bottom", "top/bottom": "top-bottom"},
+}
+
+
+def _canonical_coordinate(raw_coord: Any, fallback_unit: Any = "") -> Dict[str, str]:
+    """把快照里的 PCB 坐标基准声明归一；缺失字段留空串，不做默认猜测。"""
+    coord = raw_coord if isinstance(raw_coord, dict) else {}
+    out: Dict[str, str] = {}
+    for key, aliases in _COORD_VALUE_ALIASES.items():
+        out[key] = aliases.get(_clean(coord.get(key)).lower(), "")
+    out["unit"] = _pcb_coord_unit(coord.get("unit") or fallback_unit)
+    out["unitSource"] = _clean(coord.get("unitSource") or coord.get("unit_source") or "")
+    return out
+
+
+def _empty_coordinate() -> Dict[str, str]:
+    return {key: "" for key in list(_COORD_VALUE_ALIASES) + ["unit", "unitSource"]}
+
+
 def _normalize_component(comp: Any, *, kind: str, board: str = "", page: str = "",
                          sheet_id: str = "", doc_id: str = "") -> Optional[Dict[str, Any]]:
     """把页面采集 / CLI 导出的单个器件统一成快照内部结构。"""
@@ -234,7 +273,9 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
     输出结构：
     ``{schemaVersion, projectId, projectName, variant, revision, generatedAt, source,
        boards: [{boardId, name, pages: [{sheetId, name, uuid, components}],
-                  pcb: {docId, name, uuid, components}}], digest}``
+                  pcb: {docId, name, uuid, unit, components}}], digest}``
+    ``pcb.unit`` 为快照声明的 PCB 坐标单位（mm/mil/in），用于 CPL 坐标↔快照坐标校验；
+    未声明时为空串，不做默认猜测。
     """
     data: Dict[str, Any] = {}
     if isinstance(raw, list):
@@ -279,6 +320,11 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
                 pages_out.append({"sheetId": sheet_id, "name": page_name, "uuid": page_uuid,
                                   "components": comps})
             pcb_raw = board.get("pcb") if isinstance(board.get("pcb"), dict) else {}
+            # 快照 PCB 坐标单位声明（mm/mil/in）与坐标基准语义；未声明为空串/空字段，比对时判 UNVERIFIED
+            pcb_coordinate = _canonical_coordinate(
+                pcb_raw.get("coordinate"),
+                pcb_raw.get("unit") or pcb_raw.get("pcbUnit") or pcb_raw.get("coordUnit") or board.get("pcbUnit"),
+            )
             pcb_comps = []
             for comp in pcb_raw.get("components") or board.get("pcbComponents") or []:
                 norm = _normalize_component(comp, kind="pcb", board=board_name,
@@ -294,6 +340,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
                     "docId": _clean(pcb_raw.get("docId") or pcb_raw.get("uuid") or ""),
                     "name": _clean(pcb_raw.get("name") or board.get("pcbName") or "PCB"),
                     "uuid": _clean(pcb_raw.get("uuid") or ""),
+                    "unit": pcb_coordinate.get("unit", ""),
+                    "coordinate": pcb_coordinate,
                     "components": pcb_comps,
                 },
             })
@@ -309,7 +357,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
                 idx = len(board_map) + 1
                 board_map[name] = {
                     "boardId": f"BOARD-{idx:02d}", "name": name, "pages": [],
-                    "pcb": {"docId": f"PCB-{idx:02d}", "name": f"{name} PCB", "uuid": "", "components": []},
+                    "pcb": {"docId": f"PCB-{idx:02d}", "name": f"{name} PCB", "uuid": "", "unit": "",
+                            "coordinate": _empty_coordinate(), "components": []},
                 }
             return board_map[name]
 
@@ -324,6 +373,11 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
                                             doc_id=_clean(comp.get("docUuid") or board["pcb"].get("uuid")))
                 if norm:
                     board["pcb"]["components"].append(norm)
+                    # 平铺结构里若元件自带单位声明，回填到所在板的 pcb.unit
+                    unit = _pcb_coord_unit(comp.get("unit") or comp.get("pcbUnit") or comp.get("coordUnit"))
+                    if unit and not board["pcb"].get("unit"):
+                        board["pcb"]["unit"] = unit
+                        board["pcb"]["coordinate"]["unit"] = unit
             else:
                 page_name = _clean(comp.get("page") or comp.get("pageName") or "主图页")
                 page = next((p for p in board["pages"] if p["name"] == page_name), None)
@@ -342,6 +396,8 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
             if existing:
                 existing["pages"].extend(board["pages"])
                 existing["pcb"]["components"].extend(board["pcb"]["components"])
+                if not existing["pcb"].get("unit") and board["pcb"].get("unit"):
+                    existing["pcb"]["unit"] = board["pcb"]["unit"]
             else:
                 boards_out.append(board)
 
