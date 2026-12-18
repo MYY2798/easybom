@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace as _dataclass_replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -136,8 +137,87 @@ def _strip_sensitive_fields(obj: Any) -> Any:
     return obj
 
 
+# v0.6.7 二次复核修复：自由文本备注可能夹带“采购价 0.03”“参考价: ￥0.05”等报价信息，
+# 仅按敏感表头筛列会漏掉；这里对文本中的“敏感词 + 数值”模式做兜底脱敏与包校验。
+_SENSITIVE_TEXT_RE = re.compile(
+    r"(?i)(?:采购历史|采购价|采购单价|采购成本|参考价格|参考价|参考单价|成本价|成本|"
+    r"售价|物料价|单价|价格|报价|含税单价|未税单价|unit\s*price|line\s*total|"
+    r"unit_price|price|cost|quote|procurement\s*history)"
+    r"\s*(?:[:：=]|为|是)?\s*(?:[¥￥$]\s*)?\d+(?:\.\d+)?"
+)
+
+
+def _sensitive_text_hits(text: Any) -> List[str]:
+    """返回文本中疑似价格/采购信息的命中片段（供整包泄漏检查使用）。"""
+    return [m.group(0) for m in _SENSITIVE_TEXT_RE.finditer(str(text or ""))]
+
+
+def _scrub_sensitive_text(value: Any) -> str:
+    """对自由文本中的价格/采购信息做兜底脱敏；不改变正文中无数字的免责声明文案。"""
+    text = str(value if value is not None else "")
+    if not text:
+        return text
+    return _SENSITIVE_TEXT_RE.sub("[已脱敏]", text)
+
+
+def _scrub_sensitive_text_tree(node: Any) -> Any:
+    """递归清理结构化数据中的自由文本字段。"""
+    if isinstance(node, dict):
+        return {k: _scrub_sensitive_text_tree(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_scrub_sensitive_text_tree(v) for v in node]
+    if isinstance(node, str):
+        return _scrub_sensitive_text(node)
+    return node
+
+
+# 对外生产 BOM 中不保留自由文本备注/描述列，避免备注中的价格或采购历史外泄
+_PRODUCTION_FREE_TEXT_BOM_HEADERS = {
+    "comment", "comments", "remark", "remarks", "note", "notes",
+    "description", "desc", "备注", "注释", "说明", "描述",
+    "备注说明", "说明备注", "备注信息", "设计说明", "器件描述",
+    "补充说明", "采购备注",
+}
+
+
+def _is_free_text_bom_header(name: Any) -> bool:
+    """判断原始 BOM 表头是否为自由文本备注/描述列（对外生产包需剔除）。"""
+    text = _clean(name).lower()
+    compact = re.sub(r"[\s_\-./()（）\[\]]+", "", text)
+    if not compact:
+        return False
+    if compact in _PRODUCTION_FREE_TEXT_BOM_HEADERS:
+        return True
+    return any(token in compact for token in ("备注", "注释", "comment", "remark"))
+
+
+def _production_report_items(items: Sequence[BomItem]) -> List[BomItem]:
+    """构造对外报告用物料副本：清空自由文本备注/替代料并清理其余文本字段。"""
+    out: List[BomItem] = []
+    for it in items:
+        out.append(BomItem(
+            designators=list(it.designators or []),
+            comment="",
+            value=_scrub_sensitive_text(it.value),
+            footprint=_scrub_sensitive_text(it.footprint),
+            manufacturer=_scrub_sensitive_text(it.manufacturer),
+            mpn=_scrub_sensitive_text(it.mpn),
+            supplier_pn=_scrub_sensitive_text(it.supplier_pn),
+            quantity=it.quantity,
+            quantity_raw=_scrub_sensitive_text(it.quantity_raw),
+            category=_scrub_sensitive_text(it.category),
+            unit_price=None,
+            assembly_status=it.assembly_status,
+            alternative="",
+            source_file=it.source_file,
+            row_number=it.row_number,
+            raw={},
+        ))
+    return out
+
+
 def _sanitize_bom_csv_text(bom_text: str) -> Tuple[bytes, bool]:
-    """对外生产包用：移除原始 BOM 中的价格/成本/采购历史列，保留正常业务列。"""
+    """对外生产包用：移除原始 BOM 中的价格/成本/采购历史列及自由文本备注列。"""
     text = bom_text.lstrip("\ufeff")
     lines = text.splitlines()
     sample = next((line for line in lines if line.strip()), "")
@@ -149,14 +229,27 @@ def _sanitize_bom_csv_text(bom_text: str) -> Tuple[bytes, bool]:
     if not rows:
         return b"", False
     header = rows[0]
-    keep_cols = [i for i, h in enumerate(header) if not _is_sensitive_field(h)]
-    removed = len(keep_cols) != len(header)
-    if not removed:
+    keep_cols = [
+        i for i, h in enumerate(header)
+        if not _is_sensitive_field(h) and not _is_free_text_bom_header(h)
+    ]
+    changed = len(keep_cols) != len(header)
+    out_rows = []
+    for row in rows:
+        new_row = []
+        for i in keep_cols:
+            cell = row[i] if i < len(row) else ""
+            scrubbed = _scrub_sensitive_text(cell)
+            if scrubbed != cell:
+                changed = True
+            new_row.append(scrubbed)
+        out_rows.append(new_row)
+    if not changed:
         return text.encode("utf-8-sig"), False
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
-    for row in rows:
-        writer.writerow([row[i] if i < len(row) else "" for i in keep_cols])
+    for row in out_rows:
+        writer.writerow(row)
     return buf.getvalue().encode("utf-8-sig"), True
 
 
@@ -480,7 +573,8 @@ def _sanitized_preflight(preflight: Dict[str, Any], mode: str) -> Dict[str, Any]
     for chk in data.get("checklist") or []:
         if isinstance(chk, dict) and chk.get("key") == "estimate":
             chk["message"] = "对外生产交付包不包含内部参考价格与成本估算明细"
-    return data
+    # v0.6.7 二次复核修复：预检消息可能引用 BOM 备注原文，对外包统一清理其中的价格/采购文本
+    return _scrub_sensitive_text_tree(data)
 
 
 def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) -> Dict[str, Any]:
@@ -490,7 +584,7 @@ def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) 
         return {"available": True, **verify_result}
     # 对外包只保留核对结论与问题，不下发完整来源证据链
     catalog = verify_result.get("catalog") or {}
-    return _strip_sensitive_fields({
+    return _scrub_sensitive_text_tree(_strip_sensitive_fields({
         "available": True,
         "verificationId": verify_result.get("verificationId") or "",
         "auditId": verify_result.get("auditId") or "",
@@ -509,7 +603,7 @@ def _sanitized_verification(verify_result: Optional[Dict[str, Any]], mode: str) 
         "findings": verify_result.get("findings") or [],
         "items": verify_result.get("items") or [],
         "note": "对外生产交付包不包含完整采购来源证据链；完整内容仅在内部工程完整包提供。",
-    })
+    }))
 
 
 def _readme_html(
@@ -574,6 +668,9 @@ def build_delivery_zip(
     from . import __version__
 
     items_list = list(items)
+    # v0.6.7 二次复核修复：对外生产包的报告/BOM 展示使用去掉自由文本备注的副本，
+    # 逻辑计算仍沿用原始 items，避免备注里的价格文本经 HTML/PDF/JSON 泄漏。
+    report_items = items_list if mode == "internal" else _production_report_items(items_list)
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     # 重新计算审计问题并只过滤“有效豁免”（invalid 豁免必须保留原始阻塞问题）
     raw_audit_issues = audit_items(items_list, rule_pack=rule_pack)
@@ -596,12 +693,25 @@ def build_delivery_zip(
         bom_name=bom_name,
         pcb_export=pcb_export,
     )
+    report_consistency = (
+        consistency_result if mode == "internal"
+        else _scrub_sensitive_text_tree(consistency_result)
+    )
 
     files: Dict[str, bytes] = {}
 
     # 对外包统一使用脱敏后的检查状态与参数核对结果生成各类报告，避免 HTML/PDF 间接带出内部价格字段
     report_preflight = preflight if mode == "internal" else _sanitized_preflight(preflight, mode)
     report_verify = verify_result if mode == "internal" else _sanitized_verification(verify_result, mode)
+    # 审计问题消息可能引用备注原文，对外包需同步清理自由文本价格/采购信息
+    audit_issues_report = audit_issues if mode == "internal" else [
+        _dataclass_replace(
+            issue,
+            message=_scrub_sensitive_text(issue.message),
+            suggestion=_scrub_sensitive_text(issue.suggestion),
+        )
+        for issue in audit_issues
+    ]
 
     # 00_交付说明
     files["00_交付说明/未完成检查清单.csv"] = _unfinished_csv(report_preflight)
@@ -614,10 +724,11 @@ def build_delivery_zip(
     if mode == "production":
         files["01_BOM/BOM_原始_脱敏说明.txt"] = (
             "对外生产交付包中的 BOM_原始.csv 为脱敏副本：已移除内部价格、成本、报价、"
-            "采购历史及币种相关列；器件位号、参数值、封装、料号、数量等生产信息保持原样。"
+            "采购历史及币种相关列，并剔除备注/注释/描述等自由文本列；脱离自由文本后的残余敏感价格文本"
+            "也会被清理。器件位号、参数值、封装、料号、数量等生产信息保持原样。"
         ).encode("utf-8")
-    files["01_BOM/BOM_修订.csv"] = _production_bom_bytes(items_list)
-    files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(items_list)
+    files["01_BOM/BOM_修订.csv"] = _production_bom_bytes(report_items)
+    files["01_BOM/DNP及选装清单.csv"] = _dnp_rows(report_items)
 
     # 02_贴片装配
     cpl_bytes = _cpl_bytes(cpl)
@@ -631,16 +742,16 @@ def build_delivery_zip(
             )
     files["02_贴片装配/装配差异.csv"] = _csv_bytes(
         ["级别", "规则", "位号", "说明", "建议"],
-        _consistency_issue_rows(consistency_result, cpl_only=True),
+        _consistency_issue_rows(report_consistency, cpl_only=True),
     )
     if cpl_bytes is not None:
         files["02_贴片装配/CPL.csv"] = cpl_bytes
-        files["02_贴片装配/贴片一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
+        files["02_贴片装配/贴片一致性报告.html"] = consistency_html(report_consistency).encode("utf-8")
     else:
         files["02_贴片装配/贴片一致性报告.html"] = _MISSING_CPL_HTML.encode("utf-8")
 
     # 03_采购
-    files["03_采购/采购清单.csv"] = _procurement_list_csv(items_list)
+    files["03_采购/采购清单.csv"] = _procurement_list_csv(report_items)
     files["03_采购/供应链风险.csv"] = _supply_risk_csv(supply)
     files["03_采购/参数核对结果.csv"] = _procurement_findings_csv(report_verify)
     if mode == "internal":
@@ -653,18 +764,18 @@ def build_delivery_zip(
     # 04_审计报告（含真正 PDF）
     try:
         audit_html = build_audit_html(
-            items_list, audit_issues, source_name=bom_name or preflight.get("projectName") or "",
+            report_items, audit_issues_report, source_name=bom_name or preflight.get("projectName") or "",
             supply_status=_clean((supply or {}).get("status")), skip_ai=True,
         )
     except Exception:
         audit_html = _simple_note_html("BOM 审计报告", "BOM 审计报告生成失败，请查看 00_交付说明/检查状态.json。")
     files["04_审计报告/BOM审计报告.html"] = audit_html.encode("utf-8")
     files["04_审计报告/参数核对报告.html"] = _parameter_report_html(report_verify).encode("utf-8")
-    files["04_审计报告/多源一致性报告.html"] = consistency_html(consistency_result).encode("utf-8")
+    files["04_审计报告/多源一致性报告.html"] = consistency_html(report_consistency).encode("utf-8")
     pdf_bytes = build_preflight_pdf(
         report_preflight,
         mode=mode,
-        consistency_result=consistency_result,
+        consistency_result=report_consistency,
         verify_result=report_verify,
         project_name=report_preflight.get("projectName") or bom_name or "",
         bom_name=bom_name,
@@ -680,11 +791,11 @@ def build_delivery_zip(
     else:
         change_record = _build_fix_record_preview(items_list, raw_audit_issues, bom_name)
     if mode == "production":
-        change_record = _strip_sensitive_fields(change_record)
+        change_record = _scrub_sensitive_text_tree(_strip_sensitive_fields(change_record))
     files["05_工程变更/修复记录.json"] = json.dumps(change_record, ensure_ascii=False, indent=2).encode("utf-8")
     files["05_工程变更/变更摘要.csv"] = _change_summary_csv(change_record)
     files["05_工程变更/版本对比报告.html"] = _diff_report_html(
-        previous_items, items_list, previous_bom_name, bom_name or "当前版本 BOM"
+        previous_items, report_items, previous_bom_name, bom_name or "当前版本 BOM"
     ).encode("utf-8")
 
     # 06_证据
@@ -725,7 +836,7 @@ def build_delivery_zip(
         evidence["preflightFull"] = preflight
         evidence["sourceMeta"] = source_meta or {}
     else:
-        evidence = _strip_sensitive_fields(evidence)
+        evidence = _scrub_sensitive_text_tree(_strip_sensitive_fields(evidence))
     files["06_证据/evidence.json"] = json.dumps(evidence, ensure_ascii=False, indent=2).encode("utf-8")
     files["06_证据/verification.json"] = json.dumps(
         _sanitized_verification(verify_result, mode), ensure_ascii=False, indent=2
@@ -1091,6 +1202,22 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                 hits = _csv_header_sensitive_hits(read_rel(rel))
                 if hits:
                     errors.append(f"对外生产交付包 CSV 含受限成本列：{rel} -> {', '.join(hits)}")
+            # v0.6.7 二次复核修复：除表头/JSON 字段名外，再扫全部文本类文件的正文，
+            # 防止备注/消息等自由文本夹带“采购价 0.03”等价格或采购历史信息。
+            for rel in sorted(seen):
+                if rel in {manifest_rel, sums_rel}:
+                    continue
+                if not rel.lower().endswith((".json", ".csv", ".html", ".txt", ".md", ".xml")):
+                    continue
+                try:
+                    text = read_rel(rel).decode("utf-8-sig")
+                except Exception:
+                    text = read_rel(rel).decode("utf-8", "ignore")
+                hits = _sensitive_text_hits(text)
+                if hits:
+                    errors.append(
+                        f"对外生产交付包文本包含疑似价格/采购信息：{rel} -> {', '.join(hits[:5])}"
+                    )
         result["ok"] = not errors
         return result
 

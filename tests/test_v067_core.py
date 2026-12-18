@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import copy
 import io
 import json
 import zipfile
@@ -500,3 +501,143 @@ def test_preflight_project_stale_adds_review_not_pass(tmp_path):
     assert chk["status"] == "review"
     assert any(r.get("rule") == "project_stale_bom" for r in pf.get("reviewItems", []))
     assert pf.get("conclusion", {}).get("status") != "pass"
+
+
+# ---------------------------------------------------------------------------
+# 第二轮外审复核补充：预检/打包 stale、快照匹配漏检、备注自由文本泄漏、P2
+# ---------------------------------------------------------------------------
+
+def test_preflight_and_package_reject_old_bom_and_accept_matching_new_bom():
+    server.audit_text(BOM, "board.csv",
+                      context={"projectName": "测试工程", "projectId": "PRJ-067",
+                               "boards": _snapshot("A")["boards"]})
+    server.sync_project_snapshot({"snapshot": _snapshot("B")})
+    pf_old = server.run_preflight_check({"bomText": BOM, "bomName": "board.csv", "profile": "personal"})
+    assert pf_old.get("projectStale") is True
+    assert pf_old.get("projectStaleReasons")
+    chk = next(c for c in pf_old["checklist"] if c["key"] == "project_state")
+    assert chk["status"] == "review"
+    assert chk["details"].get("bomMismatches")
+    with pytest.raises(ValueError):
+        server.run_package_request({"bomText": BOM, "bomName": "board.csv", "mode": "production"})
+    with pytest.raises(ValueError):
+        server.run_package_request({"bomText": BOM, "bomName": "board.csv", "mode": "internal"})
+    # 提交与最新快照一致的新 BOM 才允许通过预检并进入打包
+    pf_new = server.run_preflight_check({"bomText": NEW_BOM_B, "bomName": "board.csv", "profile": "personal"})
+    assert not pf_new.get("projectStale")
+    data, manifest, _ = server.run_package_request(
+        {"bomText": NEW_BOM_B, "bomName": "board.csv", "mode": "production"}
+    )
+    assert data[:2] == b"PK"
+    assert manifest.get("packageMode") == "production"
+
+
+def test_bom_snapshot_mismatches_reject_unflagged_pcb_only_and_missing_footprint(tmp_path):
+    items = _items(tmp_path)
+    snap_no_flag = copy.deepcopy(_snapshot("A"))
+    snap_no_flag["boards"][0]["pcb"]["components"].append({
+        "designator": "R9", "componentId": "p-r9", "footprint": "0805",
+        "layer": "Top", "x": 9, "y": 10, "rotation": 0,
+    })
+    probs = server._bom_snapshot_mismatches(items, server.normalize_snapshot(snap_no_flag))
+    assert any("R9" in p and "缺少该位号" in p for p in probs), probs
+    # 快照明确标记不进 BOM 时才不要求出现在 BOM
+    snap_excluded = copy.deepcopy(snap_no_flag)
+    snap_excluded["boards"][0]["pcb"]["components"][-1]["addIntoBom"] = False
+    probs_excluded = server._bom_snapshot_mismatches(items, server.normalize_snapshot(snap_excluded))
+    assert all("R9" not in p for p in probs_excluded), probs_excluded
+    # 快照有封装而 BOM 封装为空必须判不匹配
+    items_no_fp = _items(tmp_path, BOM.replace("R1,10k,0603,YAGEO", "R1,10k,,YAGEO"))
+    probs_fp = server._bom_snapshot_mismatches(items_no_fp, server.normalize_snapshot(_snapshot("A")))
+    assert any("R1" in p and "缺少封装" in p for p in probs_fp), probs_fp
+
+    # 端到端：recheck 也不能借漏检路径清除 stale
+    snap_b9 = copy.deepcopy(_snapshot("B"))
+    snap_b9["boards"][0]["pcb"]["components"].append({
+        "designator": "R9", "componentId": "p-r9", "footprint": "0805",
+        "layer": "Top", "x": 9, "y": 10, "rotation": 0,
+    })
+    server.audit_text(BOM, "snap-r9.csv",
+                      context={"projectName": "测试工程", "projectId": "PRJ-067",
+                               "boards": _snapshot("A")["boards"]})
+    server.sync_project_snapshot({"snapshot": snap_b9})
+    res_r9 = server.recheck_project({"bomText": NEW_BOM_B, "bomName": "board.csv"})
+    assert res_r9.get("recheck", {}).get("mode") == "stale_blocked"
+    assert any("R9" in p for p in res_r9.get("recheck", {}).get("bomMismatches") or [])
+
+    server.audit_text(BOM, "snap-fp.csv",
+                      context={"projectName": "测试工程", "projectId": "PRJ-067",
+                               "boards": _snapshot("A")["boards"]})
+    server.sync_project_snapshot({"snapshot": _snapshot("B")})
+    bom_b_no_fp = NEW_BOM_B.replace("R1,10k,0603,YAGEO", "R1,10k,,YAGEO")
+    res_fp = server.recheck_project({"bomText": bom_b_no_fp, "bomName": "board.csv"})
+    assert res_fp.get("recheck", {}).get("mode") == "stale_blocked"
+    assert any("R1" in p and "封装" in p for p in res_fp.get("recheck", {}).get("bomMismatches") or [])
+
+
+def test_production_package_scrubs_remark_price_and_check_scans_text(tmp_path):
+    bom_with_remark = (
+        "位号,值,封装,制造商,料号,供应商料号,数量,分类,备注\n"
+        "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,采购价 0.03，上次采购历史 0.02\n"
+        "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,\n"
+        "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,\n"
+    )
+    items = _items(tmp_path, bom_with_remark)
+    pf = preflight_bom(items, snapshot=_snapshot(), profile="personal")
+    data, _manifest = build_delivery_zip(pf, items, bom_text=bom_with_remark, bom_name="board.csv")
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = zf.namelist()
+        raw_bom = zf.read(next(n for n in names if n.endswith("01_BOM/BOM_原始.csv"))).decode("utf-8-sig")
+        assert "备注" not in raw_bom.splitlines()[0]
+        assert "采购价" not in raw_bom and "0.03" not in raw_bom
+        audit_html = zf.read(next(n for n in names if n.endswith("04_审计报告/BOM审计报告.html"))).decode("utf-8")
+        assert "采购价" not in audit_html and "0.03" not in audit_html
+        # 整个 ZIP 的文本类文件不得残留备注里的价格/采购历史文本或数值
+        for name in names:
+            if not name.lower().endswith((".json", ".csv", ".html", ".txt", ".md")):
+                continue
+            text = zf.read(name).decode("utf-8-sig", "ignore")
+            assert "采购价 0.03" not in text, name
+            assert "0.03" not in text, (name, text[:400])
+    zip_path = tmp_path / "prod_remark.zip"
+    zip_path.write_bytes(data)
+    res = check_delivery_package(zip_path)
+    assert res.get("ok") is True, res.get("errors")
+    from easybom.delivery import _sensitive_text_hits
+    assert _sensitive_text_hits("备注：采购价 0.03") == ["采购价 0.03"]
+    assert not _sensitive_text_hits("对外生产交付包不包含内部参考价格与成本估算明细")
+
+
+def test_values_equivalent_case_insensitive_identifier_only():
+    assert values_equivalent("STM32G431", "stm32g431") is True
+    assert values_equivalent("STM32G431", "STM32G441") is False
+    assert values_equivalent("10MΩ", "10mΩ") is False
+    assert values_equivalent("4u7", "4700nF") is True
+
+
+def test_waiver_wrapper_scope_inheritance_and_session_scope_context():
+    wrapped = {
+        "projectId": "PRJ-067", "auditId": "AUD-1", "scope": "SCOPE-1",
+        "waivers": {"F1": {"note": "x", "approvedBy": "李工", "status": "approved"}},
+    }
+    ok = normalize_waivers(wrapped, context={"projectId": "PRJ-067", "auditId": "AUD-1", "scope": "SCOPE-1"})
+    assert ok["F1"]["valid"] is True
+    wrong = normalize_waivers(wrapped, context={"projectId": "OTHER", "auditId": "AUD-1", "scope": "SCOPE-1"})
+    assert wrong["F1"]["valid"] is False and any("工程" in r for r in wrong["F1"]["invalidReasons"])
+    no_ctx = normalize_waivers(wrapped)
+    assert no_ctx["F1"]["valid"] is False and any("工程上下文" in r for r in no_ctx["F1"]["invalidReasons"])
+    # 子记录显式范围优先于包装层
+    overridden = normalize_waivers({
+        "projectId": "PRJ-067",
+        "waivers": {"F1": {"note": "x", "approvedBy": "李工", "status": "approved", "projectId": "OTHER"}},
+    }, context={"projectId": "PRJ-067", "auditId": "AUD-1", "scope": "SCOPE-1"})
+    assert overridden["F1"]["valid"] is False and any("不属于当前工程" in r for r in overridden["F1"]["invalidReasons"])
+    # 会话豁免上下文必须包含 scope（含快照 sourceMeta 回退）
+    ctx = server._waiver_context_for_entry({
+        "projectSnapshot": {"projectId": "PRJ-067", "scope": "SCOPE-1"}, "auditId": "AUD-1",
+    })
+    assert ctx == {"projectId": "PRJ-067", "auditId": "AUD-1", "scope": "SCOPE-1"}
+    ctx_meta = server._waiver_context_for_entry({
+        "projectSnapshot": {"projectId": "PRJ-067", "sourceMeta": {"scope": "SCOPE-2"}}, "auditId": "AUD-2",
+    })
+    assert ctx_meta.get("scope") == "SCOPE-2"

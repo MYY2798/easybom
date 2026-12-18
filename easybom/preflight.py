@@ -466,19 +466,44 @@ def normalize_waivers(raw: Any, *, context: Optional[Dict[str, Any]] = None) -> 
     ctx_audit = _clean(ctx.get("auditId") or ctx.get("audit_id") or "")
     ctx_scope = _clean(ctx.get("scope") or "")
     records: Dict[str, Dict[str, Any]] = {}
+    wrapper_rec: Dict[str, Any] = {}
     items: Any = raw
     if isinstance(raw, dict):
         if isinstance(raw.get("waivers"), (dict, list)):
+            # v0.6.7 二次复核修复：保留包装层，用于把 projectId/auditId/scope 继承给子记录，
+            # 避免包装格式下工程专属范围被忽略而跨工程生效。
+            wrapper_rec = raw
             items = raw["waivers"]
         else:
             items = raw
+
+    def _inherit_wrapper_scope(rec: Dict[str, Any]) -> Dict[str, Any]:
+        """子记录未显式声明范围字段时，继承 waivers 包装层的工程/审计/适用范围。"""
+        if not wrapper_rec:
+            return rec
+        merged = dict(rec)
+        for canonical, aliases in (
+            ("projectId", ("projectId", "project_id", "project", "工程")),
+            ("auditId", ("auditId", "audit_id", "audit")),
+            ("scope", ("scope", "适用范围")),
+        ):
+            if any(_clean(merged.get(alias)) for alias in aliases):
+                continue
+            inherited = next((
+                _clean(wrapper_rec.get(alias)) for alias in aliases
+                if _clean(wrapper_rec.get(alias))
+            ), "")
+            if inherited:
+                merged[canonical] = inherited
+        return merged
+
     if isinstance(items, list):
         for rec in items:
             if not isinstance(rec, dict):
                 continue
             fid = _clean(rec.get("findingId") or rec.get("finding_id") or rec.get("id") or rec.get("issueId"))
             if fid:
-                records[fid] = dict(rec)
+                records[fid] = _inherit_wrapper_scope(dict(rec))
     elif isinstance(items, dict):
         for fid, rec in items.items():
             key = _clean(fid)
@@ -491,7 +516,7 @@ def normalize_waivers(raw: Any, *, context: Optional[Dict[str, Any]] = None) -> 
             else:
                 normalized = {}
             normalized.setdefault("findingId", key)
-            records[key] = normalized
+            records[key] = _inherit_wrapper_scope(normalized)
     normalized_out: Dict[str, Dict[str, Any]] = {}
     for fid, rec in records.items():
         note = _clean(rec.get("note") or rec.get("reason") or rec.get("说明") or "")

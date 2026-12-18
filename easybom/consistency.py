@@ -388,6 +388,10 @@ def values_equivalent(a: Any, b: Any, *, category: str = "", designator: str = "
         if _is_compact_value_token(ta):
             return _parse_equal(qb, ta, tb)
         return False
+    if not qa and not qb:
+        # v0.6.7 二次复核修复：双方都无法识别为物理量时，按非数值型号/标识文本做大小写不敏感比较
+        # （如 STM32G431 与 stm32g431）。该分支不会走到 10MΩ/10mΩ 等已识别量纲，因此不破坏 SI 前缀语义。
+        return ta.casefold() == tb.casefold()
     # 无法解析具体物理量或数值时返回 False（无法确认等价，不默认放行）
     return False
 

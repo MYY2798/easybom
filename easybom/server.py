@@ -403,7 +403,7 @@ def _effective_change_record(entry: Optional[Dict[str, Any]]) -> Optional[Dict[s
 
 
 def _waiver_context_for_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """从会话提取豁免作用域校验所需上下文（工程/审计批次）。"""
+    """从会话提取豁免作用域校验所需上下文（工程/审计批次/适用范围）。"""
     if not isinstance(entry, dict):
         return {}
     snap = entry.get("projectSnapshot") or entry.get("auditedSnapshot") or {}
@@ -412,10 +412,25 @@ def _waiver_context_for_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]
     project_id = (snap.get("projectId") if isinstance(snap, dict) else "") \
         or ctx.get("projectId") or ctx.get("project_id") or ""
     audit_id = entry.get("auditId") or ctx.get("auditId") or ctx.get("audit_id") or ""
+    scope = (snap.get("scope") if isinstance(snap, dict) else "") or ctx.get("scope") or ""
+    # 快照可能把范围字段放在 meta/sourceMeta/source_meta 中，与 preflight_bom 的读取口径保持一致
+    if isinstance(snap, dict):
+        for meta_key in ("meta", "sourceMeta", "source_meta"):
+            meta_obj = snap.get(meta_key)
+            if not isinstance(meta_obj, dict):
+                continue
+            if not project_id:
+                project_id = meta_obj.get("projectId") or meta_obj.get("project_id") or ""
+            if not audit_id:
+                audit_id = meta_obj.get("auditId") or meta_obj.get("audit_id") or ""
+            if not scope:
+                scope = meta_obj.get("scope") or ""
     if str(project_id or "").strip():
         out["projectId"] = str(project_id).strip()
     if str(audit_id or "").strip():
         out["auditId"] = str(audit_id).strip()
+    if str(scope or "").strip():
+        out["scope"] = str(scope).strip()
     return out
 
 
@@ -570,11 +585,11 @@ def _bom_snapshot_mismatches(items: List[BomItem], snapshot: Any) -> List[str]:
                  if c.get("addIntoBom") is not None]
         if flags and all(_false_like_flag(f) for f in flags):
             continue  # 快照明确声明不进 BOM 的器件不要求出现在 BOM
-        expected = bool(sch_cands) or any(not _false_like_flag(f) for f in flags)
+        # v0.6.7 二次复核修复：没有 addIntoBom 标记的 PCB-only 器件不能默认视为“不进 BOM”；
+        # 除非快照明确标记不进 BOM，否则缺失位号必须判为不匹配。
         bom = inst.get("bom")
         if not bom:
-            if expected:
-                problems.append(f"位号 {ref} 在最新工程快照中存在，但提交的 BOM 缺少该位号")
+            problems.append(f"位号 {ref} 在最新工程快照中存在，但提交的 BOM 缺少该位号")
             continue
         snap_values = [str(c.get("value") or "").strip() for c in sch_cands
                        if str(c.get("value") or "").strip()]
@@ -593,10 +608,15 @@ def _bom_snapshot_mismatches(items: List[BomItem], snapshot: Any) -> List[str]:
         snap_fps = [str(c.get("footprint") or "").strip()
                     for c in (sch_cands + pcb_cands) if str(c.get("footprint") or "").strip()]
         bom_fp = str(bom.get("footprint") or "").strip()
-        if snap_fps and bom_fp and not _packages_compatible(snap_fps[0], bom_fp):
-            problems.append(
-                f"位号 {ref} 的封装与最新快照不一致：快照 {snap_fps[0]} / BOM {bom_fp}"
-            )
+        # v0.6.7 二次复核修复：快照有封装而 BOM 封装为空时也必须报差异，
+        # 不能因为 bom_fp 为空就跳过封装一致性校验。
+        if snap_fps:
+            if not bom_fp:
+                problems.append(f"位号 {ref} 在提交的 BOM 中缺少封装（快照为 {snap_fps[0]}）")
+            elif not _packages_compatible(snap_fps[0], bom_fp):
+                problems.append(
+                    f"位号 {ref} 的封装与最新快照不一致：快照 {snap_fps[0]} / BOM {bom_fp}"
+                )
         for field, label in (("mpn", "制造商料号"), ("supplier_pn", "供应商料号"),
                              ("manufacturer", "制造商")):
             snap_val = next((str(c.get(field) or "").strip()
@@ -1091,17 +1111,34 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         waivers = req.get("waivers")
     else:
         waivers = session_waivers
-    project_stale = bool(
-        session_stale
-        and not bom_text
-        and (session_change_report.get("affectsBom") or session_change_report.get("bomAffecting"))
+    # v0.6.7 二次复核修复：预检入口也必须执行快照与 BOM 一致性校验。
+    # 原来只要请求带了 bomText 就跳过 stale 判定，导致快照已变更后仍可用旧 BOM 进入预检/打包；
+    # 现在携带 bomText 时用 _bom_snapshot_mismatches 与最新快照核对，不匹配仍按过期处理。
+    affects_bom = bool(
+        session_change_report.get("affectsBom") or session_change_report.get("bomAffecting")
     )
+    stale_context = bool(
+        affects_bom and (session_stale or session_change_report.get("changed"))
+    )
+    project_stale = False
+    project_stale_reasons: List[str] = []
+    if stale_context:
+        if not bom_text:
+            project_stale = True
+        else:
+            project_stale_reasons = _bom_snapshot_mismatches(items, snapshot)
+            project_stale = bool(project_stale_reasons)
+    entry_waiver_ctx = _waiver_context_for_entry(entry)
     waiver_ctx = {
         "projectId": str(
             req.get("projectId") or session_context.get("projectId")
-            or ((session_snapshot or {}).get("projectId") if isinstance(session_snapshot, dict) else "") or ""
+            or entry_waiver_ctx.get("projectId") or ""
         ),
-        "auditId": session_audit_id,
+        "auditId": str(req.get("auditId") or session_audit_id or entry_waiver_ctx.get("auditId") or ""),
+        "scope": str(
+            req.get("scope") or session_context.get("scope")
+            or entry_waiver_ctx.get("scope") or ""
+        ),
     }
     result = preflight_bom(
         items,
@@ -1133,6 +1170,19 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         result["bomVersion"] = _make_version_meta(items, bom_text, "request", source=bom_name)
     if project_stale:
         result["projectStale"] = True
+        if project_stale_reasons:
+            result["projectStaleReasons"] = list(project_stale_reasons)
+            # 将不一致原因写进 project_state 检查项，保证预检 JSON/PDF 都能明确说明为何过期
+            for chk in result.get("checklist") or []:
+                if chk.get("key") == "project_state":
+                    chk["message"] = (
+                        "提交的 BOM 与最新工程快照不一致，仍按过期处理，不能作为完整通过结论："
+                        + "；".join(project_stale_reasons[:5])
+                    )
+                    chk["details"] = {
+                        "stale": True,
+                        "bomMismatches": list(project_stale_reasons),
+                    }
     with _LOCK:
         if entry is not None:
             entry["preflightResult"] = result
@@ -1153,6 +1203,15 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
     from .delivery import build_delivery_zip
 
     result = run_preflight_check(req)
+    # v0.6.7 二次复核修复：旧 BOM 经预检/打包入口绕过 stale 时不得生成交付包。
+    # 必须在 build_delivery_zip 之前阻断，避免旧 BOM 进入任何交付流程。
+    if result.get("projectStale"):
+        reasons = list(result.get("projectStaleReasons") or [])
+        detail = ("：" + "；".join(reasons[:3])) if reasons else ""
+        raise ValueError(
+            "工程快照存在影响 BOM 的变更，当前 BOM 已过期或与最新快照不一致，不能生成交付包；"
+            "请先重新核对并使用最新 BOM" + detail
+        )
     with _LOCK:
         entry = _active_entry()
         session_items = list((entry or {}).get("items") or [])
