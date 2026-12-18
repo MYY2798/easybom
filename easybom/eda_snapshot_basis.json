@@ -1,0 +1,17 @@
+{
+  "snapshotSchemaVersion": "2.0",
+  "source": "eda_page",
+  "unit": "mil",
+  "pcbCoordinateBasis": {
+    "system": "cartesian-2d",
+    "frame": "board-absolute",
+    "origin": "board-origin",
+    "yAxis": "up",
+    "rotationUnit": "deg",
+    "rotationDirection": "ccw",
+    "rotationConvention": "mod360",
+    "layerConvention": "top-bottom",
+    "unit": "mil",
+    "unitSource": "lceda-pro-v4.1.128-measured"
+  }
+}

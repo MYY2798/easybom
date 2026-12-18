@@ -108,8 +108,10 @@ def _cpl(tmp_path, rows, *, xunit="mm", yunit="mm", name="cpl.csv",
 
 def _items():
     return [
-        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
-        BomItem(designators=["R2"], value="1k", footprint="0603", quantity=1),
+        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1,
+                mpn="RC0603FR-0710KL", supplier_pn="C25804"),
+        BomItem(designators=["R2"], value="1k", footprint="0603", quantity=1,
+                mpn="RC0603FR-071KL", supplier_pn="C21190"),
     ]
 
 
@@ -408,7 +410,8 @@ def _single_snapshot():
 
 
 def _single_items():
-    return [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1)]
+    return [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1,
+                    mpn="RC0603FR-0710KL", supplier_pn="C25804")]
 
 
 @pytest.mark.parametrize("row,needle", [
@@ -446,15 +449,18 @@ def test_legal_zero_negative_decimal_coordinates_build_and_pass_package_check(tm
 
 def test_dnp_non_placed_row_without_coordinates_does_not_block(tmp_path):
     items = [
-        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
-        BomItem(designators=["R9"], value="10k", footprint="0603", quantity=1, assembly_status="dnp"),
+        BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1,
+                mpn="RC0603FR-0710KL", supplier_pn="C25804"),
+        BomItem(designators=["R9"], value="10k", footprint="0603", quantity=1, assembly_status="dnp",
+                mpn="RC0603FR-0710KL", supplier_pn="C25804"),
     ]
     snap = _raw_snapshot([{"name": "主板", "comps": [_pcb_comp("R1", 0, 0, 0), _pcb_comp("R9", 100, 0, 0)]}])
     cpl = _cpl(tmp_path, [
         {"ref": "R1", "x": "0", "y": "0", "rot": 0},
         {"ref": "R9", "x": "", "y": "", "rot": 0},
     ])
-    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal")
+    # DNP 行会形成待确认装配提示（REVIEW），生产包按显式人工审批放行本体坐标校验回归
+    pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal", manual_review_approved=True)
     data, manifest = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
     assert manifest["cplValidation"]["ok"] is True
     out = tmp_path / "dnp.zip"

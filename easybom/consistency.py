@@ -727,6 +727,7 @@ def check_consistency(
     skipped: Dict[str, str] = {}
     reused_rules: Counter = Counter()
     reported_pairs: set = set()
+    bom_value_blank_refs: List[str] = []
 
     def skip(rule: str, reason: str) -> None:
         if rule not in evaluated and rule in CONSISTENCY_RULES:
@@ -935,10 +936,16 @@ def check_consistency(
             evaluated.add("schematic_bom_value_mismatch")
             for ref in sorted(set(sch_refs) & set(bom_refs)):
                 sch_val = next((c.get("value") for c in sch_refs[ref] if _clean(c.get("value"))), "")
+                bom_row = bom_refs[ref][0] or {}
+                # P1-01：BOM 显式有 Value 列但为空时，Comment 往往是 MPN/料号/模板占位符（如 {Manufacturer Part!}），
+                # 不能回退成参数值去和原理图 Value 比较，否则会把字段缺失误报成参数冲突。规则仍保留，
+                # 只比较确有 BOM Value 的记录；Comment 仅在 BOM 没有 Value 列时仍按既有逻辑作为值来源。
+                if bom_row.get("valueExplicitBlank"):
+                    bom_value_blank_refs.append(ref)
+                    continue
                 bom_val = next((r.get("value") for r in bom_refs[ref] if _clean(r.get("value"))), "")
                 if not sch_val or not bom_val:
                     continue
-                bom_row = bom_refs[ref][0] or {}
                 if not values_equivalent(sch_val, bom_val, designator=ref,
                                           category=str(bom_row.get("category") or "")):
                     row = (bom_refs[ref][0] or {}).get("rowNumber", 0)
@@ -1536,6 +1543,8 @@ def check_consistency(
         "procurement": proc_summary,
         # v0.6.7 第四轮评审任务 01：独立的 CPL↔快照坐标一致性结果（PASSED/FAILED/UNVERIFIED/NOT_APPLICABLE）
         "cplSnapshotValidation": snapshot_validation_summary(cpl_snapshot_validation),
+        # P1-01：BOM 显式 Value 列为空、Comment 回退值未参与参数比较的位号（透明记录，不静默）
+        "bomValueBlankDesignators": sorted(set(bom_value_blank_refs)),
         "conclusion": conclusion,
         "checklist": checklist,
         "checklistCounts": check_counts,

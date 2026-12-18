@@ -22,7 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from .model import BomItem
 from .rules import RULESET_LEVELS, AuditIssue, audit_items
 
-INSTANCE_SCHEMA_VERSION = "1.0"
+INSTANCE_SCHEMA_VERSION = "2.0"
 ISSUE_STATUSES = ("Open", "Resolved", "Changed", "Stale", "Removed", "Waived", "Unverified")
 
 # 依赖整块 BOM 才能判定的规则：增量复审时仍必须全量重算，不能只算受影响行。
@@ -409,6 +409,9 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
         "revision": revision,
         "generatedAt": _clean(data.get("generatedAt")) or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source": _clean(data.get("source") or source),
+        # 输入快照版本与 EDA 版本如实保留，便于识别历史缺基准快照；缺失不猜测
+        "inputSchemaVersion": _clean(data.get("schemaVersion")),
+        "edaVersion": _clean(data.get("edaVersion") or data.get("eda_version") or ""),
         "boards": boards_out,
     }
     snapshot["digest"] = snapshot_digest(snapshot)
@@ -627,11 +630,23 @@ def build_instance_index(items: Sequence[Any], snapshot: Any = None, *,
                 }
                 matches = [("", ref)]
             for mkey in matches:
+                raw_map = _item_get(item, "raw", default={}) or {}
+                raw_value = _clean(_item_get(item, "value"))
+                comment_value = _clean(_item_get(item, "comment"))
+                # P1-01：EDA 导出的 BOM 可能显式有 Value 列但为空，此时 Comment 是料号/MPN/占位符，
+                # 不能当作器件参数值去和原理图 Value 比较；记录来源供一致性规则区分。
+                has_value_header = isinstance(raw_map, dict) and any(
+                    str(k).strip().lower() in {"value", "值"} for k in raw_map.keys()
+                )
+                explicit_blank = bool(has_value_header and not raw_value and comment_value)
                 bom_entries.append((mkey, {
                     "rowId": row_id,
                     "rowNumber": _obj_get(item, "row_number", "row", default=index + 1),
-                    "value": _clean(_item_get(item, "value") or _item_get(item, "comment")),
-                    "comment": _clean(_item_get(item, "comment")),
+                    "value": raw_value or comment_value,
+                    "valueRaw": raw_value,
+                    "valueSource": "value" if raw_value else ("comment" if comment_value else ""),
+                    "valueExplicitBlank": explicit_blank,
+                    "comment": comment_value,
                     "footprint": _clean(_item_get(item, "footprint")),
                     "mpn": _clean(_item_get(item, "mpn")),
                     "manufacturer": _clean(_item_get(item, "manufacturer")),

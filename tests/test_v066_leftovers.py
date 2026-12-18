@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -47,6 +48,14 @@ def _items(tmp_path: Path, text: str = BOM_TEXT):
     return load_bom(_bom(tmp_path, text))
 
 
+MM_BASIS = {
+    "system": "cartesian-2d", "frame": "board-absolute", "origin": "board-origin",
+    "yAxis": "up", "rotationUnit": "deg", "rotationDirection": "ccw",
+    "rotationConvention": "mod360", "layerConvention": "top-bottom",
+    "unit": "mm", "unitSource": "test-fixture-mm",
+}
+
+
 def _snapshot(revision: str = "REV-B") -> dict:
     return {
         "projectName": "批量工程",
@@ -59,10 +68,10 @@ def _snapshot(revision: str = "REV-B") -> dict:
                 {"designator": "R2", "value": "10k", "footprint": "0603"},
                 {"designator": "C1", "value": "100nF", "footprint": "0603"},
             ]}],
-            "pcb": {"name": "主板PCB", "components": [
-                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2},
-                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4},
-                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6},
+            "pcb": {"name": "主板PCB", "unit": "mm", "coordinate": dict(MM_BASIS), "components": [
+                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2, "rotation": 0},
+                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4, "rotation": 0},
+                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6, "rotation": 0},
             ]},
         }],
     }
@@ -122,7 +131,7 @@ def test_batch_template_requires_approved_change_waivers_delivery(tmp_path):
     missing = _batch(items, approved=None, change_record=None, waivers=None)
     assert missing["status"] == "INCOMPLETE"
     assert set(missing["missingChecks"]) == {"approved", "change_record", "waivers", "delivery"}
-    assert missing["conclusion"]["totalRequired"] == 10
+    assert missing["conclusion"]["totalRequired"] == 11
     chk = _checks(missing)
     assert chk["approved"]["status"] == "missing"
     assert chk["change_record"]["status"] == "missing"
@@ -133,7 +142,7 @@ def test_batch_template_requires_approved_change_waivers_delivery(tmp_path):
     # 资料齐全 -> PASS（10/10 必需检查）
     ok = _batch(items)
     assert ok["status"] == "PASS", ok["summary"]
-    assert ok["conclusion"]["completedRequired"] == ok["conclusion"]["totalRequired"] == 10
+    assert ok["conclusion"]["completedRequired"] == ok["conclusion"]["totalRequired"] == 11
     ok_chk = _checks(ok)
     assert ok_chk["approved"]["status"] == "passed"
     assert ok_chk["change_record"]["status"] == "passed"
@@ -265,13 +274,14 @@ def test_cli_batch_package_with_approved_change_previous(tmp_path):
         [sys.executable, "-m", "easybom", "package", str(bom), "--snapshot", str(snapshot),
          "--cpl", str(cpl), "--supply", str(supply), "--approved", str(approved),
          "--change-record", str(change), "--waivers", str(waivers), "--previous-bom", str(old),
-         "--profile", "batch", "--revision", "REV-B", "--mode", "production", "--json", "-o", str(out)],
+         "--profile", "batch", "--revision", "REV-B", "--mode", "internal", "--json", "-o", str(out)],
         cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
     )
     assert proc.returncode == 0, proc.stderr
     manifest = json.loads(proc.stdout)
-    # 未提供参数目录/供应链，batch 的采购核对无法通过 -> INCOMPLETE，但交付包仍生成并可通过校验
+    # 未提供参数目录/供应链，batch 的采购核对无法通过 -> INCOMPLETE；生产包必须拒绝，内部审计包可留档
     assert manifest["status"] == "INCOMPLETE"
+    assert manifest["packageMode"] == "internal"
     check = check_delivery_package(out)
     assert check["ok"] is True, check["errors"]
     _, entries = _zip_entries(out.read_bytes())
@@ -305,7 +315,11 @@ def test_legacy_flat_v065_package_still_checks_ok(tmp_path):
         for p, b in all_files.items():
             zf.writestr(p, b)
     res = check_delivery_package(out)
-    assert res["ok"] is True, res["errors"]
+    # 第五轮 P1-03：旧版扁平包结构仍完整，但缺少生产资格字段，必须明确不能用于正式生产
+    assert res["integrityOk"] is True
+    assert res["productionEligible"] is False
+    assert res["ok"] is False
+    assert any("productionEligible" in e or "cplSnapshotValidation" in e or "deliveryTask" in e for e in res["errors"])
     assert res["schemaVersion"] == "1.0"
 
 
@@ -341,20 +355,28 @@ def test_server_batch_preflight_and_package_with_pdf(tmp_path, base_url):
         "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
+    _post_raw(base_url + "/api/project/snapshot", {"snapshot": _snapshot()})
     payload = {
         "profile": "batch", "revision": "REV-B", "cplText": cpl_text,
         "approved": APPROVED, "changeRecord": CHANGE_OK, "waivers": {},
         "previousBomText": BOM_TEXT.replace("R1,10k,0603", "R1,4.7k,0603", 1),
         "previousBomName": "上一版.csv", "mode": "production",
     }
-    _, body = _post_raw(base_url + "/api/package", payload)
+    # 无参数目录/供应链 -> 企业批量检查 INCOMPLETE：正式生产包必须拒绝，内部审计包才允许留档
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _post_raw(base_url + "/api/package", payload)
+    assert excinfo.value.code == 400
+    payload_internal = dict(payload, mode="internal")
+    _, body = _post_raw(base_url + "/api/package", payload_internal)
     _, entries = _zip_entries(body)
     manifest = json.loads(entries[MANIFEST_NAME].decode("utf-8"))
-    # 无参数目录/供应链 -> 企业批量检查 INCOMPLETE（不伪造通过）
     assert manifest["status"] == "INCOMPLETE"
+    assert manifest["packageMode"] == "internal"
     assert entries["04_审计报告/综合审计报告.pdf"].startswith(b"%PDF-")
     assert "上一版.csv" in entries["05_工程变更/版本对比报告.html"].decode("utf-8")
-    assert "03_采购/参考价格明细.csv" not in entries
+    # 内部审计包保留参考价格明细，但 manifest 明确 productionEligible=false
+    assert "03_采购/参考价格明细.csv" in entries
+    assert manifest.get("productionEligible") is False
     out = write_delivery_package(body, tmp_path / "srv_batch.zip")
     check = check_delivery_package(out)
     assert check["ok"] is True, check["errors"]

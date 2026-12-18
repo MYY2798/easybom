@@ -900,8 +900,13 @@ def preflight_bom(
     waivers: Any = None,
     waiver_context: Optional[Dict[str, Any]] = None,
     project_stale: bool = False,
+    delivery_task: str = "",
+    assembly_scope: str = "",
+    manual_review_approved: bool = False,
 ) -> Dict[str, Any]:
     """执行打样前一键检查，返回带交付状态与检查清单的结构化结果。"""
+    from .production_policy import resolve_delivery_task, evaluate_production_eligibility
+
     profile_key = _clean(profile).lower() or "personal"
     if profile_key not in PREFLIGHT_PROFILES:
         raise ValueError(
@@ -909,6 +914,7 @@ def preflight_bom(
         )
     cfg = PREFLIGHT_PROFILES[profile_key]
     required_checks = set(cfg["requiredChecks"])
+    task_info = resolve_delivery_task(profile_key, delivery_task, assembly_scope)
 
     items_list = list(items)
     checks: List[Dict[str, Any]] = []
@@ -1128,6 +1134,60 @@ def preflight_bom(
         },
     })
 
+    # 4.1) CPL ↔ 工程快照坐标校验（P0-02：是否必需由明确交付任务类型/装配范围决定）
+    coord_required = bool(task_info.get("requiresCoordinateValidation"))
+    cpl_sv = consistency.get("cplSnapshotValidation") or {}
+    coord_status_raw = _clean(cpl_sv.get("status")).upper()
+    cpl_was_provided = cpl is not None
+    if coord_status_raw == "PASSED" and cpl_sv.get("checked") and int(cpl_sv.get("compared") or 0) > 0:
+        coord_chk_status = "passed"
+        coord_msg = (
+            f"PCB 与贴片坐标一致：已比对 {int(cpl_sv.get('compared') or 0)} 个位号，"
+            f"匹配 {int(cpl_sv.get('matched') or 0)}，不一致 {int(cpl_sv.get('mismatched') or 0)}"
+        )
+        coord_err = 0
+    elif coord_status_raw == "FAILED":
+        coord_chk_status = "failed"
+        coord_msg = "发现 PCB 与贴片坐标不一致：" + (_clean(cpl_sv.get("reason")) or "坐标校验失败")
+        coord_err = max(1, int(cpl_sv.get("mismatched") or 0) or 1)
+    elif coord_required:
+        coord_chk_status = "missing" if not cpl_was_provided else "failed"
+        if not cpl_was_provided:
+            coord_msg = "SMT 贴片交付任务必须提供 CPL 坐标文件，当前缺少 CPL"
+        elif coord_status_raw == "UNVERIFIED":
+            coord_msg = "坐标尚未完成验证（UNVERIFIED）：" + (_clean(cpl_sv.get("reason")) or "缺少可确认的坐标基准或单位")
+        else:
+            coord_msg = "SMT 贴片交付任务必须完成坐标验证，当前状态=" + (coord_status_raw or "MISSING")
+        coord_err = 1
+    elif cpl_was_provided:
+        coord_chk_status = "failed" if coord_status_raw in {"UNVERIFIED", "MISSING", ""} else "review"
+        coord_msg = "已提供 CPL 但尚未完成坐标验证：" + (_clean(cpl_sv.get("reason")) or coord_status_raw or "缺少快照")
+        coord_err = 1 if coord_chk_status == "failed" else 0
+    else:
+        coord_chk_status = "skipped"
+        coord_msg = "当前交付任务无需贴片坐标校验（未提供 CPL）"
+        coord_err = 0
+    checks.append({
+        "key": "coordinate_validation",
+        "label": "CPL ↔ 工程快照坐标校验",
+        "status": coord_chk_status,
+        "required": coord_required,
+        "message": coord_msg,
+        "errorCount": coord_err if coord_chk_status == "failed" else 0,
+        "warningCount": 1 if coord_chk_status == "review" else 0,
+        "issueCount": coord_err,
+        "details": {
+            "status": coord_status_raw or "MISSING",
+            "checked": bool(cpl_sv.get("checked")),
+            "compared": int(cpl_sv.get("compared") or 0),
+            "matched": int(cpl_sv.get("matched") or 0),
+            "mismatched": int(cpl_sv.get("mismatched") or 0),
+            "reason": _clean(cpl_sv.get("reason")),
+            "deliveryTask": task_info.get("deliveryTask") or "",
+            "requiresCoordinateValidation": coord_required,
+        },
+    })
+
     # 5) 供应链与库存（只读传入结果）
     checks.append(_supply_check(supply, "supply" in required_checks))
 
@@ -1227,6 +1287,15 @@ def preflight_bom(
             "source": "consistency", "level": f.get("level") or "", "rule": f.get("rule") or "",
             "designators": list(f.get("designators") or []), "message": f.get("message") or "",
         })
+    # 坐标校验未通过/未验证/缺失时给出独立阻塞项，避免仅淹没在多源问题里或 compared=0 时显示“错误 0 个”
+    if coord_chk_status == "failed":
+        blocking_items.append({
+            "source": "coordinate_validation", "level": "Error",
+            "rule": "pcb_cpl_coordinate_unverified" if coord_status_raw == "UNVERIFIED" else (
+                "pcb_cpl_coordinate_missing" if not cpl_was_provided else "pcb_cpl_coordinate_mismatch"),
+            "designators": list(cpl_sv.get("mismatchedDesignators") or []),
+            "message": coord_msg,
+        })
     approved_check = next((c for c in checks if c["key"] == "approved"), {})
     approved_details = approved_check.get("details") or {}
     for row in approved_details.get("unmatched") or []:
@@ -1278,11 +1347,15 @@ def preflight_bom(
         "disclaimer": _PREFLIGHT_DISCLAIMER,
     }
 
-    return {
+    result = {
         "schemaVersion": PREFLIGHT_VERSION,
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "profile": profile_key,
         "profileLabel": cfg["label"],
+        "deliveryTask": task_info.get("deliveryTask") or "",
+        "assemblyScope": task_info.get("assemblyScope") or "",
+        "requiresCoordinateValidation": bool(task_info.get("requiresCoordinateValidation")),
+        "manualReviewApproved": bool(manual_review_approved),
         "profileConfig": {
             "label": cfg["label"],
             "description": cfg["description"],
@@ -1332,6 +1405,17 @@ def preflight_bom(
         "waivedAuditIssues": waived_audit_issues,
         "disclaimer": _PREFLIGHT_DISCLAIMER,
     }
+    eligibility = evaluate_production_eligibility(
+        preflight=result,
+        snapshot_validation=cpl_sv,
+        cpl_present=cpl_was_provided,
+        cpl_validation_ok=True,
+        manual_review_approved=bool(manual_review_approved),
+    )
+    result["productionEligibility"] = eligibility
+    result["productionEligible"] = bool(eligibility.get("eligible"))
+    result["blockingReasons"] = list(eligibility.get("blockingReasons") or [])
+    return result
 
 
 def preflight_markdown(result: Dict[str, Any]) -> str:

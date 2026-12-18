@@ -166,7 +166,7 @@ PAGE_HTML = """<!doctype html>
 <body>
 <header>
   <h1>EasyBOM 审计台</h1>
-  <span class="meta">v__VERSION__ · 规则集 __RULESET__ · 本地服务 127.0.0.1</span>
+  <span class="meta" id="buildMeta" data-build-version="v__VERSION__">EasyBOM v__VERSION__ · 规则集 __RULESET__ · 本地服务 127.0.0.1</span>
 </header>
 <main>
   <div class="card">
@@ -268,17 +268,28 @@ PAGE_HTML = """<!doctype html>
       <div class="stat info"><div class="k">Info</div><div class="v" id="s-info">0</div></div>
     </div>
     <div class="supplyline" id="supplyLine" style="display:none"></div>
+    <div class="prebox" id="prodSummary">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <b>当前生产交付状态</b>
+        <span id="sumProdState" class="badge muted">未预检</span>
+        <span class="grow"></span>
+        <button id="sumPreBtn">重新预检</button>
+        <button id="sumPkgProd" class="primary">导出生产交付包</button>
+        <button id="sumPkgInt">导出内部审计包</button>
+      </div>
+      <div id="prodSummaryBody" class="muted" style="margin-top:6px">导入 BOM、同步工程快照并上传 CPL 后运行预检；生产包与内部审计包由后端统一资格规则强制区分。</div>
+    </div>
     <div class="prebox" id="preBox">
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <b>打样前一键检查</b>
-        <span class="muted">v0.6.6 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 供应链与成本估算 / 企业批量资料，输出 PASS / REVIEW / BLOCKED / INCOMPLETE，并可一键生成含 PDF 的生产交付包</span>
+        <span class="muted">v0.6.7 · 汇总 BOM 审计 / 参数核对 / 多源一致性 / 坐标校验 / 供应链与成本估算，输出 PASS / REVIEW / BLOCKED / INCOMPLETE；正式生产包必须满足统一生产资格</span>
         <span class="grow"></span>
-        <select id="preProfile" title="交付场景模板">
-          <option value="personal">个人打样（BOM 完整性/数量）</option>
-          <option value="smt">SMT 贴片（BOM/CPL/DNP/封装）</option>
-          <option value="strict">工程严格（参数/装配版本/供应链）</option>
-          <option value="batch">企业批量生产（含库存/成本估算）</option>
-          <option value="offline">仅离线检查（本地规则/目录/CPL）</option>
+        <select id="preProfile" title="交付场景模板（决定是否需要贴片坐标校验）">
+          <option value="smt">SMT 贴片（BOM/CPL/坐标/DNP/封装）</option>
+          <option value="personal">个人打样 / 仅采购 BOM（不要求贴片坐标）</option>
+          <option value="strict">工程严格（参数/装配版本/供应链，含坐标）</option>
+          <option value="batch">企业批量生产（含库存/成本估算，含坐标）</option>
+          <option value="offline">仅离线检查（同个人打样，不要求坐标）</option>
         </select>
         <button class="primary" id="runPreflight">开始打样前检查</button>
       </div>
@@ -317,7 +328,7 @@ PAGE_HTML = """<!doctype html>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
         <label class="muted">工程快照 JSON <input type="file" id="consSnapshot" accept=".json,application/json"></label>
         <label class="muted">PCB 导出清单 <input type="file" id="consPcb" accept=".csv,.xlsx,.xls"></label>
-        <label class="muted">CPL 坐标 <input type="file" id="consCpl" accept=".csv,.xlsx,.xls"></label>
+        <label class="muted">CPL 坐标（与生产文件一致性共用同一活动 CPL） <input type="file" id="consCpl" accept=".csv,.xlsx,.xls"></label>
         <label class="muted">参数目录（可选） <input type="file" id="consCatalog" accept=".json,.csv,.xlsx,.xls,.xlsm"></label>
         <label class="muted" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="consUseVerify"> 复用最近一次参数核对</label>
       </div>
@@ -326,10 +337,12 @@ PAGE_HTML = """<!doctype html>
     <div class="cplbox" id="cplBox">
       <div class="row" style="margin-bottom:0">
         <b>生产文件一致性 · BOM ↔ 贴片坐标（CPL）</b>
-        <span class="muted">可选：上传 EDA 导出的坐标文件，核对漏贴、多贴、DNP 误贴与坐标字段</span>
+        <span class="muted">生产文件一致性 / 多源一致性 / 预检 / 交付包共用这一份活动 CPL；上传后会绑定当前 BOM 版本与 PCB 快照，换文件或换快照旧通过结果立即失效</span>
         <span class="grow"></span>
+        <span id="activeCplLabel" class="muted">未选择坐标文件</span>
         <button id="pickCpl">选择坐标文件</button>
         <input id="cplFile" type="file" accept=".csv,.xlsx,.xls" hidden>
+        <button id="clearCpl">清除 CPL</button>
       </div>
       <div id="cplOut" class="cplout muted">上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。</div>
     </div>
@@ -433,6 +446,8 @@ PAGE_HTML = """<!doctype html>
 <div id="toast"></div>
 
 <script>
+/* P0-01：由 server.render_page() 从 easybom/eda_snapshot_basis.json 注入的唯一坐标基准定义 */
+const EDA_SNAPSHOT_BASIS_CONST = __EDA_SNAPSHOT_BASIS__;
 const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
             feedback:{}, fixSelected:new Set(), locate:null, project:null, issueStatuses:{}, recheckBusy:false,
@@ -489,7 +504,7 @@ async function handle(resp){
     await runWebAi();
   }
 }
-/* 生产文件一致性：上传 CPL 坐标文件，基于当前 BOM 审计结果做位号/应贴/坐标字段核对 */
+/* P0-03：所有 CPL 入口（pickCpl / consCpl / 预检 / 打包）统一走 /api/cpl-check 登记的唯一活动 CPL */
 async function runCplFile(file){
   const out = $('cplOut');
   if(!out) return;
@@ -502,22 +517,57 @@ async function runCplFile(file){
   try { data = await resp.json(); } catch(e){ out.textContent = '坐标文件核对失败：服务返回异常'; return; }
   if(!resp.ok || data.error){ out.textContent = '坐标文件核对失败：' + (data.error || resp.status); return; }
   S.cpl = data;
-  renderCpl();
+  // 更换 CPL 后，旧预检/一致性/生产资格结果立即失效，必须重新检查
+  S.preflight = null; S.consistency = null;
+  renderPreflight(); renderConsistency(); renderCpl(); renderProdSummary();
+}
+const SNAP_STATE_LABEL = {PASSED:'PCB 与贴片坐标一致', FAILED:'发现 PCB 与贴片坐标不一致', UNVERIFIED:'坐标尚未完成验证', NOT_APPLICABLE:'无需坐标验证 / 缺少必需数据', STALE:'文件或工程已变化，等待重新验证'};
+const SNAP_STATE_CLASS = {PASSED:'Info', FAILED:'Error', UNVERIFIED:'Warning', NOT_APPLICABLE:'muted', STALE:'Warning'};
+function snapshotStateHtml(sv, prefix){
+  if(!sv || !sv.status){
+    return '<span class="badge muted">坐标尚未完成验证</span><span class="muted">尚未取得坐标校验结果（不是“错误 0 个”）</span>';
+  }
+  const st = String(sv.status || '').toUpperCase();
+  const label = SNAP_STATE_LABEL[st] || st;
+  const cls = SNAP_STATE_CLASS[st] || 'muted';
+  const compared = Number(sv.compared || 0), matched = Number(sv.matched || 0), mismatched = Number(sv.mismatched || 0);
+  let s = '<span class="badge ' + cls + '" data-snap-state="' + esc(st) + '">' + esc(label) + '</span>';
+  if(st === 'PASSED' || st === 'FAILED'){
+    s += '<span class="muted">PCB↔CPL 坐标比较：已比对 ' + compared + ' 个位号 · 匹配 ' + matched + ' · 不一致 ' + mismatched +
+         ' · 容差 ' + esc(String((sv.tolerance||{}).positionMm ?? '0.05')) + ' mm</span>';
+    if(!compared) s += '<span class="muted">（未实际比较任何位号，不得显示为坐标无误）</span>';
+  }else if(st === 'UNVERIFIED'){
+    s += '<span class="muted">已执行比较：否（compared=' + compared + '，matched=' + matched + '）' + (sv.reason ? ' · ' + esc(sv.reason) : '') + '</span>';
+  }else{
+    s += (sv.reason ? '<span class="muted">' + esc(sv.reason) + '</span>' : '');
+  }
+  if(prefix) s = prefix + s;
+  return s;
 }
 function renderCpl(){
   const out = $('cplOut');
   const d = S.cpl;
+  if($('activeCplLabel')) $('activeCplLabel').textContent = d && d.cpl ? ('当前活动 CPL：' + d.cpl + (d.activeCpl && d.activeCpl.sourceHash ? ' · ' + d.activeCpl.sourceHash : '')) : '未选择坐标文件';
   if(!out || !d) return;
   const c = d.counts || {};
   const sk = d.skippedReasons || {};
-  const badge = d.ok ? 'Info' : 'Error';
+  const bomOk = d.bomCplValidation ? !!d.bomCplValidation.ok : !!d.ok;
+  const badge = bomOk ? 'Info' : 'Error';
   let html = '<div class="row" style="gap:8px;flex-wrap:wrap">' +
-    '<span class="badge ' + badge + '">' + (d.ok ? '位号/字段一致' : '发现不一致') + '</span>' +
-    '<span>应贴位号 ' + d.smtExpected + ' · CPL 唯一位号 ' + d.cplUnique + ' · 匹配 ' + d.matched + '</span>' +
+    '<span class="badge ' + badge + '">' + (bomOk ? 'BOM↔CPL 位号/字段一致' : 'BOM↔CPL 位号/字段不一致') + '</span>' +
+    '<span>应贴位号 ' + d.smtExpected + ' · CPL 唯一位号 ' + d.cplUnique + ' · BOM↔CPL 匹配 ' + d.matched + '</span>' +
     '<span class="muted">Error ' + (c.Error||0) + ' · Warning ' + (c.Warning||0) + ' · Info ' + (c.Info||0) + '</span>' +
     '<span class="muted">已跳过：DNP ' + (sk.dnp||0) + ' · 手焊/直插 ' + (sk.throughHole||0) +
     ' · 测试点/结构件 ' + (sk.testOrMechanical||0) + ' · 选装 ' + (sk.optional||0) + '</span>' +
     '</div>';
+  // P1-02：BOM↔CPL 位号匹配与 PCB↔CPL 坐标比较分开显示，四态用面向用户的文案
+  const sv = d.cplSnapshotValidation || {};
+  html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px" id="cplSnapshotRow">'
+    + '<b style="font-weight:600">PCB↔CPL 坐标：</b>' + snapshotStateHtml(sv) + '</div>';
+  const reasons = (d.productionEligibility && d.productionEligibility.blockingReasons) || d.blockingReasons || [];
+  if(reasons.length){
+    html += '<div class="muted" style="margin-top:4px">暂不能作为正式生产资料：' + esc(reasons.slice(0, 3).join('；')) + '</div>';
+  }
   const issues = d.issues || [];
   if(issues.length){
     html += '<div style="max-height:210px;overflow:auto;margin-top:6px"><table><thead><tr>' +
@@ -529,24 +579,33 @@ function renderCpl(){
         '<td>' + esc(it.message||'') + '</td><td class="muted">' + esc(it.suggestion||'') + '</td></tr>';
     }
     html += '</tbody></table></div>';
+  }else if(d.fileValidation && d.fileValidation.ok === false){
+    html += '<div style="margin-top:6px">坐标文件本身校验未通过：' + esc((d.fileValidation.errors || []).slice(0,3).join('；')) + '</div>';
   }else{
-    html += '<div style="margin-top:6px">没有发现位号/坐标字段异常（' + esc(d.cpl || 'CPL') + '）。</div>';
+    html += '<div style="margin-top:6px" class="muted">BOM↔CPL 位号/字段未发现异常（' + esc(d.cpl || 'CPL') + '）。PCB↔CPL 坐标是否一致以上方四态结果为准。</div>';
   }
   if(d.skippedRows) html += '<div class="muted" style="margin-top:4px">坐标文件有空位号行已跳过：' + d.skippedRows + ' 行</div>';
-  const sv = d.cplSnapshotValidation || {};
-  if(sv.status){
-    const svLabel = {PASSED:'快照坐标校验通过', FAILED:'快照坐标校验失败', UNVERIFIED:'快照坐标未验证', NOT_APPLICABLE:'未提供快照/CPL，不适用'}[sv.status] || sv.status;
-    const svBadge = {PASSED:'Info', FAILED:'Error', UNVERIFIED:'Warning'}[sv.status] || 'muted';
-    html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">' +
-      '<span class="badge ' + svBadge + '">' + esc(svLabel) + '</span>' +
-      (sv.status === 'PASSED' || sv.status === 'FAILED'
-        ? '<span class="muted">匹配 ' + (sv.matched||0) + ' · 不一致 ' + (sv.mismatched||0) + ' · 容差 ' + esc(String((sv.tolerance||{}).positionMm ?? '')) + ' mm</span>'
-        : '') +
-      (sv.reason ? '<span class="muted">' + esc(sv.reason) + '</span>' : '') +
-      '</div>';
-  }
   out.className = 'cplout';
   out.innerHTML = html;
+  // 技术细节折叠，不干扰主状态
+  if(sv && (sv.issues || []).length){
+    const det = document.createElement('details');
+    det.className = 'muted'; det.style.marginTop = '4px';
+    det.innerHTML = '<summary>技术详情（坐标校验 issues / 单位 / 基准）</summary><pre style="white-space:pre-wrap;font-size:11.5px">'
+      + esc(JSON.stringify({unit:sv.unit, tolerance:sv.tolerance, issues:sv.issues}, null, 2)) + '</pre>';
+    out.appendChild(det);
+  }
+}
+async function clearActiveCpl(){
+  try{
+    const r = await fetch('/api/cpl-clear', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok || d.error){ toast('清除 CPL 失败：' + (d.error || r.status)); return; }
+  }catch(e){ toast('清除 CPL 失败：' + (e && e.message ? e.message : e)); return; }
+  S.cpl = null; S.preflight = null; S.consistency = null;
+  if($('cplOut')){ $('cplOut').className = 'cplout muted'; $('cplOut').textContent = '已清除活动 CPL；SMT 贴片任务重新预检将因缺少 CPL 被阻断。'; }
+  if($('activeCplLabel')) $('activeCplLabel').textContent = '未选择坐标文件';
+  renderPreflight(); renderConsistency(); renderProdSummary();
 }
 /* v0.6 采购料号参数交叉核对：读取本地目录/要求 JSON，调用 /api/verify 并渲染摘要、问题表、覆盖率与证据链 */
 function readJsonFile(file, cb){
@@ -876,6 +935,7 @@ function apply(data){
   // v0.6.4：重新审计后清空旧的打样前检查结果
   S.preflight = null;
   renderPreflight();
+  renderProdSummary();
 
   $('result').style.display = 'block';
   render();
@@ -1179,6 +1239,8 @@ $('drop').onclick = () => $('file').click();
 $('file').onchange = (e) => { if(e.target.files[0]) runFile(e.target.files[0]); };
 $('pickCpl').onclick = () => $('cplFile').click();
 $('cplFile').onchange = (e) => { const f = e.target.files[0]; if(f) runCplFile(f); e.target.value = ''; };
+if($('consCpl')) $('consCpl').onchange = (e) => { const f = e.target.files[0]; if(f) runCplFile(f); e.target.value = ''; };
+if($('clearCpl')) $('clearCpl').onclick = () => clearActiveCpl();
 $('pickVerifyCatalog').onclick = () => $('verifyCatalogFile').click();
 $('verifyCatalogFile').onchange = (e) => { const f = e.target.files[0]; if(f) setVerifyCatalog(f); e.target.value = ''; };
 $('verifyTemplate').onclick = async () => {
@@ -1466,8 +1528,18 @@ async function collectProjectSnapshot(){
   for(const b of (info.data || [])){
     const outBoard = {
       boardId: b.uuid || b.name || '', name: b.name || 'BOARD', pages: [],
-      pcb: {docId:(b.pcb && b.pcb.uuid) || '', name:(b.pcb && b.pcb.name) || 'PCB', uuid:(b.pcb && b.pcb.uuid) || '', components:[]}
+      pcb: {
+        docId:(b.pcb && b.pcb.uuid) || '', name:(b.pcb && b.pcb.name) || 'PCB',
+        uuid:(b.pcb && b.pcb.uuid) || '',
+        components:[]
+      }
     };
+    // P0-01：与 EDA CLI 导出共用同一份坐标基准 JSON；只有存在 PCB 文档身份时才声明单位/基准，
+    // 完全没有 PCB 的板保持未声明，由后端按交付任务判定是否适用坐标检查。
+    if(outBoard.pcb.uuid){
+      outBoard.pcb.unit = EDA_SNAPSHOT_BASIS_CONST.unit;
+      outBoard.pcb.coordinate = Object.assign({}, EDA_SNAPSHOT_BASIS_CONST.pcbCoordinateBasis);
+    }
     const pages = (b.schematic && b.schematic.page) || [];
     for(const p of pages){
       const outPage = {sheetId:p.uuid || '', name:p.name || 'PAGE', uuid:p.uuid || '', components:[]};
@@ -1498,8 +1570,11 @@ async function collectProjectSnapshot(){
     boards.push(outBoard);
   }
   return {
-    schemaVersion:'1.0', projectId: info.uuid || '', projectName: info.name || info.projectName || '',
-    variant:'STANDARD', source:'eda_page', boards:boards
+    schemaVersion: EDA_SNAPSHOT_BASIS_CONST.snapshotSchemaVersion,
+    projectId: info.uuid || '', projectName: info.name || info.projectName || '',
+    variant:'STANDARD', source: EDA_SNAPSHOT_BASIS_CONST.source,
+    edaVersion: String(info.version || info.edaVersion || info.eda_version || ''),
+    boards:boards
   };
 }
 async function edaBomRaw(){
@@ -1576,6 +1651,14 @@ async function syncProjectSnapshot(silent){
     if(!resp.ok || d.error){ toast('工程快照同步失败：' + (d.error || resp.status)); return null; }
     if(d.project) S.project = d.project;
     adoptProject(d.project, d.issueStatuses);
+    if(d.cplInvalidated){
+      // P0-03：换/改 PCB 快照后旧 CPL 通过状态和旧预检/一致性结果立即失效，界面变黄等待重验
+      S.cpl = null; S.preflight = null; S.consistency = null;
+      if($('cplOut')){ $('cplOut').className = 'cplout muted'; $('cplOut').textContent = 'PCB 布局/工程快照已变化，旧贴片坐标验证已失效，请重新上传并验证 CPL 坐标后重新预检。'; }
+      if($('activeCplLabel')) $('activeCplLabel').textContent = '旧 CPL 已失效，等待重新验证';
+      renderPreflight(); renderConsistency(); renderProdSummary();
+      toast('PCB 工程快照已变化：旧 CPL 通过状态已失效，请重新验证贴片坐标', 5200);
+    }
     if(d.stale){
       toast(d.changeSummary || '检测到工程修改，当前审计结果已过期', 4200);
     }else if(!silent){
@@ -1654,15 +1737,25 @@ function renderPreflight(){
   }
   const c = r.conclusion || {};
   const status = c.status || r.status || '';
+  const eligible = r.productionEligible === true;
+  const elig = r.productionEligibility || {};
+  const eligReasons = (r.blockingReasons || elig.blockingReasons || []);
   let html = '<div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">'
     + '<b class="st-' + esc(status) + '">' + esc(status) + '</b>'
     + '<span>' + esc(c.summary || r.summary || '') + '</span>'
     + '<span class="muted">已完成必需检查 ' + esc(c.completedRequired || 0) + ' / ' + esc(c.totalRequired || 0) + '</span>'
+    + '<span class="badge ' + (eligible ? 'Info' : 'Warning') + '" id="preEligBadge">' + (eligible ? '可导出正式生产包' : '不可导出正式生产包') + '</span>'
     + '<span class="grow"></span>'
     + '<button id="preDlJson">下载 JSON</button><button id="preDlMd">下载 Markdown</button>'
     + '<button class="primary" id="preDlPkgProd" title="对外生产交付包：不含内部价格/采购历史/审核记录">导出生产交付包</button>'
-    + '<button id="preDlPkgInt" title="内部工程完整包：含参考价格、内部审核记录与完整证据链">导出内部完整包</button></div>';
-  html += '<div class="muted" style="margin-top:4px">交付场景：' + esc(r.profileLabel || r.profile || '') + ' · 同时存在状态：' + esc((c.states || []).join(', ')) + '</div>';
+    + '<button id="preDlPkgInt" title="内部审计包：BLOCKED 也可导出用于诊断，含内部记录与完整证据链">导出内部审计包</button></div>';
+  const taskLabel = {smt_assembly:'SMT 贴片生产（必须完成坐标校验）', bom_procurement:'仅采购 BOM（不要求贴片坐标）', manual_assembly:'人工装配（不要求自动贴片坐标）'}[r.deliveryTask] || r.deliveryTask || '未识别';
+  html += '<div class="muted" style="margin-top:4px">交付场景：' + esc(r.profileLabel || r.profile || '') + ' · 交付任务：' + esc(taskLabel) + ' · 同时存在状态：' + esc((c.states || []).join(', ')) + '</div>';
+  if(!eligible && eligReasons.length){
+    html += '<div style="margin-top:4px"><b>正式生产资格阻断：</b>' + esc(eligReasons.slice(0, 5).join('；')) + '</div>';
+  }
+  const sv = r.cplSnapshotValidation || {};
+  html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px"><b style="font-weight:600">PCB↔CPL 坐标：</b>' + snapshotStateHtml(sv) + '</div>';
   const list = r.checklist || [];
   if(list.length){
     html += '<table style="margin-top:8px"><thead><tr><th>检查项</th><th>必需</th><th>状态</th><th>说明</th></tr></thead><tbody>';
@@ -1696,11 +1789,54 @@ function renderPreflight(){
   out.className = 'pout2'; out.innerHTML = html;
   if($('preDlJson')) $('preDlJson').onclick = () => downloadTextFile('easybom-preflight.json', JSON.stringify(r, null, 2), 'application/json;charset=utf-8');
   if($('preDlMd')) $('preDlMd').onclick = () => downloadTextFile('easybom-preflight.md', r.markdown || ('# EasyBOM 打样前检查报告' + String.fromCharCode(10, 10) + JSON.stringify(r, null, 2)), 'text/markdown;charset=utf-8');
-  if($('preDlPkgProd')) $('preDlPkgProd').onclick = () => downloadDeliveryPackage('production');
+  if($('preDlPkgProd')){
+    $('preDlPkgProd').onclick = () => downloadDeliveryPackage('production');
+    // 前端禁用只是体验；后端 /api/package 仍强制同一资格规则
+    $('preDlPkgProd').disabled = !eligible;
+    if(!eligible) $('preDlPkgProd').title = '不满足正式生产交付条件：' + eligReasons.slice(0, 3).join('；');
+  }
   if($('preDlPkgInt')) $('preDlPkgInt').onclick = () => downloadDeliveryPackage('internal');
+  renderProdSummary();
+}
+/* P2-02：顶部统一生产状态摘要（工程 / PCB / 状态 / 坐标 / 差异 / 下一步） */
+function renderProdSummary(){
+  const stateEl = $('sumProdState'), body = $('prodSummaryBody');
+  if(!stateEl || !body) return;
+  const r = S.preflight || null;
+  const proj = (S.project && (S.project.projectName || S.project.projectId)) ? (S.project.projectName || S.project.projectId) : '未同步工程';
+  const sum = (S.project && S.project.instanceSummary) || {};
+  const pcbCount = sum.pcbCount ?? sum.pcb ?? (sum.boards ? sum.boards.length : '—');
+  const status = r ? (r.status || '') : '未预检';
+  stateEl.textContent = status;
+  stateEl.className = 'badge ' + (status === 'PASS' && r && r.productionEligible ? 'Info' : (status === 'BLOCKED' ? 'Error' : (status === 'REVIEW' ? 'Warning' : 'muted')));
+  const sv = (r && r.cplSnapshotValidation) || (S.cpl && S.cpl.cplSnapshotValidation) || {};
+  const st = String(sv.status || '').toUpperCase();
+  const mark = st === 'PASSED' ? '✅' : (st === 'FAILED' || st === 'UNVERIFIED' ? '❌' : '➖');
+  const coordText = st === 'PASSED' ? ('已比对 ' + (sv.compared || 0) + ' 个位号，匹配 ' + (sv.matched || 0))
+    : (st === 'FAILED' ? ('不一致 ' + (sv.mismatched || 0) + ' 个：' + (sv.mismatchedDesignators || []).slice(0, 5).join(', '))
+    : (st === 'UNVERIFIED' ? '尚未完成验证（未执行坐标比较）' : '未验证 / 不适用'));
+  const diff = (sv.mismatched || 0) > 0 ? ('；坐标差异 ' + sv.mismatched + ' 个（' + (sv.mismatchedDesignators || []).slice(0, 5).join(', ') + '）') : '';
+  const activeName = (S.cpl && S.cpl.cpl) || '未上传 CPL';
+  const next = r && (r.actions || []).length ? r.actions.join('；')
+    : (!r ? '点击“重新预检”确认交付资格' : '按预检阻塞项补齐/修复后重新预检');
+  body.innerHTML = '<div class="row" style="gap:10px;flex-wrap:wrap">'
+    + '<span>工程：<b>' + esc(proj) + '</b></span>'
+    + '<span>PCB：<b>' + esc(String(pcbCount)) + ' 块/实例</b></span>'
+    + '<span>活动 CPL：<b>' + esc(activeName) + '</b></span>'
+    + '<span>' + mark + ' 坐标：' + esc(coordText) + '</span>'
+    + '<span>预检：<b>' + esc(status) + '</b></span>'
+    + '<span>正式生产资格：<b>' + (r ? (r.productionEligible ? '可导出' : '不可导出') : '未判断') + '</b></span>'
+    + '</div><div style="margin-top:4px">下一步：' + esc(next) + esc(diff) + '</div>';
+  if($('sumPkgProd')){
+    $('sumPkgProd').disabled = !(r && r.productionEligible === true);
+    $('sumPkgProd').title = r && r.productionEligible === true ? '' : '未满足正式生产资格；请先预检并修复阻断项，或导出内部审计包';
+  }
+  if($('sumPreBtn')) $('sumPreBtn').onclick = () => runPreflight();
+  if($('sumPkgProd')) $('sumPkgProd').onclick = () => downloadDeliveryPackage('production');
+  if($('sumPkgInt')) $('sumPkgInt').onclick = () => downloadDeliveryPackage('internal');
 }
 async function collectPreflightRequest(){
-  const req = {profile: ($('preProfile') && $('preProfile').value) || 'personal', useLatestVerify: true};
+  const req = {profile: ($('preProfile') && $('preProfile').value) || 'smt', useLatestVerify: true};
   const snapInput = $('consSnapshot');
   if(snapInput && snapInput.files && snapInput.files[0]){
     try{ req.snapshot = JSON.parse(await fileToText(snapInput.files[0])); }
@@ -1712,10 +1848,8 @@ async function collectPreflightRequest(){
   if(pcbInput && pcbInput.files && pcbInput.files[0]){
     req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
   }
-  const cplInput = $('consCpl');
-  if(cplInput && cplInput.files && cplInput.files[0]){
-    req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
-  }
+  // P0-03：预检/打包不再直接读取 consCpl 文件输入框，统一由服务端活动 CPL（pickCpl / consCpl 上传时已登记）提供，
+  // 避免 pickCpl 一个文件、consCpl 另一个文件造成“检查的是新文件，最后导出的是旧文件”。
   const catInput = $('consCatalog');
   if(catInput && catInput.files && catInput.files[0]){
     req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
@@ -1778,8 +1912,8 @@ async function runPreflight(){
     const resp = await fetch('/api/preflight', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)});
     const d = await resp.json().catch(() => ({}));
     if(!resp.ok || d.error) throw new Error(d.error || ('HTTP ' + resp.status));
-    S.preflight = d; renderPreflight();
-    toast('打样前检查：' + (d.status || '') + ' — ' + (d.summary || ''), 4500);
+    S.preflight = d; renderPreflight(); renderProdSummary();
+    toast('打样前检查：' + (d.status || '') + (d.productionEligible ? '（满足正式生产资格）' : '（不满足正式生产资格）') + ' — ' + (d.summary || ''), 4500);
   }catch(e){
     toast('打样前检查失败：' + (e && e.message ? e.message : e), 4500);
   }finally{
@@ -1838,6 +1972,9 @@ function renderConsistency(){
     + '<span class="grow"></span>'
     + '<button id="consDlJson">下载 JSON</button><button id="consDlMd">下载 Markdown</button></div>';
   html += '<div class="muted" style="margin-top:4px">模板：' + esc(r.profileLabel || r.profile || '') + ' · 已执行规则 ' + ((r.rulesEvaluated || []).length) + '/' + ((r.rules || []).length) + ' · 复用的 CPL 规则 ' + ((r.reusedCplRules || []).length) + '</div>';
+  if(r.cplSnapshotValidation && r.cplSnapshotValidation.status){
+    html += '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px" id="consCplSnapshotRow"><b style="font-weight:600">PCB↔CPL 坐标：</b>' + snapshotStateHtml(r.cplSnapshotValidation) + '</div>';
+  }
   const cl = r.checklist || [];
   if(cl.length){
     html += '<div style="margin-top:8px"><b>检查总清单</b><table><thead><tr><th>分组</th><th>状态</th><th>说明</th></tr></thead><tbody>';
@@ -1899,10 +2036,7 @@ async function runConsistencyCheck(){
     if(pcbInput && pcbInput.files && pcbInput.files[0]){
       req.pcbFileBase64 = await fileToB64(pcbInput.files[0]); req.pcbName = pcbInput.files[0].name;
     }
-    const cplInput = $('consCpl');
-    if(cplInput && cplInput.files && cplInput.files[0]){
-      req.cplFileBase64 = await fileToB64(cplInput.files[0]); req.cplName = cplInput.files[0].name;
-    }
+    // P0-03：CPL 统一由服务端 activeCpl 提供，不再从 consCpl 输入框单独发送第二份文件
     const catInput = $('consCatalog');
     if(catInput && catInput.files && catInput.files[0]){
       req.catalogFileBase64 = await fileToB64(catInput.files[0]); req.catalogName = catInput.files[0].name;
@@ -2609,6 +2743,24 @@ $('expAi').onclick = () => {
   download('easybom-ai-audit.csv',
     '\\ufeff' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\\r\\n'));
 };
+
+/* P2-01：页头显示构建版本/提交/连接端口；区分扩展版本、服务版本、快照 schema，不暴露路径/用户名 */
+async function loadBuildInfo(){
+  const el = $('buildMeta'); if(!el || window.__EASY_DATA__) return;
+  try{
+    const r = await fetch('/api/health');
+    if(!r.ok) return;
+    const h = await r.json();
+    const host = location.host || ('127.0.0.1:' + (h.port || ''));
+    el.textContent = 'EasyBOM ' + (h.displayVersion || ('v' + (h.version || '?')))
+      + ' · 服务构建 v' + (h.version || '?') + (h.buildType ? '-' + h.buildType : '')
+      + ' · 提交 ' + (h.gitCommit || '未知')
+      + ' · 快照 schema ' + (h.snapshotSchemaVersion || '?')
+      + ' · 连接 ' + host
+      + ' · 规则集 ' + ((h.ruleset && (h.ruleset.version || h.ruleset.rules_version)) || '__RULESET__');
+  }catch(e){}
+}
+loadBuildInfo();
 
 /* 从扩展进来时：页面自己把「最近一次审计」和「下单页地址」取回来 */
 (async () => {

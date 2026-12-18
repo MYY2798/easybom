@@ -50,6 +50,14 @@ def _items(tmp_path: Path):
     return load_bom(_write_bom(tmp_path))
 
 
+MM_BASIS = {
+    "system": "cartesian-2d", "frame": "board-absolute", "origin": "board-origin",
+    "yAxis": "up", "rotationUnit": "deg", "rotationDirection": "ccw",
+    "rotationConvention": "mod360", "layerConvention": "top-bottom",
+    "unit": "mm", "unitSource": "test-fixture-mm",
+}
+
+
 def _snapshot() -> dict:
     return {
         "projectName": "交付测试工程",
@@ -62,10 +70,10 @@ def _snapshot() -> dict:
                 {"designator": "R2", "value": "10k", "footprint": "0603"},
                 {"designator": "C1", "value": "100nF", "footprint": "0603"},
             ]}],
-            "pcb": {"name": "主板PCB", "components": [
-                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2},
-                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4},
-                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6},
+            "pcb": {"name": "主板PCB", "unit": "mm", "coordinate": dict(MM_BASIS), "components": [
+                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2, "rotation": 0},
+                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4, "rotation": 0},
+                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6, "rotation": 0},
             ]},
         }],
     }
@@ -272,9 +280,12 @@ def test_cli_package_and_package_check(tmp_path):
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n",
         encoding="utf-8",
     )
+    snap_path = tmp_path / "snapshot.json"
+    snap_path.write_text(json.dumps(_snapshot(), ensure_ascii=False), encoding="utf-8")
     out_zip = tmp_path / "delivery.zip"
     proc = subprocess.run(
         [sys.executable, "-m", "easybom", "package", str(bom), "--cpl", str(cpl),
+         "--snapshot", str(snap_path),
          "--profile", "smt", "--mode", "production", "--json", "-o", str(out_zip)],
         cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
     )
@@ -360,6 +371,7 @@ def test_server_package_endpoint(tmp_path, base_url):
         "Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
+    _post_json(base_url + "/api/project/snapshot", {"snapshot": _snapshot()})
     body = json.dumps({"profile": "smt", "cplText": cpl_text, "mode": "production"}).encode("utf-8")
     req = urllib.request.Request(
         base_url + "/api/package", data=body,

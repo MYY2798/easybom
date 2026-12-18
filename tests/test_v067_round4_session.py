@@ -29,14 +29,14 @@ CATALOG = {
     "name": "第四轮参数目录",
     "entries": {
         "C25804": {
-            "mpn": "RC0603FR-0710KL",
+            "mpn": "RC0603-10K",
             "manufacturer": "YAGEO",
             "category": "电阻",
             "package": "0603",
             "parameters": {"resistance": "10kΩ", "tolerance": "±1%", "power": "0.1W"},
         },
         "C14663": {
-            "mpn": "CC0603KRX7R9BB104",
+            "mpn": "CC0603-100N",
             "manufacturer": "YAGEO",
             "category": "电容",
             "package": "0603",
@@ -292,7 +292,9 @@ def test_package_cancelled_when_fix_happens_during_build(monkeypatch):
     release.set()
     t.join(15)
     assert "error" in captured and not captured.get("result")
-    assert "生成交付包期间项目状态已变化" in str(captured["error"])
+    # 第五轮 P0-02：若预检本身为 BLOCKED，会先被统一生产资格拒绝；否则由打包期间状态变化守卫拒绝
+    err = str(captured["error"])
+    assert ("生成交付包期间项目状态已变化" in err) or ("不满足正式生产交付条件" in err)
     assert entry.get("preflightResult") is None
 
 
@@ -375,7 +377,7 @@ def test_old_bom_text_with_same_source_hash_not_bound_after_quantity_fix():
     assert _procurement_check(pf_default)["details"].get("verificationId", "") == ""
 
     # 生产包 06_证据/verification.json 与检查状态都不携带旧结果
-    data, manifest, _ = server.run_package_request({"mode": "production"})
+    data, manifest, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
     evidence = _read_zip_json(data, "06_证据/verification.json")
     status = _read_zip_json(data, "00_交付说明/检查状态.json")
     assert evidence.get("verificationId", "") == ""
@@ -391,7 +393,7 @@ def test_old_bom_text_with_same_source_hash_not_bound_after_quantity_fix():
     assert server.latest_verification()["verificationId"] == fresh["verificationId"]
     pf_new = server.run_preflight_check({"bomText": entry["text"]})
     assert _procurement_check(pf_new)["details"].get("verificationId") == fresh["verificationId"]
-    data2, manifest2, _ = server.run_package_request({"mode": "production"})
+    data2, manifest2, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
     assert _read_zip_json(data2, "06_证据/verification.json")["verificationId"] == fresh["verificationId"]
 
 

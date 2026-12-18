@@ -890,6 +890,7 @@ def build_delivery_zip(
         for ref in (it.designators or [])
     }
     cpl_bytes = _cpl_bytes(cpl)
+    cpl_sha256 = _sha256_bytes(cpl_bytes) if cpl_bytes is not None else ""
     cpl_validation: Dict[str, Any] = {"present": cpl is not None, "ok": True, "errors": []}
     snapshot_validation = consistency_result.get("cplSnapshotValidation") or snapshot_validation_summary({})
     if cpl_bytes is not None:
@@ -899,13 +900,29 @@ def build_delivery_zip(
                 "CPL 导出回读校验失败，不能将交付包标记为完整成功：" +
                 "；".join(cpl_validation.get("errors") or [])
             )
-        # 任务 01：明确发现旧 CPL 与当前工程快照坐标/旋转不一致时，阻止它作为生产资料交付
-        if str(snapshot_validation.get("status") or "") == "FAILED":
+        # 任务 01 / 第五轮 P0-02：正式生产包发现旧 CPL 与当前工程快照不一致时禁止交付；
+        # 内部审计包（mode=internal）始终允许生成用于诊断，并在 manifest 标记 productionEligible=false。
+        if mode == "production" and str(snapshot_validation.get("status") or "") == "FAILED":
             raise ValueError(
                 "CPL 与工程快照坐标一致性校验失败（cplSnapshotValidation=FAILED），"
                 "旧坐标不能作为生产资料交付：" + snapshot_validation_brief(snapshot_validation)
                 + "；请在 EDA 中重新导出当前工程的 CPL 后再重新预检与打包。"
             )
+    # 内部审计包（mode=internal）在任何状态都允许生成用于诊断；正式生产包统一走生产资格判断
+    from .production_policy import evaluate_production_eligibility
+    production_eligibility = evaluate_production_eligibility(
+        preflight=preflight,
+        snapshot_validation=snapshot_validation,
+        cpl_present=cpl is not None,
+        cpl_validation_ok=bool(cpl_validation.get("ok", True)),
+        manual_review_approved=bool(preflight.get("manualReviewApproved")),
+    )
+    if mode == "production" and not production_eligibility.get("eligible"):
+        reasons = list(production_eligibility.get("blockingReasons") or [])
+        raise ValueError(
+            "不满足正式生产交付条件，已拒绝生成生产交付包：" + "；".join(reasons[:6])
+            + "。如仅需诊断/留档，可导出内部审计包（internal）。"
+        )
     files["02_贴片装配/装配差异.csv"] = _csv_bytes(
         ["级别", "规则", "位号", "说明", "建议"],
         _consistency_issue_rows(report_consistency, cpl_only=True),
@@ -980,6 +997,11 @@ def build_delivery_zip(
         "consistencyFailedRules": [r.get("rule") for r in consistency_result.get("failedRules") or []],
         # 任务 01：独立记录 CPL↔快照坐标校验结果（PASSED / FAILED / UNVERIFIED / NOT_APPLICABLE）
         "cplSnapshotValidation": snapshot_validation,
+        # 第五轮 P1-03/T11：绑定实际交付 CPL 文件哈希，独立检查器可发现“验证后换文件”
+        "cplSha256": cpl_sha256,
+        "productionEligible": bool(mode == "production" and production_eligibility.get("eligible")),
+        "productionEligibility": production_eligibility,
+        "packagePurpose": "production" if mode == "production" else "internal_audit",
         "verification": {
             "available": verify_result is not None,
             "verificationId": (verify_result or {}).get("verificationId", "") if verify_result else "",
@@ -1079,6 +1101,16 @@ def build_delivery_zip(
         "cplValidation": cpl_validation,
         # 任务 01：与 cplValidation（导出回读）并列的独立快照坐标校验结果，不混用布尔语义
         "cplSnapshotValidation": snapshot_validation,
+        # 第五轮 P1-03/T11：实际导出 CPL 的 SHA256；回读时与包内 CPL 文件重新计算值比对
+        "cplSha256": cpl_sha256,
+        # P0-02：生产资格与交付任务类型写入 manifest，供 check_delivery_package 独立复核
+        "deliveryTask": production_eligibility.get("deliveryTask") or "",
+        "assemblyScope": production_eligibility.get("assemblyScope") or "",
+        "requiresCoordinateValidation": bool(production_eligibility.get("requiresCoordinateValidation")),
+        "productionEligible": bool(mode == "production" and production_eligibility.get("eligible")),
+        "productionEligibility": production_eligibility,
+        "productionBlockers": list(production_eligibility.get("blockingReasons") or []),
+        "packagePurpose": "production" if mode == "production" else "internal_audit",
         "bomVersion": dict(bom_version or preflight.get("bomVersion") or {}),
         "excludedForProduction": sorted([
             "03_采购/参考价格明细.csv",
@@ -1161,6 +1193,9 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
         "project": {},
         "fileCount": 0,
         "checkedFiles": 0,
+        "integrityOk": False,
+        "productionEligible": False,
+        "productionBlockers": [],
         "errors": [],
         "warnings": [],
     }
@@ -1363,8 +1398,11 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             except Exception:
                 pass
         cpl_rel = next((n for n in sorted(seen) if n.endswith("02_贴片装配/CPL.csv")), "")
+        parsed_pkg_cpl = None
+        actual_cpl_sha256 = ""
         if cpl_rel:
             try:
+                actual_cpl_sha256 = _sha256_bytes(read_rel(cpl_rel))
                 parsed_pkg_cpl = parse_cpl_bytes(read_rel(cpl_rel), Path(cpl_rel).name)
                 if not _normalize_unit(parsed_pkg_cpl.x_unit) or not _normalize_unit(parsed_pkg_cpl.y_unit):
                     errors.append(
@@ -1398,22 +1436,158 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
             except Exception as exc:
                 errors.append(f"交付包 CPL 解析失败：{cpl_rel} -> {exc}")
 
-        # 任务 01：包内 manifest 声明的快照↔CPL 坐标一致性结果不得是 FAILED（UNVERIFIED 如实保留）
+        # P1-03：包内 manifest / evidence / preflight 的快照↔CPL 坐标结果必须互相对应且自洽。
+        production_blockers: List[str] = result["productionBlockers"]
         snap_val = manifest.get("cplSnapshotValidation")
+        snap_status = ""
         if isinstance(snap_val, dict):
             snap_status = str(snap_val.get("status") or "").upper()
             result["cplSnapshotValidation"] = {
                 "status": snap_status,
                 "checked": bool(snap_val.get("checked")),
+                "compared": snap_val.get("compared"),
                 "matched": snap_val.get("matched"),
                 "mismatched": snap_val.get("mismatched"),
+                "unverifiedCount": snap_val.get("unverifiedCount"),
                 "reason": snap_val.get("reason") or "",
             }
-            if snap_status == "FAILED":
-                errors.append(
-                    "CPL 与工程快照坐标一致性校验未通过（cplSnapshotValidation=FAILED）："
-                    + snapshot_validation_brief(snap_val)
-                )
+        else:
+            production_blockers.append("manifest 缺少 cplSnapshotValidation 坐标校验结果")
+
+        # 读取包内 actual evidence / preflight，核对它们与 manifest 声明一致（防止改 manifest 或残留旧证据）
+        pkg_evidence: Dict[str, Any] = {}
+        pkg_preflight: Dict[str, Any] = {}
+        pkg_verification: Dict[str, Any] = {}
+        for rel_name, target in (("06_证据/evidence.json", "evidence"),
+                                 ("00_交付说明/检查状态.json", "preflight"),
+                                 ("06_证据/verification.json", "verification")):
+            if rel_name not in seen:
+                continue
+            try:
+                loaded = json.loads(read_rel(rel_name).decode("utf-8"))
+            except Exception as exc:
+                production_blockers.append(f"{rel_name} 解析失败，无法核对证据一致性：{exc}")
+                continue
+            if target == "evidence":
+                pkg_evidence = loaded if isinstance(loaded, dict) else {}
+            elif target == "preflight":
+                pkg_preflight = loaded if isinstance(loaded, dict) else {}
+            else:
+                pkg_verification = loaded if isinstance(loaded, dict) else {}
+        if pkg_evidence:
+            if _clean(pkg_evidence.get("packageMode")) != _clean(mode):
+                production_blockers.append("evidence.json 的 packageMode 与 manifest 不一致")
+            if _clean(pkg_evidence.get("status")) != _clean(manifest.get("status")):
+                production_blockers.append("evidence.json 的 status 与 manifest 不一致")
+            ev_sv = pkg_evidence.get("cplSnapshotValidation") if isinstance(pkg_evidence.get("cplSnapshotValidation"), dict) else {}
+            if _clean(ev_sv.get("status")).upper() != snap_status:
+                production_blockers.append("evidence.json 的 cplSnapshotValidation 状态与 manifest 不一致")
+            ev_ver = pkg_evidence.get("verification") if isinstance(pkg_evidence.get("verification"), dict) else {}
+            ver_id_ev = _clean(ev_ver.get("verificationId"))
+        else:
+            ev_ver = {}
+            ver_id_ev = ""
+        if pkg_preflight:
+            if _clean(pkg_preflight.get("status")) != _clean(manifest.get("status")):
+                production_blockers.append("00_交付说明/检查状态.json 的 status 与 manifest 不一致")
+            pf_sv = pkg_preflight.get("cplSnapshotValidation") if isinstance(pkg_preflight.get("cplSnapshotValidation"), dict) else {}
+            if _clean(pf_sv.get("status")).upper() != snap_status:
+                production_blockers.append("00_交付说明/检查状态.json 的 cplSnapshotValidation 状态与 manifest 不一致")
+            pf_proc = pkg_preflight.get("procurement") if isinstance(pkg_preflight.get("procurement"), dict) else {}
+            ver_id_pf = _clean(pf_proc.get("verificationId"))
+        else:
+            ver_id_pf = ""
+        ver_id_pkg = _clean(pkg_verification.get("verificationId")) if pkg_verification.get("available") else ""
+        ver_ids = {x for x in (ver_id_ev, ver_id_pf, ver_id_pkg) if x}
+        if len(ver_ids) > 1:
+            production_blockers.append("证据文件中的参数核对 verificationId 不一致：" + "、".join(sorted(ver_ids)))
+
+        # 实际 CPL 行数与校验摘要核对：PASSED 不能 compared=0，也不能在无合法排除时少比位号
+        actual_cpl_refs = []
+        if parsed_pkg_cpl is not None:
+            ignored = {_clean(x).upper() for x in (snap_val or {}).get("ignoredDesignators") or [] if _clean(x)}
+            excluded_all = set(excluded_refs) | ignored
+            for row in parsed_pkg_cpl.rows:
+                ref = _clean(getattr(row, "designator", "")).upper()
+                if ref and ref not in excluded_all:
+                    actual_cpl_refs.append(ref)
+            actual_unique_refs = sorted(set(actual_cpl_refs))
+        else:
+            actual_unique_refs = []
+
+        if mode == "production":
+            manifest_status = _clean(manifest.get("status")).upper()
+            if manifest_status == "BLOCKED":
+                production_blockers.append("正式生产包 status=BLOCKED，不得作为生产资料交付")
+            elif manifest_status not in {"PASS", "REVIEW"}:
+                production_blockers.append(f"正式生产包 status 非法或缺失：{manifest_status or '（空）'}")
+            if manifest.get("productionEligible") is not True:
+                production_blockers.append("manifest.productionEligible 未明确为 true")
+            elif not isinstance(manifest.get("productionEligibility"), dict):
+                production_blockers.append("manifest 缺少 productionEligibility 资格详情")
+            task = _clean(manifest.get("deliveryTask"))
+            requires_coord = bool(manifest.get("requiresCoordinateValidation")) or task == "smt_assembly"
+            if not task:
+                production_blockers.append("manifest 缺少 deliveryTask，无法确认交付任务类型")
+            if requires_coord and parsed_pkg_cpl is None:
+                production_blockers.append("SMT 贴片生产包缺少 02_贴片装配/CPL.csv，不能把必需坐标校验降级为不适用")
+            if cpl_rel or requires_coord:
+                if not isinstance(snap_val, dict):
+                    production_blockers.append("缺少 cplSnapshotValidation，无法确认坐标已验证")
+                elif snap_status == "FAILED":
+                    production_blockers.append(
+                        "CPL 与工程快照坐标一致性校验未通过（cplSnapshotValidation=FAILED）："
+                        + snapshot_validation_brief(snap_val)
+                    )
+                elif snap_status == "UNVERIFIED":
+                    production_blockers.append("正式生产包坐标校验为 UNVERIFIED（未完成验证），不得放行")
+                elif snap_status != "PASSED":
+                    production_blockers.append(f"正式生产包缺少 PASSED 坐标校验结果（当前 {snap_status or 'MISSING'}）")
+                else:
+                    if snap_val.get("checked") is not True:
+                        production_blockers.append("cplSnapshotValidation 声称 PASSED 但 checked 不为 true")
+                    try:
+                        compared = int(snap_val.get("compared") or 0)
+                        matched = int(snap_val.get("matched") or 0)
+                        mismatched = int(snap_val.get("mismatched") or 0)
+                        unverified = int(snap_val.get("unverifiedCount") or 0)
+                    except (TypeError, ValueError):
+                        compared = matched = mismatched = unverified = 0
+                    if compared <= 0:
+                        production_blockers.append("cplSnapshotValidation 声称 PASSED 但 compared=0（未实际比较任何位号）")
+                    if matched <= 0:
+                        production_blockers.append("cplSnapshotValidation 声称 PASSED 但 matched=0")
+                    if mismatched != 0 or unverified != 0:
+                        production_blockers.append(
+                            f"cplSnapshotValidation 声称 PASSED 但 mismatched={mismatched}/unverified={unverified}"
+                        )
+                    if matched + mismatched + unverified != compared:
+                        production_blockers.append(
+                            f"cplSnapshotValidation 计数不自洽：matched({matched})+mismatched({mismatched})+unverified({unverified}) != compared({compared})"
+                        )
+                    if parsed_pkg_cpl is not None and compared != len(actual_unique_refs):
+                        production_blockers.append(
+                            f"CPL 实际应比对 {len(actual_unique_refs)} 个贴装位号，但校验只比较了 {compared} 个（无合法排除时不得少比）"
+                        )
+            if cpl_rel:
+                declared_cpl_sha = _clean(manifest.get("cplSha256"))
+                if not declared_cpl_sha:
+                    production_blockers.append("manifest 缺少 cplSha256，无法确认包内 CPL 就是已验证的文件")
+                elif actual_cpl_sha256 and actual_cpl_sha256 != declared_cpl_sha:
+                    production_blockers.append(
+                        "包内 CPL 实际文件与验证记录不一致（cplSha256 不匹配），不能作为正式生产资料"
+                    )
+                if pkg_evidence:
+                    ev_cpl_sha = _clean(pkg_evidence.get("cplSha256"))
+                    if ev_cpl_sha != declared_cpl_sha:
+                        production_blockers.append("evidence.json 的 cplSha256 与 manifest 不一致")
+            if parsed_pkg_cpl is not None and isinstance(manifest.get("cplValidation"), dict):
+                if manifest["cplValidation"].get("ok") is not True:
+                    production_blockers.append("正式生产包 cplValidation.ok 不为 true")
+        else:
+            # 内部审计包：不要求可生产，但如实标记 productionEligible=false
+            if manifest.get("productionEligible") is True:
+                production_blockers.append("内部审计包不得声明 productionEligible=true")
 
         # 对外生产交付包脱敏校验：既看文件名，也看实际 JSON/CSV 内容
         if mode == "production":
@@ -1457,6 +1631,15 @@ def check_delivery_package(zip_path: str | Path) -> Dict[str, Any]:
                     errors.append(
                         f"对外生产交付包文本包含疑似价格/采购信息：{rel} -> {', '.join(hits[:5])}"
                     )
+        result["integrityOk"] = not errors
+        result["productionBlockers"] = list(production_blockers)
+        if production_blockers:
+            # 生产资格问题也并入 errors，保持 ok=False 的兼容语义；integrityOk 单独反映结构/哈希完整性
+            errors.extend(production_blockers)
+        result["productionEligible"] = bool(
+            mode == "production" and manifest.get("productionEligible") is True
+            and result["integrityOk"] and not production_blockers
+        )
         result["ok"] = not errors
         return result
 

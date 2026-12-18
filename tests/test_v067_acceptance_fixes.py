@@ -115,7 +115,7 @@ def test_real_eda_tsv_cell_units_preserved_to_package_manifest(tmp_path):
     assert parsed.rows[1].x == 0.0 and parsed.rows[1].y == 2.5
     assert all(r.x_unit == "mm" and r.y_unit == "mm" for r in parsed.rows)
 
-    data, manifest = build_delivery_zip({}, ITEMS, cpl=parsed)
+    data, manifest = build_delivery_zip({}, ITEMS, cpl=parsed, mode="internal")
     assert manifest["cplValidation"]["ok"] is True, manifest["cplValidation"]
     cpl_text = _read_zip_text(data, "02_贴片装配/CPL.csv")
     assert "Mid X (mm)" in cpl_text and "Mid Y (mm)" in cpl_text
@@ -140,7 +140,7 @@ def test_real_eda_tsv_cell_units_mil_and_inch_alias(tmp_path):
     assert parsed.x_unit == "mil" and parsed.y_unit == "mil"
     assert parsed.rows[0].x == 2390 and parsed.rows[0].y == -2435
     assert parsed.rows[1].x == 0 and parsed.rows[1].y == 12.5
-    data, manifest = build_delivery_zip({}, ITEMS[:2], cpl=parsed)
+    data, manifest = build_delivery_zip({}, ITEMS[:2], cpl=parsed, mode="internal")
     assert manifest["cplValidation"]["ok"] is True
     cpl_text = _read_zip_text(data, "02_贴片装配/CPL.csv")
     assert "Mid X (mil)" in cpl_text and "Mid Y (mil)" in cpl_text
@@ -202,14 +202,14 @@ def test_cpl_unitless_still_parsed_for_diagnostics_but_delivery_blocked(tmp_path
     assert plain.x_unit == "" and plain.y_unit == ""
     assert plain.rows[0].x == 1 and plain.rows[0].y == 2
     with pytest.raises(ValueError, match="坐标单位未确认"):
-        build_delivery_zip({}, ITEMS[:1], cpl=plain)
+        build_delivery_zip({}, ITEMS[:1], cpl=plain, mode="internal")
 
     # 正常包被篡改掉表头单位后，包检查必须仅凭 CPL 文件本身报出单位未确认
     mm = parse_cpl_bytes(
         b"Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\nR1,1,2,Top,0,0603\n",
         "cpl.csv",
     )
-    good, _ = build_delivery_zip({}, ITEMS[:1], cpl=mm)
+    good, _ = build_delivery_zip({}, ITEMS[:1], cpl=mm, mode="internal")
     out_path = tmp_path / "tampered_unitless.zip"
     with zipfile.ZipFile(io.BytesIO(good)) as src, zipfile.ZipFile(out_path, "w") as dst:
         for info in src.infolist():
@@ -268,7 +268,7 @@ def test_parameter_verification_invalidated_after_fix_undo_and_reusable_after_re
     assert old_vid not in json.dumps(pf_after_fix, ensure_ascii=False)
     assert _procurement_check(pf_after_fix)["details"].get("verificationId", "") == ""
 
-    pkg_fix, manifest_fix, _ = server.run_package_request({"mode": "production"})
+    pkg_fix, manifest_fix, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
     assert _read_zip_json(pkg_fix, "06_证据/verification.json").get("verificationId", "") == ""
     assert _read_zip_json(pkg_fix, "00_交付说明/检查状态.json")["procurement"]["verificationId"] == ""
     assert old_vid not in (manifest_fix.get("cplValidation") or {})
@@ -281,7 +281,8 @@ def test_parameter_verification_invalidated_after_fix_undo_and_reusable_after_re
     pf_after_undo = server.run_preflight_check({})
     assert old_vid not in json.dumps(pf_after_undo, ensure_ascii=False)
     assert _procurement_check(pf_after_undo)["details"].get("verificationId", "") == ""
-    pkg_undo, manifest_undo, _ = server.run_package_request({"mode": "production"})
+    # 第五轮 P0-02：撤销回原始“2 个”写法后预检为 BLOCKED，不能用正式生产包留档，改验内部审计包
+    pkg_undo, manifest_undo, _ = server.run_package_request({"mode": "internal"})
     assert _read_zip_json(pkg_undo, "06_证据/verification.json").get("verificationId", "") == ""
     assert _read_zip_json(pkg_undo, "00_交付说明/检查状态.json")["procurement"]["verificationId"] == ""
     assert old_vid not in json.dumps(manifest_undo, ensure_ascii=False)
@@ -295,7 +296,8 @@ def test_parameter_verification_invalidated_after_fix_undo_and_reusable_after_re
     assert server.latest_verification()["verificationId"] == new_vid
     pf_new = server.run_preflight_check({})
     assert _procurement_check(pf_new)["details"].get("verificationId", "") == new_vid
-    pkg_new, manifest_new, _ = server.run_package_request({"mode": "production"})
+    # 当前工作版本仍处于撤销后的原始状态（预检 BLOCKED），用内部包验证新核对结果可正常打包
+    pkg_new, manifest_new, _ = server.run_package_request({"mode": "internal"})
     assert _read_zip_json(pkg_new, "06_证据/verification.json").get("verificationId") == new_vid
     assert _read_zip_json(pkg_new, "00_交付说明/检查状态.json")["procurement"]["verificationId"] == new_vid
     assert old_vid not in json.dumps(manifest_new, ensure_ascii=False)

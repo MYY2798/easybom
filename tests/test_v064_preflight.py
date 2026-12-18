@@ -40,6 +40,14 @@ def _items(tmp_path: Path, text: str = BOM_TEXT):
     return load_bom(_write_bom(tmp_path, text))
 
 
+MM_BASIS = {
+    "system": "cartesian-2d", "frame": "board-absolute", "origin": "board-origin",
+    "yAxis": "up", "rotationUnit": "deg", "rotationDirection": "ccw",
+    "rotationConvention": "mod360", "layerConvention": "top-bottom",
+    "unit": "mm", "unitSource": "test-fixture-mm",
+}
+
+
 def _snapshot() -> dict:
     return {
         "projectName": "打样测试工程",
@@ -52,10 +60,10 @@ def _snapshot() -> dict:
                 {"designator": "R2", "value": "10k", "footprint": "0603"},
                 {"designator": "C1", "value": "100nF", "footprint": "0603"},
             ]}],
-            "pcb": {"name": "主板PCB", "components": [
-                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2},
-                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4},
-                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6},
+            "pcb": {"name": "主板PCB", "unit": "mm", "coordinate": dict(MM_BASIS), "components": [
+                {"designator": "R1", "footprint": "0603", "layer": "Top", "x": 1, "y": 2, "rotation": 0},
+                {"designator": "R2", "footprint": "0603", "layer": "Top", "x": 3, "y": 4, "rotation": 0},
+                {"designator": "C1", "footprint": "0603", "layer": "Top", "x": 5, "y": 6, "rotation": 0},
             ]},
         }],
     }
@@ -63,7 +71,7 @@ def _snapshot() -> dict:
 
 def _cpl():
     text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X(mm),Mid Y(mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n"
     )
     return parse_cpl_bytes(text.encode("utf-8"), "cpl.csv")
@@ -134,7 +142,10 @@ def test_smt_strict_batch_templates_require_sources(tmp_path):
     assert no_cpl["status"] == "INCOMPLETE"
     assert "consistency" in no_cpl["missingChecks"]
     assert _checks(no_cpl)["consistency"]["status"] == "missing"
-    with_cpl = preflight_bom(items, cpl=_cpl(), profile="smt")
+    # 第五轮 P0-02：SMT 贴片任务必须提供带可信坐标基准的快照；只有 CPL 不再算完整
+    with_cpl_no_snapshot = preflight_bom(items, cpl=_cpl(), profile="smt")
+    assert with_cpl_no_snapshot["status"] != "PASS"
+    with_cpl = preflight_bom(items, snapshot=_snapshot(), cpl=_cpl(), profile="smt")
     assert with_cpl["status"] == "PASS", with_cpl["summary"]
     assert _checks(with_cpl)["consistency"]["status"] == "passed"
 
@@ -150,7 +161,8 @@ def test_smt_strict_batch_templates_require_sources(tmp_path):
         supply=_supply_good(), profile="strict",
     )
     assert strict_ok["status"] == "PASS", strict_ok["summary"]
-    assert strict_ok["conclusion"]["completedRequired"] == strict_ok["conclusion"]["totalRequired"] == 5
+    # 第五轮新增 coordinate_validation 必需检查项，总数由 5 变为 6
+    assert strict_ok["conclusion"]["completedRequired"] == strict_ok["conclusion"]["totalRequired"] == 6
     chk = _checks(strict_ok)
     assert chk["procurement"]["status"] == "passed"
     assert chk["supply"]["status"] == "passed"
@@ -256,13 +268,16 @@ def test_cli_preflight_strict_and_report(tmp_path):
     bom = _write_bom(tmp_path)
     cpl = tmp_path / "cpl.csv"
     cpl.write_text(
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X(mm),Mid Y(mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,Top,0,0603\n",
         encoding="utf-8",
     )
+    snap_path = tmp_path / "snapshot.json"
+    snap_path.write_text(json.dumps(_snapshot(), ensure_ascii=False), encoding="utf-8")
     out_json = tmp_path / "pre.json"
     proc = subprocess.run(
         [sys.executable, "-m", "easybom", "preflight", str(bom), "--cpl", str(cpl),
+         "--snapshot", str(snap_path),
          "--profile", "smt", "--json", "--strict", "-o", str(out_json)],
         cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
     )
@@ -278,7 +293,7 @@ def test_cli_preflight_strict_and_report(tmp_path):
     assert proc2.returncode == 1, proc2.stderr
     data2 = json.loads(proc2.stdout)
     assert data2["status"] == "INCOMPLETE"
-    assert set(data2["missingChecks"]) == {"procurement", "consistency", "supply"}
+    assert set(data2["missingChecks"]) == {"procurement", "consistency", "coordinate_validation", "supply"}
 
 
 @pytest.fixture()
@@ -327,9 +342,11 @@ def test_server_preflight_endpoint_latest_and_isolation(base_url):
     assert excinfo.value.code == 404
 
     cpl_text = (
-        "Designator,Mid X,Mid Y,Layer,Rotation,Footprint\n"
+        "Designator,Mid X(mm),Mid Y(mm),Layer,Rotation,Footprint\n"
         "R1,1,2,Top,0,0603\nR2,3,4,Top,0,0603\nC1,5,6,161,0603\n"
     ).replace("C1,5,6,161,0603", "C1,5,6,Top,0,0603")
+    synced = _post_json(base_url + "/api/project/snapshot", {"snapshot": _snapshot()})
+    assert synced.get("ok", True) is True
     res = _post_json(base_url + "/api/preflight", {"profile": "smt", "cplText": cpl_text})
     assert res["ok"] is True
     assert res["status"] == "PASS"

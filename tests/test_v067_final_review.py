@@ -369,7 +369,8 @@ def test_explicit_other_project_verification_id_rejected_in_package():
 
     _audit(BOM, "pkg-b.csv", "PRJ-PKG-B")
     # 打包链路会先跑预检；若旧证据被静默复用，这里就会把 A 的 ID 写进交付包
-    data, manifest, _ = server.run_package_request({"mode": "production", "verificationId": vid_a})
+    # 原 BOM 的“2 个”数量写法预检为 BLOCKED，正式包按新政策被拒；改用内部审计包验证跨项目证据不泄漏
+    data, manifest, _ = server.run_package_request({"mode": "internal", "verificationId": vid_a})
     assert vid_a not in str(manifest.get("files") or "")
     import io
     import json

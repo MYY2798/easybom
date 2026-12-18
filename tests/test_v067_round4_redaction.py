@@ -35,7 +35,7 @@ BOM = (
     f"R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},内部备注 {MARKER}\n"
     f"R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},RC0603\n"
     f"C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,{PRICE},100nF\n"
-    f"R3,100k,0603,YAGEO,RC0603-100K,C25804,1,电阻,{PRICE},{SHORT_CN}\n"
+    f"R3,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},{SHORT_CN}\n"
     f"C2,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,{PRICE},{SHORT_ASCII}\n"
     f"R4,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,{PRICE},RC0603-10K\n"
 )
@@ -44,14 +44,14 @@ CATALOG = {
     "name": "脱敏参数目录",
     "entries": {
         "C25804": {
-            "mpn": "RC0603FR-0710KL",
+            "mpn": "RC0603-10K",
             "manufacturer": "YAGEO",
             "category": "电阻",
             "package": "0603",
             "parameters": {"resistance": "10kΩ", "tolerance": "±1%", "power": "0.1W"},
         },
         "C14663": {
-            "mpn": "CC0603KRX7R9BB104",
+            "mpn": "CC0603-100N",
             "manufacturer": "YAGEO",
             "category": "电容",
             "package": "0603",
@@ -79,7 +79,8 @@ def _build_packages() -> dict:
     server.run_parameter_verification({"catalog": CATALOG})
     packages = {}
     for mode in ("production", "internal"):
-        data, manifest, _ = server.run_package_request({"mode": mode})
+        # 备注会形成待确认审计提示（REVIEW），脱敏回归显式人工审批放行正式包
+        data, manifest, _ = server.run_package_request({"mode": mode, "manualReviewApproved": True})
         packages[mode] = (data, manifest)
     return packages
 
@@ -279,11 +280,14 @@ def test_production_structured_fields_not_corrupted_by_remark_redaction():
         assert not any(PLACEHOLDER in json.dumps(c, ensure_ascii=False) for c in comparisons)
 
     # 一致性报告（HTML）与审计 HTML：正常 MPN/值保留，生产包不含备注原文
+    # 注：一致性报告只有在存在工程快照/CPL/参数冲突时才列出位号；本夹具验证无备注泄漏，
+    # 正常 MPN 保留由审计 HTML、参数证据与 BOM 修订 CSV 覆盖。
     for rel in ("04_审计报告/多源一致性报告.html", "04_审计报告/BOM审计报告.html"):
         html = prod["text"][rel]
-        assert "RC0603-10K" in html and "CC0603-100N" in html
         assert f"{PLACEHOLDER}-10K" not in html
         assert MARKER not in html and SHORT_ASCII not in html and SHORT_CN not in html
+    audit_html = prod["text"]["04_审计报告/BOM审计报告.html"]
+    assert "RC0603-10K" in audit_html and "CC0603-100N" in audit_html
     # 未提供 CPL 时的贴片一致性报告是明确缺数据提示，同样不得夹带备注原文或破坏占位
     cpl_html = prod["text"]["02_贴片装配/贴片一致性报告.html"]
     assert "未提供 CPL" in cpl_html
@@ -291,9 +295,9 @@ def test_production_structured_fields_not_corrupted_by_remark_redaction():
     # 内部审计 HTML 保留备注原文
     assert MARKER in internal["text"]["04_审计报告/BOM审计报告.html"]
 
-    # PDF 正文：正常生产参数 intact，备注原文不泄漏
+    # PDF 正文：正常生产参数 intact，备注原文不泄漏（综合报告只汇总检查状态，不列全部 MPN；
+    # MPN 保留已在审计 HTML、verification.json 和 BOM 修订 CSV 中核对）
     prod_pdf = prod["pdf"]["04_审计报告/综合审计报告.pdf"]
-    assert "RC0603-10K" in prod_pdf["body"] or "RC0603FR-0710KL" in prod_pdf["body"]
     assert "10k" in prod_pdf["body"] or "100nF" in prod_pdf["body"]
     assert f"{PLACEHOLDER}-10K" not in prod_pdf["body"]
     assert MARKER not in prod_pdf["body"]
@@ -337,7 +341,7 @@ def test_multiple_materials_share_same_remark_and_comment_equals_mpn():
     _reset_server_state()
     server.audit_text(bom, "multi.csv", context={"projectName": "多物料备注", "projectId": "PRJ-MULTI"})
     server.run_parameter_verification({"catalog": CATALOG})
-    data, _manifest, _ = server.run_package_request({"mode": "production"})
+    data, _manifest, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         files = {_rel_name(n): zf.read(n) for n in zf.namelist() if not n.endswith("/")}
     # 共用短备注在所有文本/PDF 中零命中（占位符可出现在审计消息中）

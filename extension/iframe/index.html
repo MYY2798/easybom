@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EasyBOM · BOM 审计台</title>
 <style>
-  :root{--text:#1f2328;--muted:#6b7280;--line:#e5e7eb;--accent:#1668dc}
+  :root{--text:#1f2328;--muted:#6b7280;--line:#e5e7eb;--accent:#1668dc;--ok:#15803d;--bad:#b91c1c}
   *{box-sizing:border-box}
   body{margin:0;background:#f5f6f8;color:var(--text);
        font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
        display:flex;align-items:center;justify-content:center;min-height:100vh}
   .box{background:#fff;border:1px solid var(--line);border-radius:12px;
-       padding:26px 28px;max-width:620px;width:92%}
+       padding:26px 28px;max-width:660px;width:92%}
   h1{font-size:17px;margin:0 0 6px}
   p{color:var(--muted);margin:0 0 12px}
   code{font-family:ui-monospace,Consolas,monospace;background:#f3f4f6;
@@ -23,15 +23,22 @@
          font:inherit;cursor:pointer}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
   .tip{font-size:12.5px;color:var(--muted);margin-top:12px;line-height:1.7}
+  .portbox{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  input[type=number]{width:110px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit}
+  .status{font-size:12.5px;margin-top:8px;white-space:pre-wrap}
+  .status.ok{color:var(--ok)}
+  .status.bad{color:var(--bad)}
 </style>
 </head>
 <body>
 <div class="box" id="box">
   <h1 id="title">正在连接本地审计服务…</h1>
   <p id="sub">EasyBOM 的规则与 AI 逻辑跑在本机 Python 服务上，这个页面只是它的界面。</p>
+  <div id="connBadge" class="tip" style="display:none"></div>
 
   <div id="fail" style="display:none">
-    <p>没连上 <code>127.0.0.1:8787</code>（到 8791 都试过了）。在命令行里启动一次即可（窗口保持开着）：</p>
+    <p id="failMsg">没连上 <code>127.0.0.1:8787</code>（到 8791 都试过了）。在命令行里启动一次即可（窗口保持开着）：</p>
     <span class="cmd">easybom serve</span>
     <p>第一次用、还没装过命令的话：</p>
     <span class="cmd">python -m venv .venv
@@ -40,25 +47,71 @@ pip install -e .</span>
     <button class="primary" id="retry">重试连接</button>
     <div class="tip">工程数据只在本地流转：BOM 发给 127.0.0.1 的本地服务，不上传外网。</div>
   </div>
+
+  <div class="portbox" id="portbox">
+    <div class="row">
+      <label for="portInput">本地测试服务端口</label>
+      <input id="portInput" type="number" min="1" max="65535" step="1" placeholder="8787">
+      <button id="testPort">测试连接</button>
+      <button id="savePort" class="primary">保存并连接</button>
+      <button id="clearPort">恢复自动发现</button>
+    </div>
+    <div id="portStatus" class="status"></div>
+    <div class="tip">只允许本机 <code>127.0.0.1</code> 地址与 1–65535 端口；保存后只连接该端口，失败时不会静默回退到日常服务（8787–8791）。保存/切换端口会清掉本页旧缓存并重新加载审计台。</div>
+  </div>
 </div>
 
 <script>
-  /* 服务端从 8787 起最多试 5 个端口（8787 被占会自动换 8788-8791），
-     这里按同样顺序探一遍，探到哪个就在哪个上跑 */
-  var PORTS = [8787, 8788, 8789, 8790, 8791];
-  var SERVER = 'http://127.0.0.1:8787';
+  /* 默认仍自动发现 8787–8791；P1-05 支持显式保存本地测试端口，手动配置失败时绝不静默回退 */
+  var DEFAULT_PORTS = [8787, 8788, 8789, 8790, 8791];
+  var STORAGE_KEY = 'easybom.servicePort';
+  var SERVER = '';
   var tries = 0;
 
-  /*
-   * 为什么不直接 location.replace(SERVER)：
-   * 实测 EDA 的扩展 iframe 不允许把 frame 导航到 http:// 地址，会落到
-   * chrome-error://chromewebdata。所以改成「取回页面 HTML，在本 frame 里重写文档」。
-   *
-   * 重写时必须插入 <base href="127.0.0.1:端口/">：审计台里的 /api/... 都是相对地址，
-   * 不注入 base 就会打到扩展自身 origin，全部 404。
-   */
-  async function tryPort(base){
+  function getSavedPort(){
     try{
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if(!raw) return 0;
+      var p = parseInt(raw, 10);
+      return (p >= 1 && p <= 65535) ? p : 0;
+    }catch(e){ return 0; }
+  }
+  function savePort(port){ try{ window.localStorage.setItem(STORAGE_KEY, String(port)); }catch(e){} }
+  function clearSavedPort(){ try{ window.localStorage.removeItem(STORAGE_KEY); }catch(e){} }
+
+  function validPort(v){
+    var p = parseInt(String(v || '').trim(), 10);
+    if(!/^\d+$/.test(String(v || '').trim())) return 0;
+    return (p >= 1 && p <= 65535) ? p : 0;
+  }
+  function localBase(port){ return 'http://127.0.0.1:' + port; }
+
+  async function fetchHealth(base){
+    var c = new AbortController();
+    var t = setTimeout(function(){ c.abort(); }, 2500);
+    try{
+      var r = await fetch(base + '/api/health', {cache:'no-store', signal: c.signal});
+      clearTimeout(t);
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      var h = await r.json();
+      if(!(h && (h.product === 'EasyBOM' || h.application === 'EasyBOM'))) throw new Error('该端口不是 EasyBOM 服务');
+      return h;
+    }catch(e){
+      clearTimeout(t);
+      throw e;
+    }
+  }
+
+  function showStatus(text, cls){
+    var el = document.getElementById('portStatus');
+    if(!el) return;
+    el.textContent = text || '';
+    el.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  async function tryPort(base, health){
+    try{
+      if(!health) health = await fetchHealth(base);
       var c = new AbortController();
       var t = setTimeout(function(){ c.abort(); }, 2500);
       var r = await fetch(base + '/?embed=1', {cache:'no-store', signal: c.signal});
@@ -66,6 +119,8 @@ pip install -e .</span>
       if(!r.ok) throw new Error('HTTP ' + r.status);
       var html = await r.text();
       html = html.replace(/<head([^>]*)>/i, '<head$1><base href="' + base + '/">');
+      // 切换服务：清当前 iframe 旧缓存/会话 UI 状态
+      try{ window.sessionStorage.clear(); }catch(e){}
       document.open();
       document.write(html);
       document.close();
@@ -78,25 +133,88 @@ pip install -e .</span>
 
   async function load(){
     tries++;
-    for(var i = 0; i < PORTS.length; i++){
-      if(await tryPort('http://127.0.0.1:' + PORTS[i])) return true;
+    var saved = getSavedPort();
+    if(saved){
+      // 手动保存的测试端口：只连它；失败明确提示，绝不静默回退日常服务
+      var base = localBase(saved);
+      showStatus('正在连接已保存的本地测试端口 127.0.0.1:' + saved + ' …');
+      try{
+        var h = await fetchHealth(base);
+        if(await tryPort(base, h)) return true;
+        showStatus('端口 127.0.0.1:' + saved + ' 健康检查成功但页面加载失败；不会自动回退到日常服务。', 'bad');
+      }catch(e){
+        showStatus('已保存的测试端口 127.0.0.1:' + saved + ' 连接失败（' + (e && e.message ? e.message : e) + '）；不会静默回退到 8787–8791 日常服务。请启动该端口服务或点击“恢复自动发现”。', 'bad');
+      }
+      return false;
+    }
+    for(var i = 0; i < DEFAULT_PORTS.length; i++){
+      var b = localBase(DEFAULT_PORTS[i]);
+      try{
+        var health = await fetchHealth(b);
+        if(await tryPort(b, health)) return true;
+      }catch(e){ /* 自动发现顺序尝试 */ }
     }
     return false;
   }
 
   document.getElementById('retry').onclick = async function(){
     document.getElementById('retry').textContent = '正在重试…';
+    document.getElementById('portStatus').textContent = '';
     if(!(await load())){
       document.getElementById('retry').textContent = '还是连不上，重试连接';
     }
   };
 
+  document.getElementById('testPort').onclick = async function(){
+    var p = validPort(document.getElementById('portInput').value);
+    if(!p){ showStatus('端口必须是 1–65535 的整数', 'bad'); return; }
+    showStatus('正在测试 127.0.0.1:' + p + ' …');
+    try{
+      var h = await fetchHealth(localBase(p));
+      showStatus('连接成功：127.0.0.1:' + p + ' · ' + (h.product || h.application || 'EasyBOM') +
+        ' ' + (h.displayVersion || ('v' + (h.version || '?'))) +
+        ' · 构建 ' + (h.gitCommit || '未知') + ' · 快照 schema ' + (h.snapshotSchemaVersion || '?'), 'ok');
+    }catch(e){
+      showStatus('连接失败：127.0.0.1:' + p + '（' + (e && e.message ? e.message : e) + '）。不会回退日常服务。', 'bad');
+    }
+  };
+
+  document.getElementById('savePort').onclick = async function(){
+    var p = validPort(document.getElementById('portInput').value);
+    if(!p){ showStatus('端口必须是 1–65535 的整数', 'bad'); return; }
+    try{
+      var h = await fetchHealth(localBase(p));
+      savePort(p);
+      showStatus('已保存端口 ' + p + '，正在切换…', 'ok');
+      if(await tryPort(localBase(p), h)) return;
+      showStatus('已保存端口 ' + p + '，但页面加载失败；不会回退日常服务。', 'bad');
+    }catch(e){
+      // 测试失败不保存为默认，避免把日常服务锁死
+      showStatus('测试连接失败，未保存：' + (e && e.message ? e.message : e), 'bad');
+    }
+  };
+
+  document.getElementById('clearPort').onclick = function(){
+    clearSavedPort();
+    showStatus('已清除手动端口，恢复自动发现（8787–8791）；正在重新加载…', 'ok');
+    setTimeout(function(){ load(); }, 150);
+  };
+
   (async function(){
+    var saved = getSavedPort();
+    if(saved){
+      var inp = document.getElementById('portInput');
+      if(inp) inp.value = String(saved);
+    }
     if(await load()) return;
-    document.getElementById('title').textContent = '未启动本地审计服务';
+    document.getElementById('title').textContent = saved ? '已保存的测试服务未连接' : '未启动本地审计服务';
     document.getElementById('sub').style.display = 'none';
-    document.getElementById('fail').style.display = 'block';
-    // 服务可能刚启动：自动再试几轮，省得用户以为必须手点
+    document.getElementById('fail').style.display = saved ? 'none' : 'block';
+    if(saved){
+      showStatus('已保存的本地测试端口 127.0.0.1:' + saved + ' 连不上；不会自动回退日常服务，请重试或恢复自动发现。', 'bad');
+      return; // 手动配置模式不做静默周期重试
+    }
+    // 默认自动发现模式下服务可能刚启动：自动再试几轮，省得用户以为必须手点
     var timer = setInterval(async function(){
       if(tries > 6){ clearInterval(timer); return; }
       if(await load()) clearInterval(timer);

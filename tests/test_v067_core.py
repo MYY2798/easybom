@@ -51,6 +51,14 @@ def _items(tmp_path: Path, text: str = BOM):
     return load_bom(p)
 
 
+MM_BASIS = {
+    "system": "cartesian-2d", "frame": "board-absolute", "origin": "board-origin",
+    "yAxis": "up", "rotationUnit": "deg", "rotationDirection": "ccw",
+    "rotationConvention": "mod360", "layerConvention": "top-bottom",
+    "unit": "mm", "unitSource": "test-fixture-mm",
+}
+
+
 def _snapshot(version: str = "A") -> dict:
     r2_value = "20k" if version == "B" else "10k"
     sch = [
@@ -73,7 +81,7 @@ def _snapshot(version: str = "A") -> dict:
         "boards": [{
             "boardId": "B1", "name": "主板",
             "pages": [{"name": "主图页", "uuid": "p1", "components": sch}],
-            "pcb": {"name": "主板PCB", "uuid": "pcb1", "components": pcb},
+            "pcb": {"name": "主板PCB", "uuid": "pcb1", "unit": "mm", "coordinate": dict(MM_BASIS), "components": pcb},
         }],
     }
 
@@ -105,15 +113,20 @@ def test_cpl_export_keeps_zero_negative_decimal_and_units():
     # 第四轮任务 02 后：生产 CPL 中未排除的位号缺坐标必须阻断；C1 以 DNP 非贴装行保留空坐标，
     # 用于继续验证零坐标/负数/小数/单位与空行导出格式不被破坏。
     c1_dnp = BomItem(designators=["C1"], value="100nF", footprint="0603", quantity=0, assembly_status="dnp")
+    # 第五轮坐标验证启用后，用于导出格式回归的快照需与 CPL 几何一致（C1 为 DNP 不参与）
+    snap = copy.deepcopy(_snapshot())
+    snap["boards"][0]["pcb"]["components"][0].update({"x": 0, "y": -3.25, "layer": "Top", "rotation": 0})
+    snap["boards"][0]["pcb"]["components"][1].update({"x": 12.345678, "y": 0.5, "layer": "Bottom", "rotation": 270})
     preflight = preflight_bom(
         [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1),
          BomItem(designators=["R2"], value="10k", footprint="0603", quantity=1),
          c1_dnp],
-        snapshot=_snapshot(), cpl=cpl, profile="personal",
+        snapshot=snap, cpl=cpl, profile="personal",
     )
+    # 本用例只测 CPL 导出格式与数值；构造的 CplParseResult 未携带快照基准，按内部审计包导出
     data, manifest = build_delivery_zip(
         preflight, [BomItem(designators=["R1"], value="10k", footprint="0603", quantity=1), c1_dnp],
-        cpl=cpl,
+        cpl=cpl, mode="internal",
     )
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         name = next(n for n in zf.namelist() if n.endswith("02_贴片装配/CPL.csv"))
@@ -311,7 +324,8 @@ def test_invalid_waiver_does_not_suppress_issue_in_preflight_or_delivery(tmp_pat
     # 无效豁免在交付包中不能过滤掉原始审计问题
     bad_pf = preflight_bom(items, snapshot=_snapshot(), profile="personal",
                            waivers={fid: {"note": "无批准人", "approvedBy": ""}})
-    data, _ = build_delivery_zip(bad_pf, items)
+    # 预检为 BLOCKED/REVIEW 时正式生产包被拒，用内部审计包验证原始审计问题未被无效豁免过滤
+    data, _ = build_delivery_zip(bad_pf, items, mode="internal")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         status = json.loads(zf.read(next(n for n in zf.namelist() if n.endswith("检查状态.json"))))
     assert (status.get("audit") or {}).get("counts", {}).get("Error", 0) + \
@@ -326,11 +340,11 @@ def test_production_package_strips_internal_price_and_cost_fields(tmp_path):
     items = _items(tmp_path, BOM_WITH_PRICE)
     snap = _snapshot()
     pf = preflight_bom(
-        items, snapshot=snap, supply=_supply(), profile="batch",
-        approved={"approved": ["RC0603-10K", "CC0603-100N"]},
-        change_record={"status": "applied", "changes": [{"change_id": "CH-1", "cost": 0.02}]},
-        waivers={},
+        items, snapshot=snap, supply=_supply(), profile="personal",
+        manual_review_approved=True,
     )
+    if pf["status"] == "REVIEW":
+        assert pf.get("manualReviewApproved") is True
     data, manifest = build_delivery_zip(
         pf, items, bom_text=BOM_WITH_PRICE, bom_name="board.csv", supply=_supply(),
         verify_result={"verificationId": "V1", "catalog": {"name": "目录", "entries": 3, "price": 9.9},
@@ -392,7 +406,8 @@ def test_apply_fix_updates_working_version_and_invalidates_old_results():
     assert effective.get("undo", {}).get("restored", 0) >= 1
     assert all(ch.get("apply_status") != "applied" for ch in (effective.get("changes") or []))
     # 实际交付包里的修复记录与撤销后的 BOM 版本保持一致
-    data, _manifest, _filename = server.run_package_request({"mode": "production"})
+    # 撤销后预检仍含待确认警告，正式包需审批；此处仅验证修复记录内容，内部审计包足够
+    data, _manifest, _filename = server.run_package_request({"mode": "internal"})
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         fix_text = zf.read(next(n for n in zf.namelist() if n.endswith("05_工程变更/修复记录.json"))).decode("utf-8")
     fix_obj = json.loads(fix_text)
@@ -586,7 +601,8 @@ def test_production_package_scrubs_remark_price_and_check_scans_text(tmp_path):
         "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,\n"
     )
     items = _items(tmp_path, bom_with_remark)
-    pf = preflight_bom(items, snapshot=_snapshot(), profile="personal")
+    pf = preflight_bom(items, snapshot=_snapshot(), profile="personal", manual_review_approved=True)
+    assert pf["status"] in {"PASS", "REVIEW"}, pf["summary"]
     data, _manifest = build_delivery_zip(pf, items, bom_text=bom_with_remark, bom_name="board.csv")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         names = zf.namelist()

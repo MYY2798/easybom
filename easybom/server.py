@@ -101,6 +101,7 @@ from .consistency import (
 )
 from .cpl import _packages_compatible
 from .preflight import PREFLIGHT_PROFILES, preflight_bom, preflight_markdown
+from .eda_basis import EDA_SNAPSHOT_SCHEMA_VERSION
 
 # 只允许这几种后缀写临时文件；其余一律当 CSV 处理，避免路径注入。
 _ALLOWED_SUFFIX = {".csv", ".xlsx", ".xls", ".txt", ".tsv"}
@@ -131,6 +132,57 @@ _VERIFY_SEQ = 0
 
 def _session_key(name: str) -> str:
     return (name or "当前工程").strip() or "当前工程"
+
+
+# ---------------------------------------------------------------------------
+# v0.6.7 第五轮 P2-01：非敏感构建信息（供页面显示连接地址/构建版本，不暴露路径/环境变量）
+# ---------------------------------------------------------------------------
+TARGET_VERSION = "0.6.7"
+BUILD_TYPE = "dev"
+
+
+def _git_commit_short() -> str:
+    """本地读取当前仓库 HEAD 短 SHA；读不到返回空串（不抛错、不暴露路径）。"""
+    try:
+        root = Path(__file__).resolve().parents[1]
+        git_dir = root / ".git"
+        if git_dir.is_file():
+            text = git_dir.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return ""
+            git_dir = (root / text.split(":", 1)[1].strip()).resolve()
+        head_file = git_dir / "HEAD"
+        if not head_file.exists():
+            return ""
+        head = head_file.read_text(encoding="utf-8").strip()
+        if head.startswith("ref:"):
+            ref = head.split(" ", 1)[1].strip()
+            ref_file = git_dir / ref
+            if ref_file.exists():
+                return ref_file.read_text(encoding="utf-8").strip()[:12]
+            packed = git_dir / "packed-refs"
+            if packed.exists():
+                for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    parts = line.strip().split(" ")
+                    if len(parts) == 2 and parts[1] == ref:
+                        return parts[0][:12]
+            return ""
+        return head[:12] if len(head) >= 7 else ""
+    except Exception:
+        return ""
+
+
+def build_info() -> Dict[str, Any]:
+    return {
+        "product": "EasyBOM",
+        "version": __version__,
+        "targetVersion": TARGET_VERSION,
+        "displayVersion": f"v{TARGET_VERSION}-{BUILD_TYPE}",
+        "buildType": BUILD_TYPE,
+        "gitCommit": _git_commit_short(),
+        "apiVersion": 1,
+        "snapshotSchemaVersion": EDA_SNAPSHOT_SCHEMA_VERSION,
+    }
 
 
 def _active_entry() -> Optional[Dict[str, Any]]:
@@ -248,6 +300,8 @@ def _store_session(name: str, items: List[BomItem], issues: List[AuditIssue],
             "consistencyResult": None,
             # v0.6.4：打样前一键检查结果（按审计会话隔离）
             "preflightResult": None,
+            # v0.6.7 第五轮 P0-03：单一活动 CPL 状态（pickCpl / consCpl / 预检 / 打包共用）
+            "activeCpl": None,
         }
         _SESSIONS[key] = entry
         _AUDIT_SESSIONS[audit_id] = entry
@@ -392,10 +446,14 @@ def _invalidate_entry_verification(entry: Optional[Dict[str, Any]]) -> None:
     old_vid = str(entry.get("lastVerificationId") or "")
     if old_vid:
         with _LOCK:
-            _VERIFY_RESULTS.pop(old_vid, None)
-            for skey, sval in list(_VERIFY_LATEST.items()):
-                if sval == old_vid:
-                    _VERIFY_LATEST.pop(skey, None)
+            old_result = _VERIFY_RESULTS.get(old_vid)
+            # 只删除确实属于当前审计会话的结果，避免误删其他会话仍引用的核对证据
+            if old_result is None or _verification_belongs_to_session(old_result, entry) \
+                    or str(old_result.get("sessionAuditId") or "") == str(entry.get("auditId") or ""):
+                _VERIFY_RESULTS.pop(old_vid, None)
+                for skey, sval in list(_VERIFY_LATEST.items()):
+                    if sval == old_vid:
+                        _VERIFY_LATEST.pop(skey, None)
     entry["lastVerificationId"] = ""
     entry["verificationInvalidated"] = True
     entry["parameterVerificationStale"] = True
@@ -443,6 +501,145 @@ def _latest_verification_for(entry: Optional[Dict[str, Any]], scope: str) -> Opt
         return _VERIFY_RESULTS.get(vid) if vid else None
 
 
+def _active_cpl_public(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """返回可放入 JSON 响应的 activeCpl 摘要（不含原始文件字节）。"""
+    ac = (entry or {}).get("activeCpl") if isinstance(entry, dict) else None
+    if not isinstance(ac, dict):
+        return {}
+    return {k: v for k, v in ac.items() if k not in {"bytes", "_bytes"}}
+
+
+def _invalidate_active_cpl(entry: Optional[Dict[str, Any]], reason: str) -> None:
+    """把当前会话的活动 CPL 通过状态标记为 stale（不删除文件本身，重检时重新验证）。"""
+    if not isinstance(entry, dict):
+        return
+    ac = entry.get("activeCpl")
+    if not isinstance(ac, dict):
+        return
+    ac["stale"] = True
+    ac["staleReason"] = str(reason or "文件或工程状态已变化，请重新检查")
+    ac["validationStatus"] = "STALE"
+    ac["passed"] = False
+
+
+def _active_cpl_for_entry(entry: Optional[Dict[str, Any]], snapshot: Optional[Dict[str, Any]] = None,
+                          *, require_current: bool = True) -> Optional[Dict[str, Any]]:
+    """取当前会话仍绑定同一工作版本+同一 PCB 快照+同一工程的有效 activeCpl；失效则返回 None。"""
+    if not isinstance(entry, dict):
+        return None
+    ac = entry.get("activeCpl")
+    if not isinstance(ac, dict):
+        return None
+    if ac.get("stale") is True:
+        return None
+    if str(ac.get("workingBomVersionId") or "") != _entry_version_id(entry):
+        _invalidate_active_cpl(entry, "BOM 工作版本已变化，请重新验证贴片坐标")
+        return None
+    snap = snapshot if isinstance(snapshot, dict) and snapshot else (entry.get("projectSnapshot") or {})
+    snap = normalize_snapshot(snap) if isinstance(snap, dict) and snap.get("boards") is not None else {}
+    snap_digest = str(snap.get("digest") or "")
+    if require_current and snap_digest and str(ac.get("pcbGeometryHash") or "") != snap_digest:
+        _invalidate_active_cpl(entry, "PCB 工程快照已变化，请重新验证贴片坐标")
+        return None
+    return ac
+
+
+def _store_active_cpl(entry: Dict[str, Any], *, data: bytes, name: str,
+                      parsed_cpl: Any, snapshot: Optional[Dict[str, Any]],
+                      result_json: Optional[Dict[str, Any]] = None,
+                      snapshot_validation: Optional[Dict[str, Any]] = None,
+                      preserve_results: Optional[set] = None) -> Dict[str, Any]:
+    """把一次 /api/cpl-check 或预检中的 CPL 验证结果存为当前会话唯一活动 CPL。
+
+    P0-03/T06：更换活动 CPL 时，与旧 CPL 绑定的预检/一致性缓存必须立即失效；
+    仅当调用方刚算出并写入对应结果时，才通过 preserve_results 保留该结果本身。
+    """
+    snap = normalize_snapshot(snapshot) if isinstance(snapshot, dict) and snapshot.get("boards") is not None else {}
+    sv = snapshot_validation if isinstance(snapshot_validation, dict) else {}
+    boards = [b for b in (snap.get("boards") or [])
+              if isinstance(b, dict) and isinstance(b.get("pcb"), dict) and (b["pcb"].get("components") or [])]
+    board_id = pcb_uuid = ""
+    if len(boards) == 1:
+        board_id = str(boards[0].get("boardId") or "")
+        pcb_uuid = str((boards[0].get("pcb") or {}).get("uuid") or "")
+    items = list(entry.get("items") or [])
+    non_smt_refs = sorted({
+        str(ref).upper() for it in items
+        for ref in (getattr(it, "designators", None) or [])
+        if str(getattr(it, "assembly_status", "") or "").lower() in {"dnp", "optional"} or
+        (getattr(it, "quantity", None) == 0)
+    })
+    assembly_policy_hash = hashlib.sha256(json.dumps({
+        "nonSmtRefs": non_smt_refs,
+        "items": _items_content_hash(items),
+    }, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    ac = {
+        "fileName": str(name or "cpl.csv"),
+        "sourceHash": hashlib.sha256(data).hexdigest()[:16],
+        "cplSourceHash": hashlib.sha256(data).hexdigest()[:16],
+        "bytes": bytes(data),
+        "rows": len(getattr(parsed_cpl, "rows", []) or []),
+        "xUnit": str(getattr(parsed_cpl, "x_unit", "") or ""),
+        "yUnit": str(getattr(parsed_cpl, "y_unit", "") or ""),
+        "projectId": str(snap.get("projectId") or (entry.get("projectSnapshot") or {}).get("projectId") or ""),
+        "auditId": str(entry.get("auditId") or ""),
+        "boardId": board_id,
+        "pcbUuid": pcb_uuid,
+        "workingBomVersionId": _entry_version_id(entry),
+        "workingVersionId": _entry_version_id(entry),
+        "pcbGeometryHash": str(snap.get("digest") or ""),
+        "snapshotDigest": str(snap.get("digest") or ""),
+        "assemblyPolicyHash": assembly_policy_hash,
+        "validationStatus": str(sv.get("status") or "UNVERIFIED").upper(),
+        "checked": bool(sv.get("checked")),
+        "compared": int(sv.get("compared") or 0),
+        "matched": int(sv.get("matched") or 0),
+        "mismatched": int(sv.get("mismatched") or 0),
+        "unverifiedCount": int(sv.get("unverifiedCount") or 0),
+        "reason": str(sv.get("reason") or ""),
+        "issues": list(sv.get("issues") or [])[:20],
+        "bomCplOk": bool((result_json or {}).get("ok", True)),
+        "bomCplCounts": dict((result_json or {}).get("counts") or {}),
+        "stale": False,
+        "staleReason": "",
+        "validatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    entry["activeCpl"] = ac
+    # 旧 CPL 关联的缓存结果不能继续被 latest API/打包入口复用
+    preserved = preserve_results or set()
+    if "preflightResult" not in preserved:
+        entry["preflightResult"] = None
+    if "consistencyResult" not in preserved:
+        entry["consistencyResult"] = None
+    return ac
+
+
+def _parse_request_cpl(req: Dict[str, Any]) -> Tuple[Optional[Any], bytes, str]:
+    """解析请求里显式携带的 CPL（base64 或文本）；没有则返回 (None, b'', '')。"""
+    from .cpl import parse_cpl
+
+    cpl_name = str(req.get("cplName") or "cpl.csv")
+    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
+    if isinstance(cpl_b64, str) and cpl_b64:
+        try:
+            data = base64.b64decode(cpl_b64)
+        except Exception as exc:
+            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
+        if not data:
+            raise ValueError("坐标文件内容为空")
+        return parse_cpl_bytes(data, cpl_name), data, cpl_name
+    if isinstance(req.get("cplText"), str) and req["cplText"].strip():
+        data = req["cplText"].encode("utf-8")
+        suffix = Path(cpl_name).suffix.lower()
+        if suffix not in _ALLOWED_SUFFIX:
+            suffix = ".csv"
+        with tempfile.TemporaryDirectory(prefix="easybom-req-cpl-") as tmp:
+            cpl_path = Path(tmp) / ("cpl" + suffix)
+            cpl_path.write_bytes(data)
+            return parse_cpl(cpl_path, source_name=cpl_name), data, cpl_name
+    return None, b"", ""
+
+
 def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind: str, *,
                          source: str = "", record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """切换当前工作版本，同时保留原始版本并使旧衍生结果失效。"""
@@ -470,6 +667,8 @@ def _set_working_version(entry: Dict[str, Any], items: Any, csv_text: str, kind:
     # 使当前会话关联的旧参数核对结果不可再通过 latest / 预检 / 交付包取回。
     # 绑定工作版本 ID 并清理 lastVerificationId，避免“数量写法修复后来源哈希不变”时被复用。
     _invalidate_entry_verification(entry)
+    # P0-03：工作 BOM 版本变化后，基于旧 BOM 装配范围/排除位号得到的 CPL 通过状态立即失效
+    _invalidate_active_cpl(entry, "BOM 工作版本已变化（自动修复/撤销/重新导入），请重新上传并验证 CPL 坐标")
     return meta
 
 
@@ -576,6 +775,10 @@ def _sync_snapshot_for_entry(entry: Dict[str, Any], raw_snapshot: Any,
                              *, source: str = "eda_page") -> Dict[str, Any]:
     """把页面/CLI 采集的工程快照同步到当前审计会话，并比较是否发生工程修改。"""
     snapshot = normalize_snapshot(raw_snapshot, source=source)
+    old_snapshot = entry.get("projectSnapshot") if isinstance(entry.get("projectSnapshot"), dict) else {}
+    if old_snapshot and old_snapshot.get("digest") and old_snapshot.get("digest") != snapshot.get("digest"):
+        # P0-03：PCB 快照/坐标基准变化后，旧 CPL 通过状态立即失效，必须重新验证
+        _invalidate_active_cpl(entry, "PCB 工程快照/布局已变化，请重新验证贴片坐标")
     items = list(entry.get("items") or [])
     latest_index = build_instance_index(items, snapshot)
     audited_snapshot = entry.get("auditedSnapshot") or entry.get("projectSnapshot") or {}
@@ -640,6 +843,8 @@ def sync_project_snapshot(req: Dict[str, Any]) -> Dict[str, Any]:
         "stale": bool(entry.get("stale")),
         "instanceSummary": (entry.get("instanceIndex") or {}).get("summary") or {},
         "issueStatuses": entry.get("issueStatuses") or {},
+        "activeCpl": _active_cpl_public(entry),
+        "cplInvalidated": bool((entry.get("activeCpl") or {}).get("stale")) if isinstance(entry.get("activeCpl"), dict) else False,
     }
 
 
@@ -1041,23 +1246,19 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
         pcb_export = {"name": str(req.get("pcbName") or "PCB 导出"),
                       "source": "pcb_export", "components": list(req["pcbRows"])}
 
-    parsed_cpl = None
-    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
-    if isinstance(cpl_b64, str) and cpl_b64:
-        try:
-            cpl_data = base64.b64decode(cpl_b64)
-        except Exception as exc:
-            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
-        parsed_cpl = parse_cpl_bytes(cpl_data, str(req.get("cplName") or "cpl.csv"))
-    elif isinstance(req.get("cplText"), str) and req["cplText"].strip():
-        suffix = Path(str(req.get("cplName") or "cpl.csv")).suffix.lower()
-        if suffix not in _ALLOWED_SUFFIX:
-            suffix = ".csv"
-        with tempfile.TemporaryDirectory(prefix="easybom-cons-cpl-") as tmp:
-            cpl_path = Path(tmp) / ("cpl" + suffix)
-            cpl_path.write_text(req["cplText"], encoding="utf-8")
-            from .cpl import parse_cpl
-            parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+    # P0-03：显式请求 CPL 优先；未携带时复用当前会话唯一 activeCpl（绑定当前 BOM/快照才有效）
+    parsed_cpl, req_cpl_bytes, cpl_name = _parse_request_cpl(req)
+    cpl_bytes_used, cpl_name_used = req_cpl_bytes, cpl_name
+    if parsed_cpl is None:
+        ac = _active_cpl_for_entry(entry, snapshot)
+        if ac and isinstance(ac.get("bytes"), (bytes, bytearray)):
+            try:
+                parsed_cpl = parse_cpl_bytes(bytes(ac["bytes"]), str(ac.get("fileName") or "cpl.csv"))
+                cpl_bytes_used = bytes(ac["bytes"])
+                cpl_name_used = str(ac.get("fileName") or "cpl.csv")
+            except Exception:
+                parsed_cpl = None
+                _invalidate_active_cpl(entry, "活动 CPL 解析缓存失效，请重新上传/检查")
 
     verify_result: Optional[Dict[str, Any]] = None
     # 请求内现场计算的结果天然对应当前 items；只有从存储复用的结果才需要判定是否过期
@@ -1134,6 +1335,14 @@ def run_consistency_check(req: Dict[str, Any]) -> Dict[str, Any]:
             basis_ok, basis_reason = _basis_still_current(basis_ctx)
             if basis_ok:
                 entry["consistencyResult"] = result
+                if parsed_cpl is not None and cpl_bytes_used:
+                    # 预检/一致性现场验证过的 CPL 同步登记为活动 CPL，旧通过结果已因绑定失效
+                    _store_active_cpl(
+                        entry, data=cpl_bytes_used, name=cpl_name_used or "cpl.csv",
+                        parsed_cpl=parsed_cpl, snapshot=snapshot,
+                        snapshot_validation=result.get("cplSnapshotValidation") or {},
+                        preserve_results={"consistencyResult"},
+                    )
             else:
                 result["staleDuringCheck"] = True
                 result["staleDuringCheckReason"] = basis_reason
@@ -1199,23 +1408,26 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         pcb_export = {"name": str(req.get("pcbName") or "PCB 导出"),
                       "source": "pcb_export", "components": list(req["pcbRows"])}
 
-    parsed_cpl = None
-    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
-    if isinstance(cpl_b64, str) and cpl_b64:
-        try:
-            cpl_data = base64.b64decode(cpl_b64)
-        except Exception as exc:
-            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
-        parsed_cpl = parse_cpl_bytes(cpl_data, str(req.get("cplName") or "cpl.csv"))
-    elif isinstance(req.get("cplText"), str) and req["cplText"].strip():
-        suffix = Path(str(req.get("cplName") or "cpl.csv")).suffix.lower()
-        if suffix not in _ALLOWED_SUFFIX:
-            suffix = ".csv"
-        with tempfile.TemporaryDirectory(prefix="easybom-pre-cpl-") as tmp:
-            cpl_path = Path(tmp) / ("cpl" + suffix)
-            cpl_path.write_text(req["cplText"], encoding="utf-8")
-            from .cpl import parse_cpl
-            parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+    # P0-03：预检请求 CPL 优先；否则复用当前会话唯一 activeCpl（必须绑定当前 BOM/快照）
+    parsed_cpl, req_cpl_bytes, cpl_name = _parse_request_cpl(req)
+    cpl_bytes_used, cpl_name_used = req_cpl_bytes, cpl_name
+    cpl_source = "request" if parsed_cpl is not None else ""
+    if parsed_cpl is None:
+        ac = _active_cpl_for_entry(entry, snapshot)
+        if ac and isinstance(ac.get("bytes"), (bytes, bytearray)):
+            try:
+                parsed_cpl = parse_cpl_bytes(bytes(ac["bytes"]), str(ac.get("fileName") or "cpl.csv"))
+                cpl_bytes_used = bytes(ac["bytes"])
+                cpl_name_used = str(ac.get("fileName") or "cpl.csv")
+                cpl_source = "activeCpl"
+            except Exception:
+                parsed_cpl = None
+                _invalidate_active_cpl(entry, "活动 CPL 解析缓存失效，请重新上传/检查")
+    if parsed_cpl is None and isinstance(req.get("cplCleared"), bool) and req.get("cplCleared"):
+        # 显式清空活动 CPL：仅清除本会话引用，不静默退回旧缓存
+        if isinstance(entry, dict):
+            entry["activeCpl"] = None
+        cpl_source = "cleared"
 
     # 参数核对：优先使用本次请求携带的目录；否则按显式 verificationId 或当前标签页最近一次核对复用
     verify_result: Optional[Dict[str, Any]] = None
@@ -1324,6 +1536,9 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             or entry_waiver_ctx.get("scope") or ""
         ),
     }
+    delivery_task = str(req.get("deliveryTask") or req.get("delivery_task") or "").strip()
+    assembly_scope = str(req.get("assemblyScope") or req.get("assembly_scope") or "").strip()
+    manual_review_approved = bool(req.get("manualReviewApproved") or req.get("manual_review_approved"))
     result = preflight_bom(
         items,
         snapshot=snapshot,
@@ -1343,6 +1558,9 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
         waivers=waivers,
         waiver_context=waiver_ctx,
         project_stale=project_stale,
+        delivery_task=delivery_task,
+        assembly_scope=assembly_scope,
+        manual_review_approved=manual_review_approved,
     )
     result["auditId"] = session_audit_id
     result["verificationId"] = (verify_result or {}).get("verificationId", "")
@@ -1386,6 +1604,13 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
             )
             if basis_ok and (request_matches_session or request_matches_snapshot):
                 entry["preflightResult"] = result
+                if parsed_cpl is not None and cpl_bytes_used and cpl_source in {"request", "activeCpl"}:
+                    _store_active_cpl(
+                        entry, data=cpl_bytes_used, name=cpl_name_used or "cpl.csv",
+                        parsed_cpl=parsed_cpl, snapshot=snapshot or entry.get("projectSnapshot") or {},
+                        snapshot_validation=result.get("cplSnapshotValidation") or {},
+                        preserve_results={"preflightResult"},
+                    )
             else:
                 result["staleDuringCheck"] = True
                 result["staleDuringCheckReason"] = basis_reason or "请求携带的 BOM 文本不是当前工作版本"
@@ -1474,22 +1699,25 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
         pcb_export = {"name": str(req.get("pcbName") or "PCB 导出"),
                       "source": "pcb_export", "components": list(req["pcbRows"])}
 
-    parsed_cpl = None
-    cpl_b64 = req.get("cplFileBase64") or req.get("cplBase64")
-    if isinstance(cpl_b64, str) and cpl_b64:
-        try:
-            parsed_cpl = parse_cpl_bytes(base64.b64decode(cpl_b64), str(req.get("cplName") or "cpl.csv"))
-        except Exception as exc:
-            raise ValueError(f"CPL 坐标文件解码失败：{exc}") from exc
-    elif isinstance(req.get("cplText"), str) and req["cplText"].strip():
-        suffix = Path(str(req.get("cplName") or "cpl.csv")).suffix.lower()
-        if suffix not in _ALLOWED_SUFFIX:
-            suffix = ".csv"
-        with tempfile.TemporaryDirectory(prefix="easybom-pkg-cpl-") as tmp:
-            cpl_path = Path(tmp) / ("cpl" + suffix)
-            cpl_path.write_text(req["cplText"], encoding="utf-8")
-            from .cpl import parse_cpl
-            parsed_cpl = parse_cpl(cpl_path, source_name=str(req.get("cplName") or "cpl.csv"))
+    # P0-03：打包只用“本次请求明确携带的 CPL”或绑定当前 BOM/快照的 activeCpl，
+# 不允许读取另一个输入框遗留的旧文件；两者都没有时 parsed_cpl=None，由统一资格规则阻断。
+    parsed_cpl, req_cpl_bytes, cpl_name = _parse_request_cpl(req)
+    cpl_bytes_used, cpl_name_used = req_cpl_bytes, cpl_name
+    if parsed_cpl is None and not bool(req.get("cplCleared")):
+        with _LOCK:
+            active_entry = _active_entry()
+            ac = _active_cpl_for_entry(active_entry, snapshot if isinstance(snapshot, dict) else None)
+            if ac and isinstance(ac.get("bytes"), (bytes, bytearray)):
+                try:
+                    parsed_cpl = parse_cpl_bytes(bytes(ac["bytes"]), str(ac.get("fileName") or "cpl.csv"))
+                    cpl_bytes_used = bytes(ac["bytes"])
+                    cpl_name_used = str(ac.get("fileName") or "cpl.csv")
+                except Exception:
+                    parsed_cpl = None
+                    _invalidate_active_cpl(active_entry, "活动 CPL 解析缓存失效，请重新上传/检查")
+    if parsed_cpl is not None and (not isinstance(snapshot, dict) or not snapshot.get("boards")):
+        # 没快照时无法做坐标验证；仍按原逻辑把 CPL 交给预检/资格判断为 UNVERIFIED/阻断
+        pass
 
     vid = str(result.get("verificationId") or "").strip()
     verify_result: Optional[Dict[str, Any]] = None
@@ -1562,7 +1790,11 @@ def run_package_request(req: Dict[str, Any]) -> Tuple[bytes, Dict[str, Any], str
     # HTTP 头只允许 ASCII，文件名保留字母/数字，其余替换为下划线
     stem = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "_" for ch in (project or "EasyBOM"))
     stem = "_".join(part for part in stem.split("_") if part)[:40] or "EasyBOM"
-    filename = f"{stem}_{mode}_v{manifest.get('toolVersion') or ''}.zip"
+    if mode == "internal":
+        # P0-02：内部审计/诊断包使用明确命名，避免与正式生产包混淆
+        filename = f"EasyBOM_{stem}_INTERNAL_REVIEW.zip"
+    else:
+        filename = f"{stem}_{mode}_v{manifest.get('toolVersion') or ''}.zip"
     return data, manifest, filename
 
 
@@ -3013,7 +3245,10 @@ def run_web_ai() -> Dict[str, Any]:
 
 
 def render_page() -> str:
-    return PAGE_HTML.replace("__VERSION__", __version__).replace("__RULESET__", ruleset_info())
+    from .eda_basis import basis_json
+    return (PAGE_HTML.replace("__VERSION__", __version__)
+            .replace("__RULESET__", ruleset_info())
+            .replace("__EDA_SNAPSHOT_BASIS__", basis_json()))
 
 
 def render_page_with_data(payload: Dict[str, Any]) -> str:
@@ -3138,12 +3373,20 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             port = self.server.server_address[1] if getattr(self, "server", None) else 0
+            info = build_info()
             self._json(200, {
                 "ok": True,
                 "application": "EasyBOM",
                 "status": "ok",
+                "product": info["product"],
                 "version": __version__,
+                "targetVersion": info["targetVersion"],
+                "displayVersion": info["displayVersion"],
+                "buildType": info["buildType"],
+                "gitCommit": info["gitCommit"],
                 "api_version": 1,
+                "apiVersion": 1,
+                "snapshotSchemaVersion": info["snapshotSchemaVersion"],
                 "port": port,
                 "ruleset": ruleset_info(),
                 "modes": list(ai_adapter.MODES),
@@ -3164,6 +3407,10 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     "preflight_profiles": len(PREFLIGHT_PROFILES),
                     "package": True,
                     "package_modes": 2,
+                    "cplSnapshotValidation": True,
+                    "productionEligibility": True,
+                    "activeCplBinding": True,
+                    "deliveryTasks": ["smt_assembly", "bom_procurement", "manual_assembly"],
                 },
             })
             return
@@ -3509,6 +3756,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     bom_name = (entry or {}).get("name") or ""
                     # 任务 01：/api/cpl-check 也取当前会话的工程快照，走同一套快照↔CPL 核心比对
                     session_snapshot = (entry or {}).get("projectSnapshot")
+                    captured_version_id = str(((entry or {}).get("workingVersion") or {}).get("versionId") or "")
                 if not items:
                     self._error(400, "还没有审计结果，请先导入并审计 BOM，再上传坐标文件")
                     return
@@ -3571,8 +3819,43 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                         result["counts"] = summarize_issues(result["issues"])
                         result["ok"] = int(result["counts"].get("Error") or 0) == 0
                     result_json = cpl_result_to_dict(result, bom_name, name)
+                    summary = snapshot_validation_summary(cpl_snapshot_validation)
                     # 独立字段完整保留状态/匹配数/不一致数/issues/unit/tolerance/reason
-                    result_json["cplSnapshotValidation"] = snapshot_validation_summary(cpl_snapshot_validation)
+                    result_json["cplSnapshotValidation"] = summary
+                    # P1-02：拆分文件/BOM-CPL/快照坐标/生产资格语义，避免 ok 混为一谈
+                    result_json["fileValidation"] = {
+                        "ok": not bool(result_json.get("errors")),
+                        "errors": list(result_json.get("errors") or []),
+                        "counts": dict(result_json.get("counts") or {}),
+                    }
+                    result_json["bomCplValidation"] = {
+                        "ok": bool(result_json.get("ok")),
+                        "counts": dict(result_json.get("counts") or {}),
+                        "matched": result_json.get("matched"),
+                        "missing": result_json.get("missing"),
+                        "extra": result_json.get("extra"),
+                    }
+                    from .production_policy import evaluate_production_eligibility
+                    pseudo_pf = {"status": "PASS", "profile": "smt", "deliveryTask": "smt_assembly"}
+                    coord_elig = evaluate_production_eligibility(
+                        preflight=pseudo_pf, snapshot_validation=summary,
+                        cpl_present=True, cpl_validation_ok=bool(result_json.get("ok")),
+                    )
+                    result_json["productionEligible"] = bool(coord_elig.get("eligible"))
+                    result_json["productionEligibility"] = coord_elig
+                    result_json["blockingReasons"] = list(coord_elig.get("blockingReasons") or [])
+                    # P0-03：登记为当前会话唯一活动 CPL（绑定 auditId/项目/工作版本/快照/CPL 哈希）
+                    with _LOCK:
+                        if entry is not None and _active_entry() is entry and \
+                                str((entry.get("workingVersion") or {}).get("versionId") or "") == captured_version_id:
+                            ac = _store_active_cpl(
+                                entry, data=data, name=name, parsed_cpl=parsed_cpl,
+                                snapshot=session_snapshot or {},
+                                result_json=result_json, snapshot_validation=summary,
+                            )
+                            result_json["activeCpl"] = _active_cpl_public(entry)
+                        else:
+                            result_json["activeCpl"] = {}
                 except ValueError as exc:
                     self._error(400, str(exc))
                     return
@@ -3580,6 +3863,19 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                     self._error(400, f"坐标文件解析失败：{exc}")
                     return
                 self._json(200, result_json)
+                return
+
+            if parsed.path == "/api/cpl-clear":
+                # P0-03：显式清空当前会话活动 CPL，旧预检/一致性结果同步失效，不能残留旧通过状态
+                self._read_body()
+                with _LOCK:
+                    entry = _active_entry()
+                    if entry is not None:
+                        entry["activeCpl"] = None
+                        entry["preflightResult"] = None
+                        entry["consistencyResult"] = None
+                    result = {"ok": True, "activeCpl": {}}
+                self._json(200, result)
                 return
 
             if parsed.path == "/api/supply":

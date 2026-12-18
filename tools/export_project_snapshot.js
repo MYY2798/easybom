@@ -9,23 +9,29 @@ const includePcb = !(__CLI__.args && __CLI__.args.includePcb === false);
 // 而实际导出值 BUZZER1 x=2390 / y=-2435 与 mm 版 CPL 的 60.706mm / -61.849mm 正好相差
 // ×0.0254，可确认 EDA 内部 PCB 坐标单位是 mil。若未来 EDA 改变内部单位，
 // 该声明会让坐标校验报“偏差超过容差”，从而暴露约定失配而不是静默贴错。
-const PCB_COORD_UNIT = "mil";
-// v0.6.7 第四轮评审任务 01：同时保留并规范化坐标系、原点与旋转语义，供 CPL 坐标比对确认基准兼容。
-// 这些语义不是从坐标数值大小猜测，而是来自 F1 实测对照（快照 -90° ↔ CPL 270°、Top ↔ T、
-// 快照 y=-2435 mil ↔ CPL -61.849 mm 符号一致）与嘉立创 EDA 专业版常规约定；unitSource 记录依据，
-// 非嘉立创来源的快照（没有这份 coordinate 声明）会被明确判为 UNVERIFIED，而不是默认按 mil 处理。
-const PCB_COORDINATE_BASIS = {
-  system: "cartesian-2d",
-  frame: "board-absolute",
-  origin: "board-origin",
-  yAxis: "up",
-  rotationUnit: "deg",
-  rotationDirection: "ccw",
-  rotationConvention: "mod360",
-  layerConvention: "top-bottom",
-  unit: PCB_COORD_UNIT,
-  unitSource: "lceda-pro-v4.1.128-measured",
+// <easybom:basis:start>
+// 本块由 tools/sync_snapshot_basis.py 从 easybom/eda_snapshot_basis.json 自动生成，请勿手工修改。
+const EDA_SNAPSHOT_BASIS = {
+  "snapshotSchemaVersion": "2.0",
+  "source": "eda_page",
+  "unit": "mil",
+  "pcbCoordinateBasis": {
+    "system": "cartesian-2d",
+    "frame": "board-absolute",
+    "origin": "board-origin",
+    "yAxis": "up",
+    "rotationUnit": "deg",
+    "rotationDirection": "ccw",
+    "rotationConvention": "mod360",
+    "layerConvention": "top-bottom",
+    "unit": "mil",
+    "unitSource": "lceda-pro-v4.1.128-measured"
+  }
 };
+const PCB_COORD_UNIT = EDA_SNAPSHOT_BASIS.unit;
+const PCB_COORDINATE_BASIS = Object.assign({}, EDA_SNAPSHOT_BASIS.pcbCoordinateBasis);
+const EDA_SNAPSHOT_SCHEMA_VERSION = EDA_SNAPSHOT_BASIS.snapshotSchemaVersion;
+// </easybom:basis:end>
 
 const call = (obj, prop, method) => {
   try {
@@ -90,18 +96,23 @@ const projectId = str((info && info.uuid) || "");
 for (const board of (info?.data || [])) {
   const boardName = str(board.name || "BOARD");
   const boardId = str(board.uuid || board.boardId || boardName);
+  const pcbUuid = str(board.pcb?.uuid || "");
+  const outPcb = {
+    docId: pcbUuid,
+    name: str(board.pcb?.name || `${boardName} PCB`),
+    uuid: pcbUuid,
+    components: [],
+  };
+  // 与 EDA 扩展页面保持一致：只有存在 PCB 文档身份时才声明单位/坐标基准
+  if (pcbUuid) {
+    outPcb.unit = PCB_COORD_UNIT;
+    outPcb.coordinate = { ...PCB_COORDINATE_BASIS };
+  }
   const outBoard = {
     boardId,
     name: boardName,
     pages: [],
-    pcb: {
-      docId: str(board.pcb?.uuid || ""),
-      name: str(board.pcb?.name || `${boardName} PCB`),
-      uuid: str(board.pcb?.uuid || ""),
-      unit: PCB_COORD_UNIT,
-      coordinate: { ...PCB_COORDINATE_BASIS },
-      components: [],
-    },
+    pcb: outPcb,
   };
   const schPages = board.schematic && Array.isArray(board.schematic.page) ? board.schematic.page : [];
   for (const page of schPages) {
@@ -170,12 +181,13 @@ for (const board of (info?.data || [])) {
 }
 
 return {
-  schemaVersion: "1.0",
+  schemaVersion: EDA_SNAPSHOT_SCHEMA_VERSION,
   projectId,
   projectName,
   variant: str(__CLI__.args && __CLI__.args.variant) || "STANDARD",
   generatedAt: new Date().toISOString(),
   source: "lceda-pro-cli",
+  edaVersion: str(info && (info.version || info.edaVersion || info.eda_version) || ""),
   boards,
   diagnostics,
 };
