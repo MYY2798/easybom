@@ -2224,14 +2224,11 @@ async function readFromEda(silent){
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({bomText:text, name:name, mode:S.mode, lcsc:S.lcsc, context:projectContext})
       });
-      try {
-        const url = api.getComponentsOrderUrl ? await api.getComponentsOrderUrl() : '';
-        if(url){
-          S.orderUrl = url;
-          await fetch('/api/order-url', {method:'POST', headers:{'Content-Type':'application/json'},
-                                         body: JSON.stringify({url:url})});
-        }
-      }catch(e){}
+      /* 不在读取 BOM 后自动调用 api.getComponentsOrderUrl()：
+       * 该方法会向立创商城上传元件以生成配单链接，工程里只要有一个元件
+       * 找不到，EDA 就会弹出原生模态「错误 元件不存在，上传失败！」，并
+       * 卡住后面的 handle(resp)，导致审计结果不显示。配单页按钮本身已有
+       * 通用立创商城回退地址，所以这里直接跳过自动取链接。 */
       await handle(resp);
       return true;
     }catch(e){ /* 这个 API 拿不到就试下一个 */ }
