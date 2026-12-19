@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安装与体验文档
+    url: https://github.com/MYY2798/easybom/blob/master/docs/快速安装.md
+    about: 先看快速安装、常见问题与能力边界，附脱敏输入再提 Issue。

@@ -1,63 +1,64 @@
-# EasyBOM · 硬件工程物料与改版审计助手
+# EasyBOM · 嘉立创 EDA 打样前检查与生产资料交付
 
-![Test](https://github.com/MYY2798/easybom/actions/workflows/test.yml/badge.svg)
-
-面向嘉立创 EDA 专业版工程的本地 CLI 工具。读取工程 BOM 数据，完成物料审计、多板汇总、改版对比与采购核对报告生成。
-
-> 赛道：工具生态赛道。模型接入为可选增强；主流程离线可跑。
+> 面向硬件工程师的本地辅助检查工具：在打样、送厂前检查 **BOM / 原理图 / PCB / 贴片坐标（CPL）** 常见差异，并整理工程交付资料。
 >
-> 参赛话题：`#嘉立创EDA AI生态热身赛`
-> 仓库：`https://github.com/MYY2798/easybom`
-> 演示视频：待录制
+> **v0.6.7 RC1** · 本地运行 · 默认离线 · 可选 AI / 立创商城增强 · 主要验证环境：Windows + 嘉立创 EDA 专业版 V4.1.128
 
-## Windows 一键安装（v0.6.6 推荐）
+![审计台在嘉立创 EDA 中弹出](docs/shots/eda-audit.png)
 
-不想装 Python / 命令行：从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载：
+## 它能帮你先拦住什么
 
-- `EasyBOM-Setup-v0.6.6-x64.exe`：当前用户安装包（默认装到 `%LOCALAPPDATA%\Programs\EasyBOM`，无需管理员权限），自动创建开始菜单/桌面快捷方式与卸载项；
-- `EasyBOM-Portable-v0.6.6-x64.zip`：便携版，解压后直接运行 `EasyBOM.exe`；
-- `easybom_v0.6.6.eext`：嘉立创 EDA 扩展包（启动器「安装 EDA 扩展」会给出路径与导入指引）。
+- **改版后忘记重导 CPL**：PCB 动了、BOM 没变，旧坐标偏移 2.0066 mm——按当前工程快照对比，直接报出位号、ΔX/ΔY 和容差，并阻止导出正式生产包。
+- **BOM 数据问题**：重复位号、缺料号/数量、参数与封装矛盾、DNP/选装冲突、改版差异等规则审计。
+- **无依据放行**：`REVIEW`、`BLOCKED`、`INCOMPLETE`、坐标 `UNVERIFIED` 或 `FAILED` 都不能导出正式生产包；`REVIEW` 只能导出内部审计包。
+- **交付资料整理**：一键生成包含 BOM、CPL、检查报告、PDF、证据、manifest 与 SHA256 的 ZIP，可用 `easybom package-check` 独立校验。
 
-启动器会探测已运行的 EasyBOM 服务（重复启动直接复用），否则从 8787 起自动挑空闲端口启动本地服务；内置「打开审计工作台」「安装 EDA 扩展」「运行诊断」「检查更新」与登录 Windows 自启动开关。命令行排障可执行 `easybom doctor`（支持 `--json`），检查运行环境、规则/页面资源、配置目录、BOM/CPL 解析与本地服务状态。
+> 工程资料辅助检查，不替代 DRC/LVS、工艺审核与工程师最终确认。
 
-## 三步快速体验
+## 下载与安装（v0.6.7 RC1）
 
-```powershell
-# 1. 装环境（Python 3.10+），并装成 easybom 命令
-py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -e .
+本版发行资产位于仓库 `release/` / GitHub Release 草稿：
 
-# 2. 打开可视化审计台：浏览器里拖入 BOM，直接看分级审计表
-easybom serve
+- `EasyBOM-v0.6.7.eext`：嘉立创 EDA 扩展包（重新构建并含 0.6.7 版本号）；
+- `EasyBOM-Python.whl`：Python 包（已在**全新 venv + 仓库外目录**实测安装并跑通完整交付流程）；
+- `EasyBOM-Demo.zip` / 仓库内 `EasyBOM-Demo/`：**合成演示数据**（标注，不是真实工程原始导出）；
+- 安装文档与已知问题。
 
-# 3. 从嘉立创 EDA 工程直接审计（需先打开嘉立创 EDA 专业版）
-easybom audit-project "C:\path\to\工程.eprj3" -o output/board_audit.html
-```
-
-第 2 步会打开 `http://127.0.0.1:8787/`：把 EDA 导出的 BOM（CSV/XLSX）拖进去，页面直接给出统计卡与分级问题表——按规则分组、按位号搜索、可导出 CSV / Markdown，文件只发到本机服务，不上传外网。不想起服务时用 `easybom render cases/problem_board.csv`，生成一个自带结果的单文件 HTML，双击就能看，也能直接发给别人。
-
-第 3 步会在终端打印工程读取摘要（读了几个工程、多少物料、多少图页、报告写到哪、哪个工程失败及原因），并把报告写到指定路径。
-
-## 装进嘉立创 EDA（不导出文件，点菜单就能审）
-
-前面是「先导出 BOM 再喂给工具」，装扩展后省掉导出这一步：在 EDA 里打开工程 → 菜单「高级 → EasyBOM → BOM 审计…」，审计台直接拿当前工程的 BOM。
-
-![审计台在 EDA 里弹出](docs/shots/eda-audit.png)
+Windows 用户请按 [docs/快速安装.md](docs/快速安装.md) 在独立 venv 中安装 wheel；本 RC1 **不发布未经验证的 Windows EXE**。
 
 ```powershell
-# 1. 先让本地服务在跑（扩展页面从它取界面，BOM 也只发给它）
-easybom serve --no-open
-
-# 2. 装扩展：直接导入仓库里预打包好的那个（不想自己打就看这一步）
-#    release/easybom_v0.6.6.eext
-#    或者自己从源码打一份（纯标准库，不用 npm）
-.\.venv\Scripts\python.exe tools\package_extension.py
-#    产物：build/easybom_v0.6.6.eext
-
-# 3. 在 EDA 里导入：高级(A) → 扩展管理器(E)… → 导入 → 选上面那个 .eext → 关闭
-#    然后 高级(A) → EasyBOM → BOM 审计…，会弹出审计台并自动读当前工程
+py -3.12 -m venv easybom-venv
+.\easybom-venv\Scripts\python.exe -m pip install .\EasyBOM-Python.whl
+.\easybom-venv\Scripts\python.exe -m easybom serve
+# 浏览器打开 http://127.0.0.1:8787/
 ```
 
-`release/` 里那份是随仓库一起发的安装包，clone 下来不用装 node、不用打包，直接导入即可；改了扩展源码再重跑第 2 步。不 clone 仓库也可以直接从 [GitHub Releases](https://github.com/MYY2798/easybom/releases/latest) 下载 `easybom_v0.6.6.eext`（Windows 安装包/便携版自带本地服务；源码方式仍需按上面第 1 步在本机跑起 `easybom serve`）。
+## 一分钟体验（合成演示数据）
+
+按 [docs/一分钟体验.md](docs/一分钟体验.md) 操作：
+
+1. 同步 `EasyBOM-Demo/05_快照/演示工程快照.json`；
+2. 导入 `EasyBOM-Demo/02_BOM/演示板_BOM_已整理.csv`；
+3. 上传 `EasyBOM-Demo/03_CPL/旧CPL_R1偏移2.0066mm.csv` → R1 ΔX=2.0066 mm，正式生产被阻断；
+4. 换 `EasyBOM-Demo/03_CPL/新CPL_正确.csv` → 2/2 匹配、预检 PASS、可导出正式生产包。
+
+> 演示数据为**合成数据**；详见 `EasyBOM-Demo/先看这里.md`。原“浇花”真实工程 26 个器件经调查全部为插件/通孔，不再作为 SMT 坐标演示对象，原始工程未被修改。
+
+## 装进嘉立创 EDA
+
+1. 先启动本地服务：`easybom serve --no-open`（保持窗口开启）。
+2. EDA 菜单：`高级(A) → 扩展管理器(E)… → 导入`，选择 `EasyBOM-v0.6.7.eext`。
+3. 打开工程：`高级(A) → EasyBOM → BOM 审计…`，页面自动读取当前工程 BOM 与快照。
+4. 若使用非默认端口，在扩展连接页输入端口并测试连接。
+
+## 文档
+
+- [快速安装（含 15 个常见问题）](docs/快速安装.md)
+- [一分钟体验](docs/一分钟体验.md)
+- [常见问题](docs/常见问题.md)
+- [支持的文件格式](docs/支持的文件格式.md)
+- [生产检查能力边界](docs/生产检查能力边界.md)
+- [更新日志](CHANGELOG.md)
 
 三档模式都在这个页面里切换：
 

@@ -1,0 +1,22 @@
+name: 💡 功能建议
+description: 提新检查规则、界面改进或流程建议
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes: {label: 你遇到的真实问题, placeholder: "打样前最希望避免什么错误？"}
+    validations: {required: true}
+  - type: textarea
+    id: solution
+    attributes: {label: 期望的行为/展示}
+  - type: input
+    id: env
+    attributes: {label: 使用场景（EDA 版本/任务类型/板子规模）}
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 示例内容已脱敏，不含机密或价格信息
+          required: true

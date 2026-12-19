@@ -915,7 +915,7 @@ def build_delivery_zip(
         snapshot_validation=snapshot_validation,
         cpl_present=cpl is not None,
         cpl_validation_ok=bool(cpl_validation.get("ok", True)),
-        manual_review_approved=bool(preflight.get("manualReviewApproved")),
+        manual_review_approved=(preflight.get("manualReviewApproved") is True),
     )
     if mode == "production" and not production_eligibility.get("eligible"):
         reasons = list(production_eligibility.get("blockingReasons") or [])

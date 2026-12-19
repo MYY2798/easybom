@@ -1,0 +1,28 @@
+name: 🧰 安装 / 连接问题
+description: wheel 安装、venv、启动服务、扩展导入或端口连接失败
+title: "[安装] "
+labels: ["installation"]
+body:
+  - type: input
+    id: version
+    attributes: {label: EasyBOM 版本, placeholder: "v0.6.7 RC1"}
+    validations: {required: true}
+  - type: input
+    id: env
+    attributes: {label: 系统 / Python 版本 / 安装方式, placeholder: "Windows 11 / Python 3.12.10 / 全新 venv 安装 wheel"}
+    validations: {required: true}
+  - type: dropdown
+    id: stage
+    attributes: {label: 卡在哪一步, options: ["pip 安装 wheel", "启动 easybom serve", "访问 /api/health", "导入 .eext 扩展", "扩展设置端口/连接", "其他"]}
+    validations: {required: true}
+  - type: textarea
+    id: log
+    attributes: {label: 完整报错日志（脱敏）, description: "可运行 easybom doctor 并附输出；移除用户名等个人信息"}
+    validations: {required: true}
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 日志与截图已移除密钥、邮箱、完整本地路径等敏感信息
+          required: true

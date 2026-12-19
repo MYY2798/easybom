@@ -166,9 +166,20 @@ PAGE_HTML = """<!doctype html>
 <body>
 <header>
   <h1>EasyBOM 审计台</h1>
-  <span class="meta" id="buildMeta" data-build-version="v__VERSION__">EasyBOM v__VERSION__ · 规则集 __RULESET__ · 本地服务 127.0.0.1</span>
+  <span class="meta" id="buildMeta" data-build-version="v__VERSION__">EasyBOM v__VERSION__ · <span id="connState">正在连接本地服务…</span></span>
+  <details class="meta" id="buildDetails" style="margin-left:auto">
+    <summary style="cursor:pointer">关于 / 技术信息</summary>
+    <span id="buildTech">本地服务 127.0.0.1 · 规则集 __RULESET__ · 启动后显示构建版本</span>
+  </details>
 </header>
 <main>
+  <div class="card" id="guideBox" style="padding:10px 14px">
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <b>第一次使用（5 步）</b>
+      <span class="muted" id="guideSteps">① 导入 BOM → ② 同步当前工程 → ③ 上传贴片坐标（CPL）→ ④ 运行打样前检查 → ⑤ 导出交付资料</span>
+    </div>
+    <div class="foot">仅采购 BOM 或个人打样任务不强制上传 CPL；当前步骤状态会随操作自动更新。</div>
+  </div>
   <div class="card">
     <div id="drop">
       <b>把 BOM 拖到这里</b>，或点击选择文件（CSV / XLSX，多 sheet 自动合并）
@@ -328,7 +339,7 @@ PAGE_HTML = """<!doctype html>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
         <label class="muted">工程快照 JSON <input type="file" id="consSnapshot" accept=".json,application/json"></label>
         <label class="muted">PCB 导出清单 <input type="file" id="consPcb" accept=".csv,.xlsx,.xls"></label>
-        <label class="muted">CPL 坐标（与生产文件一致性共用同一活动 CPL） <input type="file" id="consCpl" accept=".csv,.xlsx,.xls"></label>
+        <label class="muted">CPL 坐标（与生产文件一致性共用同一活动 CPL；CSV/XLSX/XLS/TXT/TSV） <input type="file" id="consCpl" accept=".csv,.xlsx,.xls,.txt,.tsv"></label>
         <label class="muted">参数目录（可选） <input type="file" id="consCatalog" accept=".json,.csv,.xlsx,.xls,.xlsm"></label>
         <label class="muted" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="consUseVerify"> 复用最近一次参数核对</label>
       </div>
@@ -341,10 +352,10 @@ PAGE_HTML = """<!doctype html>
         <span class="grow"></span>
         <span id="activeCplLabel" class="muted">未选择坐标文件</span>
         <button id="pickCpl">选择坐标文件</button>
-        <input id="cplFile" type="file" accept=".csv,.xlsx,.xls" hidden>
+        <input id="cplFile" type="file" accept=".csv,.xlsx,.xls,.txt,.tsv" hidden>
         <button id="clearCpl">清除 CPL</button>
       </div>
-      <div id="cplOut" class="cplout muted">上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。</div>
+      <div id="cplOut" class="cplout muted">上传贴片坐标文件（支持 CSV / XLSX / XLS / TXT / TSV，需含位号、X、Y 列）即可核对；换文件后旧结果立即失效，重新验证前不能导出正式生产包。</div>
     </div>
 
     <div class="verifybox" id="verifyBox">
@@ -452,7 +463,8 @@ const S = { data:null, level:'ALL', q:'', tab:'issues', collapsed:new Set(),
             mode:'offline', lcsc:false, orderUrl:'', webBusy:false, boards:1, rulePack:'', cpl:null,
             feedback:{}, fixSelected:new Set(), locate:null, project:null, issueStatuses:{}, recheckBusy:false,
             verify:null, catalogText:'', catalogName:'', verifyParamsText:'', verifyParamsName:'',
-            consistency:null, consBusy:false, preflight:null, preBusy:false };
+            consistency:null, consBusy:false, preflight:null, preBusy:false,
+            cplSeq:0, cplUploadingName:'', cplAbort:null };
 const MODE_LABEL = { offline:'离线规则', paste:'AI 一键分析', api:'自带 Key 联网' };
 const $ = (id) => document.getElementById(id);
 /* v0.5.3：所有 /api 请求自动带上当前 auditId，服务端据此隔离多标签页的审计会话。 */
@@ -505,21 +517,57 @@ async function handle(resp){
   }
 }
 /* P0-03：所有 CPL 入口（pickCpl / consCpl / 预检 / 打包）统一走 /api/cpl-check 登记的唯一活动 CPL */
+function invalidateCplResults(){
+  // 换文件/清除/失败时统一失效：旧 S.cpl、旧预检、旧一致性结果一个都不能残留
+  S.cpl = null; S.preflight = null; S.consistency = null;
+  renderPreflight(); renderConsistency(); renderProdSummary();
+}
 async function runCplFile(file){
   const out = $('cplOut');
   if(!out) return;
+  const seq = (S.cplSeq = (S.cplSeq || 0) + 1);
+  if(S.cplAbort){ try{ S.cplAbort.abort(); }catch(e){} }
+  const abort = new AbortController();
+  S.cplAbort = abort;
+  S.cplUploadingName = file.name || 'cpl';
+  // v0.6.7 第六轮：开始更换文件就立即使旧 PASS/预检/导出资格失效，不等上传结果
+  invalidateCplResults();
+  if($('activeCplLabel')) $('activeCplLabel').textContent = '正在验证新文件：' + S.cplUploadingName + '（旧结果已失效）';
   out.className = 'cplout muted';
-  out.textContent = '正在核对 ' + file.name + ' …';
-  const resp = await fetch('/api/cpl-check?name=' + encodeURIComponent(file.name), {
-    method:'POST', body: await file.arrayBuffer()
-  });
-  let data;
-  try { data = await resp.json(); } catch(e){ out.textContent = '坐标文件核对失败：服务返回异常'; return; }
-  if(!resp.ok || data.error){ out.textContent = '坐标文件核对失败：' + (data.error || resp.status); return; }
+  out.textContent = '正在核对 ' + S.cplUploadingName + ' … 验证完成前旧结果已失效，不能导出正式生产包。';
+  let resp, data;
+  try{
+    resp = await fetch('/api/cpl-check?name=' + encodeURIComponent(file.name), {
+      method:'POST', body: await file.arrayBuffer(), signal: abort.signal
+    });
+    data = await resp.json().catch(() => ({}));
+  }catch(e){
+    if(seq !== S.cplSeq) return 0;  // 已被更新的上传/清除操作取代
+    S.cplUploadingName = '';
+    if($('activeCplLabel')) $('activeCplLabel').textContent = '未选择有效坐标文件';
+    out.className = 'cplout muted';
+    out.textContent = '坐标文件核对失败：' + ((e && e.name === 'AbortError') ? '已被新的上传操作取代' : '服务未响应或读取失败')
+      + '；旧验证结果已失效，当前无有效 CPL，不能导出正式生产包。';
+    renderProdSummary();
+    return 0;
+  }
+  if(seq !== S.cplSeq) return 0;
+  S.cplUploadingName = '';
+  if(!resp.ok || data.error){
+    // 服务端已清除旧活动 CPL；前端也保持空状态并明确当前有效文件为“无”
+    S.cpl = null;
+    if($('activeCplLabel')) $('activeCplLabel').textContent = '未选择有效坐标文件（新文件验证失败）';
+    out.className = 'cplout muted';
+    out.textContent = '坐标文件核对失败（' + (file.name || '新文件') + '）：' + (data.error || ('HTTP ' + resp.status))
+      + '。旧验证结果已失效，当前无有效 CPL；重新上传正确文件并再次预检前不能导出正式生产包。';
+    renderPreflight(); renderConsistency(); renderProdSummary();
+    return 0;
+  }
   S.cpl = data;
-  // 更换 CPL 后，旧预检/一致性/生产资格结果立即失效，必须重新检查
+  // 新 CPL 已验证成功：保留新的 S.cpl，但旧预检/一致性/生产资格必须失效，等待重新预检
   S.preflight = null; S.consistency = null;
   renderPreflight(); renderConsistency(); renderCpl(); renderProdSummary();
+  return 1;
 }
 const SNAP_STATE_LABEL = {PASSED:'PCB 与贴片坐标一致', FAILED:'发现 PCB 与贴片坐标不一致', UNVERIFIED:'坐标尚未完成验证', NOT_APPLICABLE:'无需坐标验证 / 缺少必需数据', STALE:'文件或工程已变化，等待重新验证'};
 const SNAP_STATE_CLASS = {PASSED:'Info', FAILED:'Error', UNVERIFIED:'Warning', NOT_APPLICABLE:'muted', STALE:'Warning'};
@@ -547,7 +595,7 @@ function snapshotStateHtml(sv, prefix){
 function renderCpl(){
   const out = $('cplOut');
   const d = S.cpl;
-  if($('activeCplLabel')) $('activeCplLabel').textContent = d && d.cpl ? ('当前活动 CPL：' + d.cpl + (d.activeCpl && d.activeCpl.sourceHash ? ' · ' + d.activeCpl.sourceHash : '')) : '未选择坐标文件';
+  if($('activeCplLabel')) $('activeCplLabel').textContent = d && (d.cpl || d.cplFileName) ? ('当前活动 CPL：' + (d.cplFileName || d.cpl) + (d.activeCpl && d.activeCpl.sourceHash ? ' · ' + d.activeCpl.sourceHash : '')) : '未选择坐标文件';
   if(!out || !d) return;
   const c = d.counts || {};
   const sk = d.skippedReasons || {};
@@ -558,7 +606,8 @@ function renderCpl(){
     '<span>应贴位号 ' + d.smtExpected + ' · CPL 唯一位号 ' + d.cplUnique + ' · BOM↔CPL 匹配 ' + d.matched + '</span>' +
     '<span class="muted">Error ' + (c.Error||0) + ' · Warning ' + (c.Warning||0) + ' · Info ' + (c.Info||0) + '</span>' +
     '<span class="muted">已跳过：DNP ' + (sk.dnp||0) + ' · 手焊/直插 ' + (sk.throughHole||0) +
-    ' · 测试点/结构件 ' + (sk.testOrMechanical||0) + ' · 选装 ' + (sk.optional||0) + '</span>' +
+    ' · 测试点/结构件 ' + (sk.testOrMechanical||0) + ' · 选装 ' + (sk.optional||0) +
+    ' · 待人工确认 ' + (sk.needsReview||0) + '</span>' +
     '</div>';
   // P1-02：BOM↔CPL 位号匹配与 PCB↔CPL 坐标比较分开显示，四态用面向用户的文案
   const sv = d.cplSnapshotValidation || {};
@@ -597,13 +646,24 @@ function renderCpl(){
   }
 }
 async function clearActiveCpl(){
+  const seq = (S.cplSeq = (S.cplSeq || 0) + 1);
+  if(S.cplAbort){ try{ S.cplAbort.abort(); }catch(e){} }
+  S.cplUploadingName = '';
+  // 先清理页面旧状态，避免请求期间仍显示旧 PASS/可导出
+  invalidateCplResults();
+  if($('cplOut')){ $('cplOut').className = 'cplout muted'; $('cplOut').textContent = '正在清除活动 CPL，旧验证结果已失效…'; }
+  if($('activeCplLabel')) $('activeCplLabel').textContent = '正在清除坐标文件…';
   try{
     const r = await fetch('/api/cpl-clear', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const d = await r.json().catch(() => ({}));
-    if(!r.ok || d.error){ toast('清除 CPL 失败：' + (d.error || r.status)); return; }
-  }catch(e){ toast('清除 CPL 失败：' + (e && e.message ? e.message : e)); return; }
+    if(seq !== S.cplSeq) return;
+    if(!r.ok || d.error){ toast('清除 CPL 失败：' + (d.error || r.status)); }
+  }catch(e){
+    if(seq === S.cplSeq) toast('清除 CPL 失败：' + (e && e.message ? e.message : e));
+  }
+  if(seq !== S.cplSeq) return;
   S.cpl = null; S.preflight = null; S.consistency = null;
-  if($('cplOut')){ $('cplOut').className = 'cplout muted'; $('cplOut').textContent = '已清除活动 CPL；SMT 贴片任务重新预检将因缺少 CPL 被阻断。'; }
+  if($('cplOut')){ $('cplOut').className = 'cplout muted'; $('cplOut').textContent = '已清除活动 CPL；当前无有效坐标文件。SMT 贴片任务重新预检会因缺少 CPL 被阻断。'; }
   if($('activeCplLabel')) $('activeCplLabel').textContent = '未选择坐标文件';
   renderPreflight(); renderConsistency(); renderProdSummary();
 }
@@ -868,7 +928,10 @@ function apply(data){
   $('lcscToggle').checked = !!sp.enabled;
   $('supplybar').classList.toggle('on', !!sp.enabled);
   // 每次重新审计 BOM 后，旧的坐标核对结果作废，等待用户重新上传 CPL
-  S.cpl = null;
+  S.cplSeq = (S.cplSeq || 0) + 1;
+  if(S.cplAbort){ try{ S.cplAbort.abort(); }catch(e){} }
+  S.cpl = null; S.cplUploadingName = '';
+  if($('activeCplLabel')) $('activeCplLabel').textContent = '未选择坐标文件';
   // v0.6：重新审计后旧的参数核对结果也作废，但保留已选目录，方便一键重新核对
   S.verify = null;
   if($('verifyBox')){
@@ -888,7 +951,7 @@ function apply(data){
   if($('cplBox')){
     $('cplBox').style.display = window.__EASY_DATA__ ? 'none' : 'block';
     $('cplOut').className = 'cplout muted';
-    $('cplOut').textContent = '上传贴片坐标文件（CSV/XLSX，需含位号、X、Y 列）即可核对；不需要重新审计 BOM。';
+    $('cplOut').textContent = '上传贴片坐标文件（支持 CSV / XLSX / XLS / TXT / TSV，需含位号、X、Y 列）即可核对；换文件后旧结果失效，不需要重新审计 BOM。';
   }
   if(sp.enabled && sp.status){
     $('supplyLine').textContent = sp.status;
@@ -1260,6 +1323,15 @@ $('verifyDownload').onclick = () => {
 };
 ['dragenter','dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('hover'); }));
 ['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('hover'); }));
+// CPL 区也支持直接拖入文件；拖入即走与选择文件相同的“先失效旧结果、再验证”流程
+if($('cplBox')){
+  ['dragenter','dragover'].forEach(ev => $('cplBox').addEventListener(ev, e => { e.preventDefault(); $('cplBox').style.outline = '2px dashed #1668dc'; }));
+  ['dragleave','drop'].forEach(ev => $('cplBox').addEventListener(ev, e => { e.preventDefault(); $('cplBox').style.outline = ''; }));
+  $('cplBox').addEventListener('drop', e => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if(f) runCplFile(f);
+  });
+}
 $('drop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) runFile(f); });
 $('togglePaste').onclick = () => { const b=$('pasteBox'); b.style.display = b.style.display==='none'?'block':'none'; };
 $('runPaste').onclick = () => { const t=$('paste').value.trim(); if(!t){ toast('先粘贴 BOM 文本'); return; } runText(t, '粘贴的BOM'); };
@@ -1651,6 +1723,7 @@ async function syncProjectSnapshot(silent){
     if(!resp.ok || d.error){ toast('工程快照同步失败：' + (d.error || resp.status)); return null; }
     if(d.project) S.project = d.project;
     adoptProject(d.project, d.issueStatuses);
+    renderProdSummary();
     if(d.cplInvalidated){
       // P0-03：换/改 PCB 快照后旧 CPL 通过状态和旧预检/一致性结果立即失效，界面变黄等待重验
       S.cpl = null; S.preflight = null; S.consistency = null;
@@ -1798,14 +1871,43 @@ function renderPreflight(){
   if($('preDlPkgInt')) $('preDlPkgInt').onclick = () => downloadDeliveryPackage('internal');
   renderProdSummary();
 }
-/* P2-02：顶部统一生产状态摘要（工程 / PCB / 状态 / 坐标 / 差异 / 下一步） */
+/* v0.6.7 第六轮：轻量新手 5 步指引（随状态自动更新；非 SMT 任务不强制 CPL） */
+function renderGuide(){
+  const el = $('guideSteps'); if(!el) return;
+  const hasBom = !!(S.data && S.data.counts);
+  const hasProject = !!(S.project && (S.project.projectName || S.project.snapshotDigest || S.project.instanceSummary));
+  const hasCpl = !!(S.cpl && (S.cpl.cpl || S.cpl.cplFileName));
+  const hasPre = !!S.preflight;
+  const nonSmt = S.preflight && S.preflight.requiresCoordinateValidation === false;
+  const profSel = $('preProfile'); const prof = profSel ? profSel.value : '';
+  const maybeNonSmt = prof === 'personal' || prof === 'offline';
+  const done = (ok, txt) => '<span style="white-space:nowrap">' + (ok ? '✅ ' : '⬜ ') + esc(txt) + '</span>';
+  const parts = [
+    done(hasBom, '① 导入 BOM'),
+    done(hasProject, '② 同步当前工程'),
+    done(hasCpl, '③ 上传贴片坐标' + ((nonSmt || (maybeNonSmt && !hasCpl)) ? '（非 SMT 可跳过）' : '')),
+    done(hasPre, '④ 运行打样前检查'),
+    done(!!(hasPre && S.preflight.productionEligible === true), '⑤ 导出交付资料' + (hasPre && !S.preflight.productionEligible ? '（当前仅可导出内部审计包）' : '')),
+  ];
+  el.innerHTML = parts.join(' <span class="muted">→</span> ');
+}
+/* P2-02 / 第六轮：顶部统一生产状态摘要（字段与后端 instanceSummary 对齐；突出差异与下一步） */
 function renderProdSummary(){
   const stateEl = $('sumProdState'), body = $('prodSummaryBody');
   if(!stateEl || !body) return;
   const r = S.preflight || null;
   const proj = (S.project && (S.project.projectName || S.project.projectId)) ? (S.project.projectName || S.project.projectId) : '未同步工程';
+  const hasProject = !!(S.project && (S.project.projectName || S.project.projectId || S.project.snapshotDigest || S.project.instanceSummary));
+  const hasCpl = !!(S.cpl && (S.cpl.cpl || S.cpl.cplFileName));
   const sum = (S.project && S.project.instanceSummary) || {};
-  const pcbCount = sum.pcbCount ?? sum.pcb ?? (sum.boards ? sum.boards.length : '—');
+  // 优先使用后端真实字段；保留旧字段名仅作兼容，不再把对象/数组误显示为“块/实例”
+  const firstNum = (...vals) => { for(const v of vals){ if(typeof v === 'number' && isFinite(v)) return v; } return null; };
+  const boardCount = firstNum(sum.boardCount, sum.pcbCount, sum.pcb, Array.isArray(sum.boards) ? sum.boards.length : null);
+  const pcbComp = firstNum(sum.pcbComponentCount, sum.pcbComponents, sum.pcbComponentTotal);
+  const schComp = firstNum(sum.schematicComponentCount, sum.schematicComponents, sum.schComponentCount);
+  const instCount = firstNum(sum.instanceCount, sum.instances);
+  const boardNames = ((S.project && S.project.boardNames) || []).filter(Boolean);
+  const boardNameText = boardNames.length ? ('（' + boardNames.slice(0, 3).join('、') + (boardNames.length > 3 ? ' 等' : '') + '）') : '';
   const status = r ? (r.status || '') : '未预检';
   stateEl.textContent = status;
   stateEl.className = 'badge ' + (status === 'PASS' && r && r.productionEligible ? 'Info' : (status === 'BLOCKED' ? 'Error' : (status === 'REVIEW' ? 'Warning' : 'muted')));
@@ -1815,18 +1917,41 @@ function renderProdSummary(){
   const coordText = st === 'PASSED' ? ('已比对 ' + (sv.compared || 0) + ' 个位号，匹配 ' + (sv.matched || 0))
     : (st === 'FAILED' ? ('不一致 ' + (sv.mismatched || 0) + ' 个：' + (sv.mismatchedDesignators || []).slice(0, 5).join(', '))
     : (st === 'UNVERIFIED' ? '尚未完成验证（未执行坐标比较）' : '未验证 / 不适用'));
-  const diff = (sv.mismatched || 0) > 0 ? ('；坐标差异 ' + sv.mismatched + ' 个（' + (sv.mismatchedDesignators || []).slice(0, 5).join(', ') + '）') : '';
-  const activeName = (S.cpl && S.cpl.cpl) || '未上传 CPL';
-  const next = r && (r.actions || []).length ? r.actions.join('；')
-    : (!r ? '点击“重新预检”确认交付资格' : '按预检阻塞项补齐/修复后重新预检');
-  body.innerHTML = '<div class="row" style="gap:10px;flex-wrap:wrap">'
+  const activeName = S.cplUploadingName ? ('正在验证 ' + S.cplUploadingName + '（旧结果已失效）')
+    : ((S.cpl && (S.cpl.cplFileName || S.cpl.cpl)) || '未上传 CPL');
+  const profNow = ($('preProfile') && $('preProfile').value) || '';
+  const cplOptional = profNow === 'personal' || profNow === 'offline';
+  let next;
+  if(r && (r.actions || []).length) next = r.actions.join('；');
+  else if(r) next = '按预检阻塞项补齐/修复后重新预检';
+  else if(!S.data || !S.data.counts) next = '先导入 BOM（CSV/Excel），再同步当前工程';
+  else if(!hasProject) next = '同步当前工程快照（或上传工程快照 JSON）';
+  else if(!hasCpl && !cplOptional) next = '上传贴片坐标文件（CPL）后点击“重新预检”';
+  else next = '点击“重新预检”确认交付资格；预检通过前不能导出正式生产包';
+  // 关键错误直接给出坐标偏差数值/位号，不用展开 JSON 才能看到
+  const svIssues = (sv.issues || []).filter(i => i && (i.severity === 'error' || i.code === 'position_mismatch' || i.code === 'rotation_mismatch' || i.code === 'layer_mismatch'));
+  const keyIssue = svIssues.length ? String(svIssues[0].message || svIssues[0].designator || '') : '';
+  let detailHtml = '';
+  if(st === 'FAILED' && keyIssue){
+    detailHtml += '<div style="margin-top:4px;overflow-wrap:anywhere"><b>坐标差异详情：</b>' + esc(keyIssue) +
+      (svIssues.length > 1 ? '（另有 ' + (svIssues.length - 1) + ' 项，详见预检报告）' : '') + '</div>';
+  }
+  if(r && r.productionEligible !== true){
+    const reasons = (r.blockingReasons || (r.productionEligibility && r.productionEligibility.blockingReasons) || []);
+    if(reasons.length) detailHtml += '<div style="margin-top:4px;overflow-wrap:anywhere"><b>阻断原因：</b>' + esc(reasons.slice(0, 3).join('；')) + '</div>';
+  }
+  body.innerHTML = '<div class="row" style="gap:10px;flex-wrap:wrap;overflow-wrap:anywhere">'
     + '<span>工程：<b>' + esc(proj) + '</b></span>'
-    + '<span>PCB：<b>' + esc(String(pcbCount)) + ' 块/实例</b></span>'
-    + '<span>活动 CPL：<b>' + esc(activeName) + '</b></span>'
+    + '<span>板卡：<b>' + (boardCount == null ? '—' : esc(String(boardCount)) + ' 块') + '</b>' + esc(boardNameText) + '</span>'
+    + '<span>PCB 器件：<b>' + (pcbComp == null ? '—' : esc(String(pcbComp))) + '</b></span>'
+    + '<span>原理图器件：<b>' + (schComp == null ? '—' : esc(String(schComp))) + '</b></span>'
+    + '<span>实例：<b>' + (instCount == null ? '—' : esc(String(instCount))) + '</b></span>'
+    + '<span>当前 CPL：<b>' + esc(activeName) + '</b></span>'
     + '<span>' + mark + ' 坐标：' + esc(coordText) + '</span>'
     + '<span>预检：<b>' + esc(status) + '</b></span>'
-    + '<span>正式生产资格：<b>' + (r ? (r.productionEligible ? '可导出' : '不可导出') : '未判断') + '</b></span>'
-    + '</div><div style="margin-top:4px">下一步：' + esc(next) + esc(diff) + '</div>';
+    + '<span>正式生产资格：<b>' + (r ? (r.productionEligible ? '可导出' : '不可导出') : '不可导出（尚未预检）') + '</b></span>'
+    + '</div>' + detailHtml
+    + '<div style="margin-top:4px;overflow-wrap:anywhere">下一步：' + esc(next) + '</div>';
   if($('sumPkgProd')){
     $('sumPkgProd').disabled = !(r && r.productionEligible === true);
     $('sumPkgProd').title = r && r.productionEligible === true ? '' : '未满足正式生产资格；请先预检并修复阻断项，或导出内部审计包';
@@ -1834,7 +1959,13 @@ function renderProdSummary(){
   if($('sumPreBtn')) $('sumPreBtn').onclick = () => runPreflight();
   if($('sumPkgProd')) $('sumPkgProd').onclick = () => downloadDeliveryPackage('production');
   if($('sumPkgInt')) $('sumPkgInt').onclick = () => downloadDeliveryPackage('internal');
+  renderGuide();
 }
+if($('preProfile')) $('preProfile').onchange = () => {
+  // 任务/交付场景改变后旧预检不能沿用，必须明确重新预检
+  if(S.preflight){ S.preflight = null; renderPreflight(); renderProdSummary(); toast('交付场景已变更，旧预检结果已失效，请重新预检', 3600); }
+  else renderProdSummary();
+};
 async function collectPreflightRequest(){
   const req = {profile: ($('preProfile') && $('preProfile').value) || 'smt', useLatestVerify: true};
   const snapInput = $('consSnapshot');
@@ -1905,6 +2036,7 @@ async function downloadDeliveryPackage(mode){
 }
 async function runPreflight(){
   if(S.preBusy) return;
+  if(S.cplUploadingName){ toast('坐标文件仍在验证，请等待完成后再预检'); return; }
   S.preBusy = true;
   const btn = $('runPreflight'); if(btn){ btn.disabled = true; btn.textContent = '检查中…'; }
   try{
@@ -2749,16 +2881,23 @@ async function loadBuildInfo(){
   const el = $('buildMeta'); if(!el || window.__EASY_DATA__) return;
   try{
     const r = await fetch('/api/health');
-    if(!r.ok) return;
+    if(!r.ok) throw new Error('HTTP ' + r.status);
     const h = await r.json();
     const host = location.host || ('127.0.0.1:' + (h.port || ''));
-    el.textContent = 'EasyBOM ' + (h.displayVersion || ('v' + (h.version || '?')))
-      + ' · 服务构建 v' + (h.version || '?') + (h.buildType ? '-' + h.buildType : '')
-      + ' · 提交 ' + (h.gitCommit || '未知')
-      + ' · 快照 schema ' + (h.snapshotSchemaVersion || '?')
-      + ' · 连接 ' + host
-      + ' · 规则集 ' + ((h.ruleset && (h.ruleset.version || h.ruleset.rules_version)) || '__RULESET__');
-  }catch(e){}
+    // 正式展示只保留简洁版本与连接状态；构建提交/schema/端口/规则集收进“关于 / 技术信息”
+    el.textContent = 'EasyBOM ' + (h.displayVersion || ('v' + (h.version || '?'))) + ' ● 本地服务已连接';
+    const tech = $('buildTech');
+    if(tech){
+      tech.textContent = '服务构建 v' + (h.version || '?') + (h.buildType ? '-' + h.buildType : '')
+        + ' · 提交 ' + (h.gitCommit || '未知')
+        + ' · 快照 schema ' + (h.snapshotSchemaVersion || '?')
+        + ' · 连接 ' + host
+        + ' · 规则集 ' + ((h.ruleset && (h.ruleset.version || h.ruleset.rules_version)) || '__RULESET__');
+    }
+  }catch(e){
+    const ver = (el.getAttribute('data-build-version') || '').replace(/^v/, '') || '?';
+    el.textContent = 'EasyBOM v' + ver + ' ● 本地服务未连接（请启动 EasyBOM 服务）';
+  }
 }
 loadBuildInfo();
 

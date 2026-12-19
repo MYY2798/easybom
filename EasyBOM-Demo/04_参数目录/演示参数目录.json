@@ -1,0 +1,28 @@
+{
+  "name": "EasyBOM 合成演示参数目录",
+  "entries": {
+    "C25804": {
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "YAGEO",
+      "category": "电阻",
+      "package": "0603",
+      "parameters": {
+        "resistance": "10kΩ",
+        "tolerance": "±1%",
+        "power": "0.1W"
+      }
+    },
+    "C14663": {
+      "mpn": "CC0603KRX7R9BB104",
+      "manufacturer": "YAGEO",
+      "category": "电容",
+      "package": "0603",
+      "parameters": {
+        "capacitance": "100nF",
+        "voltage": "50V",
+        "tolerance": "±10%",
+        "dielectric": "X7R"
+      }
+    }
+  }
+}

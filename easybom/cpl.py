@@ -53,10 +53,25 @@ CPL_HEADER_ALIASES: Dict[str, List[str]] = {
 # 明确属于非贴片/非 SMT 的类别；连接器不在这里一刀切，因为很多 Type-C/HDR 是贴片件。
 _NON_SMT_CATEGORIES = {"测试点", "安装孔", "定位孔", "结构件", "机械件", "包装", "线材"}
 
-# 封装里明确写出手焊/通孔特征的情况。
+# v0.6.7 第六轮：封装/供应商封装里明确写出手焊/通孔特征的情况。
+# 除英文通孔缩写外，补上真实工程实测到的 TO-92、HC-49 晶振、轴向引线电阻、
+# 立创 EDA 的 xxx-TH_xxx 命名（如 CAP-TH_、MODULE-TH_、DC-IN-TH_、LED-TH_）。
+# 只按封装特征判定，不按 R/C/U 等位号前缀猜测装配方式。
 _THROUGH_HOLE_HINTS = (
     "dip", "through hole", "through-hole", "thru hole", "thru-hole", "tht", "pth",
-    "插件", "直插", "排针", "排母", "通孔",
+    "to-92", "to-220", "to-247", "to-126", "to-3p", "hc-49", "res_1/4w", "res_1/2w",
+    "axial", "轴向导", "径向引线", "radial",
+    "-th_", "_th_", "-th-", "-th ", "插件", "直插", "排针", "排母", "通孔",
+)
+# 明确的贴片封装特征；用于区分“没有通孔特征”与“确实无法确认”。
+_SMD_FOOTPRINT_HINTS = (
+    "0402", "0603", "0805", "1206", "1210", "2512", "sod-", "sot-", "soic", "sop-",
+    "ssop", "tssop", "qfp", "qfn", "dfn", "bga", "lqfp", "msop", "smd", "贴片", "表面贴",
+)
+# 明确写“装配方式/贴装方式”的原始列关键字（用户显式装配策略优先于封装推断）。
+_ASSEMBLY_POLICY_KEYS = (
+    "assembly method", "assembly type", "mount type", "mounting", "贴装方式", "装配方式",
+    "贴装类型", "装配类型", "焊接方式", "mount",
 )
 
 _VALID_LAYERS = {
@@ -1053,11 +1068,53 @@ def _leading_prefix(designator: str) -> str:
     return match.group(1).upper() if match else ""
 
 
+def _raw_supplier_footprint(item: BomItem) -> str:
+    """从 BOM 原始行提取“供应商封装”列（若导出文件带了该列）。"""
+    parts: List[str] = []
+    for key, value in (getattr(item, "raw", None) or {}).items():
+        k = str(key or "").strip().lower()
+        if value and any(tok in k for tok in ("supplier footprint", "supplier_footprint", "供应商封装")):
+            parts.append(str(value))
+    return " ".join(parts)
+
+
+def _explicit_assembly_method(item: BomItem) -> str:
+    """读取用户/BOM 原始行显式声明的装配方式：返回 smt / through_hole / dnp / optional / ""。
+
+    仅在明确写有装配方式列时生效（如“装配方式=插件/手焊/贴片”）；普通备注不参与，
+    避免把描述文字里的“贴片”误当策略。
+    """
+    found: List[str] = []
+    for key, value in (getattr(item, "raw", None) or {}).items():
+        k = str(key or "").strip().lower()
+        if not value or not any(tok in k for tok in _ASSEMBLY_POLICY_KEYS):
+            continue
+        found.append(str(value).strip().lower())
+    if not found:
+        return ""
+    text = " ".join(found)
+    if any(tok in text for tok in ("dnp", "不贴", "not fitted", "do not populate")):
+        return "dnp"
+    if any(tok in text for tok in ("选装", "可选", "optional")):
+        return "optional"
+    is_smt = any(tok in text for tok in ("smt", "贴片", "表面贴", "smd"))
+    is_tht = any(tok in text for tok in (
+        "插件", "直插", "通孔", "tht", "dip", "through hole", "through-hole", "手焊", "手工焊", "人工", "hand solder",
+    ))
+    if is_smt and not is_tht:
+        return "smt"
+    if is_tht and not is_smt:
+        return "through_hole"
+    # 同时出现贴片/插件或含义不明：不猜，交给人工确认
+    return "ambiguous"
+
+
 def classify_bom_item(item: BomItem) -> str:
     """判断 BOM 行对 SMT 坐标核对的角色。
 
-    返回：``smt``（默认参与核对）、``zero_qty``、``dnp``、``optional``、
-    ``test_or_mechanical``、``through_hole``。只有 ``smt`` 会要求必须在 CPL 中出现。
+    返回：``smt``（明确贴片，参与核对）、``zero_qty``、``dnp``、``optional``、
+    ``test_or_mechanical``、``through_hole``、``needs_review``（封装缺失/冲突，需人工确认）。
+    只有 ``smt`` 会要求必须在 CPL 中出现。
     """
     if item.quantity is not None and item.quantity == 0:
         return "zero_qty"
@@ -1065,14 +1122,26 @@ def classify_bom_item(item: BomItem) -> str:
         return "dnp"
     if item.assembly_status == "optional":
         return "optional"
+    # 原则 1：明确用户装配策略优先
+    explicit = _explicit_assembly_method(item)
+    if explicit in {"dnp", "optional", "smt", "through_hole"}:
+        return explicit
+    if explicit == "ambiguous":
+        return "needs_review"
     cat = (item.category or "").strip()
     if cat in _NON_SMT_CATEGORIES:
         return "test_or_mechanical"
     if _leading_prefix((item.designators or [""])[0]) in {"TP", "MH", "MT"}:
         return "test_or_mechanical"
-    fp = (item.footprint or "").lower()
+    fp = ((item.footprint or "") + " " + _raw_supplier_footprint(item)).lower()
     if any(hint in fp for hint in _THROUGH_HOLE_HINTS):
         return "through_hole"
+    if not fp.strip():
+        # 原则 2：无法从封装确认时提示人工确认，不凭位号前缀默认算贴片
+        return "needs_review"
+    # 原则 3：明确贴片特征或至少不是通孔特征，才按 SMT 参与坐标核对
+    if any(hint in fp for hint in _SMD_FOOTPRINT_HINTS):
+        return "smt"
     return "smt"
 
 
@@ -1122,14 +1191,24 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
     roles: Dict[str, str] = {}
     skipped_reasons: Dict[str, int] = {
         "dnp": 0, "optional": 0, "throughHole": 0, "testOrMechanical": 0, "zeroQty": 0,
+        "needsReview": 0,
     }
     role_key = {
         "dnp": "dnp", "optional": "optional", "through_hole": "throughHole",
-        "test_or_mechanical": "testOrMechanical", "zero_qty": "zeroQty",
+        "test_or_mechanical": "testOrMechanical", "zero_qty": "zeroQty", "needs_review": "needsReview",
     }
     expected_smt: List[str] = []
     for item in items:
         role = classify_bom_item(item)
+        if role == "needs_review":
+            refs = list(item.designators or [])
+            issues.append(_issue(
+                "Warning", "assembly_class_unknown", refs,
+                f"位号 {'、'.join(refs) or '（无位号）'} 的封装为空或装配方式无法确认，"
+                "不能自动判定为 SMT 贴片，也不强求出现在坐标文件；请人工确认装配方式（贴片/插件/手焊）。",
+                "在 BOM 补全封装/供应商封装，或在 EDA/BOM 中明确标注装配方式后重新检查。",
+                item.row_number,
+            ))
         for ref in item.designators:
             bom_by_ref.setdefault(ref, []).append(item)
             roles[ref] = role
@@ -1216,7 +1295,7 @@ def check_bom_cpl(items: List[BomItem], cpl: CplParseResult) -> Dict[str, Any]:
         role = roles.get(row.designator)
         non_placed = (
             row.designator in bom_by_ref
-            and role in {"dnp", "optional", "through_hole", "test_or_mechanical", "zero_qty"}
+            and role in {"dnp", "optional", "through_hole", "test_or_mechanical", "zero_qty", "needs_review"}
         )
         if (row.x is None or row.y is None) and not non_placed:
             detail = getattr(row, "coord_error", "") or ""
@@ -1326,7 +1405,7 @@ def cpl_markdown(result: Dict[str, Any], bom_name: str, cpl_name: str) -> str:
         f"- 结果：Error {counts.get('Error', 0)}，Warning {counts.get('Warning', 0)}，Info {counts.get('Info', 0)}",
         f"- 跳过说明：DNP {reasons.get('dnp', 0)}、选装 {reasons.get('optional', 0)}、"
         f"手焊/直插 {reasons.get('throughHole', 0)}、测试点/结构件 {reasons.get('testOrMechanical', 0)}、"
-        f"数量为 0 {reasons.get('zeroQty', 0)}",
+        f"数量为 0 {reasons.get('zeroQty', 0)}、待人工确认 {reasons.get('needsReview', 0)}",
     ]
     if result.get("skippedRows"):
         lines.append(f"- 坐标文件空位号跳过的行：{result['skippedRows']}")

@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "2.0",
+  "source": "demo_fixture",
+  "edaVersion": "4.1.128",
+  "projectId": "DEMO-SMT-001",
+  "projectName": "EasyBOM 演示板（合成演示数据）",
+  "variant": "STANDARD",
+  "boards": [
+    {
+      "boardId": "B1",
+      "name": "演示主板",
+      "pages": [
+        {
+          "sheetId": "S1",
+          "name": "主图",
+          "uuid": "S1",
+          "components": [
+            {
+              "designator": "R1",
+              "value": "10k",
+              "footprint": "0603",
+              "docName": "S1",
+              "docUuid": "S1"
+            },
+            {
+              "designator": "C1",
+              "value": "100nF",
+              "footprint": "0603",
+              "docName": "S1",
+              "docUuid": "S1"
+            }
+          ]
+        }
+      ],
+      "pcb": {
+        "docId": "D1",
+        "name": "PCB",
+        "uuid": "DEMO-PCB-1",
+        "unit": "mil",
+        "coordinate": {
+          "system": "cartesian-2d",
+          "frame": "board-absolute",
+          "origin": "board-origin",
+          "yAxis": "up",
+          "rotationUnit": "deg",
+          "rotationDirection": "ccw",
+          "rotationConvention": "mod360",
+          "layerConvention": "top-bottom",
+          "unit": "mil",
+          "unitSource": "demo-fixture-same-as-lceda-pro-v4.1.128-measured"
+        },
+        "components": [
+          {
+            "designator": "R1",
+            "x": 2374,
+            "y": -1965,
+            "rotation": 180,
+            "layer": "Top",
+            "docName": "PCB",
+            "docUuid": "DEMO-PCB-1",
+            "docId": "D1"
+          },
+          {
+            "designator": "C1",
+            "x": 2670,
+            "y": -1380,
+            "rotation": 0,
+            "layer": "Top",
+            "docName": "PCB",
+            "docUuid": "DEMO-PCB-1",
+            "docId": "D1"
+          }
+        ]
+      }
+    }
+  ]
+}

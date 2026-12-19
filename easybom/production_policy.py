@@ -11,7 +11,8 @@
   改成该类型——任务类型由请求/交付场景显式声明并写入 manifest/预检结果。
 
 正式生产包（mode=production）要求：
-- 预检结论为 PASS（REVIEW 必须显式人工审批 manualReviewApproved=True；BLOCKED/INCOMPLETE/未知拒绝）；
+- 预检结论必须为 PASS；REVIEW 只能导出内部审计包，不再允许用布尔开关放行；
+  BLOCKED/INCOMPLETE/未知状态一律拒绝；
 - 工程快照/BOM 未过期；
 - smt_assembly 任务坐标校验必须 PASSED 且 checked=true、compared>0、matched>0、mismatched=0；
 - 其他任务若提供 CPL，坐标校验也必须 PASSED（不能把未验证/错误 CPL 当生产资料交付）；
@@ -58,47 +59,85 @@ def normalize_assembly_scope(value: Any) -> str:
     return _SCOPE_ALIASES.get(key, "")
 
 
+def parse_manual_review_approved(req: Dict[str, Any]) -> bool:
+    """严格解析请求里的 manualReviewApproved。
+
+    仅接受 JSON 布尔 true/false；字符串 "true"/"false"、数字 1/0、空串、null、
+    旧新字段冲突都直接拒绝（抛 ValueError），不能用 Python 真值把 "false" 当 True。
+    """
+    if not isinstance(req, dict):
+        return False
+    has_new = "manualReviewApproved" in req
+    has_old = "manual_review_approved" in req
+    if not has_new and not has_old:
+        return False
+    values = []
+    if has_new:
+        values.append(("manualReviewApproved", req.get("manualReviewApproved")))
+    if has_old:
+        values.append(("manual_review_approved", req.get("manual_review_approved")))
+    for key, value in values:
+        if type(value) is not bool:
+            raise ValueError(
+                f"{key} 只接受 JSON 布尔值 true/false，不接受 {type(value).__name__} 值 {value!r}"
+            )
+    if len(values) == 2 and values[0][1] != values[1][1]:
+        raise ValueError(
+            "manualReviewApproved 与 manual_review_approved 同时传入但值冲突，已拒绝本次预检"
+        )
+    return bool(values[0][1])
+
+
 def resolve_delivery_task(profile: str = "", delivery_task: Any = "", assembly_scope: Any = "") -> Dict[str, Any]:
     """根据显式任务类型/装配范围/交付场景模板，解析本次交付任务。
 
-    - 显式 deliveryTask 最优先；显式 assemblyScope 可与任务类型交叉确认；
-    - 未显式指定时由交付场景模板决定：smt / strict / batch 属于 SMT 贴片任务，
-      personal / offline 属于 BOM 采购/离线核对任务（不要求坐标，但也不能被标成贴片生产）；
-    - 未知值不被静默当成安全类型：保留 unknown 并在资格判断中阻断。
+    原则（第六轮）：
+    - 显式 deliveryTask 最优先；显式 assemblyScope 与任务类型交叉确认，互相矛盾时记录冲突并阻断；
+    - 只有在完全没有显式任务和显式范围时，才由交付场景模板决定默认任务
+      （smt/strict/batch → SMT；personal/offline → BOM 采购）；
+    - profile=smt 但 assemblyScope=none/manual 时不再静默改成采购任务，而是保留冲突；
+    - 未知值不被静默当成安全类型：记录 unknown 并在资格判断中阻断。
     """
     raw_task = _clean(delivery_task)
     raw_scope = _clean(assembly_scope)
     task = normalize_delivery_task(raw_task)
     scope = normalize_assembly_scope(raw_scope)
-    unknown: List[str] = []
+    conflicts: List[str] = []
     if raw_task and not task:
-        unknown.append(f"未知交付任务类型：{raw_task}")
+        conflicts.append(f"未知交付任务类型：{raw_task}")
     if raw_scope and not scope:
-        unknown.append(f"未知装配范围：{raw_scope}")
+        conflicts.append(f"未知装配范围：{raw_scope}")
     prof = _clean(profile).lower() or "personal"
-    if not task:
-        if prof in {"smt", "strict", "batch"}:
-            task = TASK_SMT
-        elif prof in {"personal", "offline"}:
-            task = TASK_BOM
-        else:
-            task = ""
-            unknown.append(f"未知交付场景模板：{prof}")
-    # 显式装配范围与任务类型不能自相矛盾
-    if scope == "smt" and task in {TASK_BOM, TASK_MANUAL} and raw_scope:
-        if raw_scope:
-            # assemblyScope=smt 明确表示需要贴片坐标，升级为 SMT 任务，但保留记录
-            task = TASK_SMT
-    if scope in {"none", "manual"} and task == TASK_SMT and raw_task:
-        unknown.append("交付任务类型为 SMT 贴片，但装配范围声明为不贴装/人工装配，互相冲突")
-    if scope == "none" and task in {TASK_SMT, TASK_MANUAL} and not raw_task:
-        task = TASK_BOM
-    requires_coordinate = task == TASK_SMT or scope == "smt"
+    default_task = ""
+    if prof in {"smt", "strict", "batch"}:
+        default_task = TASK_SMT
+    elif prof in {"personal", "offline"}:
+        default_task = TASK_BOM
+    else:
+        conflicts.append(f"未知交付场景模板：{prof}")
+    if not task and default_task and not raw_task:
+        # 显式传了无法识别的任务类型时，不再回退成模板默认任务，避免“未知值变成安全类型”
+        task = default_task
+    # 显式装配范围与任务类型不能自相矛盾；不做静默改写
+    if scope == "none" and task == TASK_SMT:
+        conflicts.append("交付任务为 SMT 贴片，但装配范围为不贴装（none），互相冲突；请显式改选任务或装配范围")
+    elif scope == "none" and task == TASK_MANUAL:
+        conflicts.append("交付任务为人工装配，但装配范围为不贴装（none），互相冲突")
+    elif scope == "manual" and task == TASK_SMT:
+        conflicts.append("交付任务为 SMT 贴片，但装配范围为人工/插件装配（manual），互相冲突")
+    elif scope == "smt" and task in {TASK_BOM, TASK_MANUAL}:
+        conflicts.append("装配范围为 SMT 贴片（smt），但交付任务为仅采购/人工装配，互相冲突")
+    elif scope == "manual" and task == TASK_BOM:
+        conflicts.append("交付任务为仅采购 BOM，但装配范围声明为人工装配（manual），互相冲突")
+    if scope == "smt" and not task:
+        # 未知任务 + 明确 SMT 范围：不静默升级成 SMT，仍由 unknown 冲突阻断
+        conflicts.append("装配范围为 SMT 贴片，但交付任务类型无法确认")
+    requires_coordinate = (task == TASK_SMT)
     return {
         "deliveryTask": task,
         "assemblyScope": scope or ("smt" if task == TASK_SMT else ("manual" if task == TASK_MANUAL else "none")),
         "requiresCoordinateValidation": bool(requires_coordinate),
-        "conflicts": unknown,
+        "conflicts": conflicts,
         # 是否允许生产包携带/交付 CPL：SMT 必需；其他任务可选，但带了就必须已验证通过
         "cplRequiredForProduction": bool(requires_coordinate),
     }
@@ -120,6 +159,14 @@ def evaluate_production_eligibility(
 ) -> Dict[str, Any]:
     """统一生产资格判断。返回 eligible + 机器可读 blockers/reasons。"""
     pf = preflight if isinstance(preflight, dict) else {}
+    if type(manual_review_approved) is not bool:
+        raise ValueError(
+            f"manual_review_approved 只接受布尔值，不接受 {type(manual_review_approved).__name__}"
+        )
+    pf_manual = pf.get("manualReviewApproved", False)
+    if type(pf_manual) is not bool:
+        raise ValueError("预检结果中的 manualReviewApproved 必须是布尔值")
+    manual_approved = manual_review_approved is True or pf_manual is True
     resolved = resolve_delivery_task(
         pf.get("profile") or "",
         pf.get("deliveryTask") or "",
@@ -134,8 +181,15 @@ def evaluate_production_eligibility(
         blockers.append({"code": code, "message": message})
         reasons.append(message)
 
-    if resolved["conflicts"]:
-        for msg in resolved["conflicts"]:
+    conflict_messages = list(resolved["conflicts"])
+    recorded_conflicts = pf.get("deliveryTaskConflicts")
+    if isinstance(recorded_conflicts, list):
+        for msg in recorded_conflicts:
+            text = _clean(msg)
+            if text and text not in conflict_messages:
+                conflict_messages.append(text)
+    if conflict_messages:
+        for msg in conflict_messages:
             block("delivery_task_conflict", msg)
     if not task:
         block("delivery_task_unknown", "交付任务类型无法确认，不能按正式生产包放行")
@@ -149,11 +203,16 @@ def evaluate_production_eligibility(
     elif pf_status == "INCOMPLETE":
         block("preflight_incomplete", "预检结论为 INCOMPLETE，仍有必需检查未完成")
     elif pf_status == "REVIEW":
-        # 人工审批既可由调用方显式传入，也可来自预检结果（request.manualReviewApproved 已写入）
-        if manual_review_approved is True or pf.get("manualReviewApproved") is True:
-            pass
+        # v0.6.7 第六轮保守发布政策：REVIEW 只能导出内部审计包用于诊断/留档，
+        # 不再开放一个布尔开关把待人工确认事项直接放行成正式生产资料。
+        if manual_approved:
+            block("preflight_review_not_production_ready",
+                  "预检结论为 REVIEW：即使记录了人工确认，当前发布政策仍不允许直接将 REVIEW 放行成正式生产包；"
+                  "请修复待确认事项使预检达到 PASS 后再导出，REVIEW 阶段只能导出内部审计包")
         else:
-            block("preflight_review_unapproved", "预检存在待人工确认事项（REVIEW），需显式人工审批后才能进入正式生产")
+            block("preflight_review_unapproved",
+                  "预检存在待人工确认事项（REVIEW），当前发布政策仅允许内部审计包；"
+                  "请修复待确认事项使预检达到 PASS 后再导出正式生产包")
     elif pf_status != "PASS":
         block("preflight_status_unknown", f"预检状态无法识别：{pf_status}")
     if pf.get("staleDuringCheck"):
@@ -224,5 +283,5 @@ def evaluate_production_eligibility(
         "coordinateStatus": status,
         "blockers": blockers,
         "blockingReasons": reasons,
-        "manualReviewApproved": bool(manual_review_approved is True or pf.get("manualReviewApproved") is True),
+        "manualReviewApproved": bool(manual_approved),
     }

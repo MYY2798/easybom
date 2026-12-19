@@ -79,6 +79,7 @@ from .rules import (
     ruleset_info,
     summarize_issues,
 )
+from .production_policy import parse_manual_review_approved
 from .server_page import PAGE_HTML
 from .supplier import collect_part_numbers
 from .instances import (
@@ -138,7 +139,7 @@ def _session_key(name: str) -> str:
 # v0.6.7 第五轮 P2-01：非敏感构建信息（供页面显示连接地址/构建版本，不暴露路径/环境变量）
 # ---------------------------------------------------------------------------
 TARGET_VERSION = "0.6.7"
-BUILD_TYPE = "dev"
+BUILD_TYPE = "rc1"
 
 
 def _git_commit_short() -> str:
@@ -177,7 +178,7 @@ def build_info() -> Dict[str, Any]:
         "product": "EasyBOM",
         "version": __version__,
         "targetVersion": TARGET_VERSION,
-        "displayVersion": f"v{TARGET_VERSION}-{BUILD_TYPE}",
+        "displayVersion": f"v{TARGET_VERSION}" if BUILD_TYPE in {"", "release", "rc1"} else f"v{TARGET_VERSION}-{BUILD_TYPE}",
         "buildType": BUILD_TYPE,
         "gitCommit": _git_commit_short(),
         "apiVersion": 1,
@@ -334,6 +335,8 @@ def _project_payload(entry: Dict[str, Any]) -> Dict[str, Any]:
         "revision": index.get("revision") or snapshot.get("revision") or "",
         "snapshotDigest": index.get("snapshotDigest") or snapshot.get("digest") or "",
         "snapshotSource": snapshot.get("source") or "",
+        "boardNames": [str(b.get("name") or b.get("boardId") or "") for b in (snapshot.get("boards") or [])
+                       if isinstance(b, dict) and (b.get("name") or b.get("boardId"))],
         "stale": bool(entry.get("stale")),
         "instanceSummary": index.get("summary") or {},
         "changeReport": report,
@@ -509,6 +512,15 @@ def _active_cpl_public(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {k: v for k, v in ac.items() if k not in {"bytes", "_bytes"}}
 
 
+def _clear_active_cpl_state(entry: Optional[Dict[str, Any]]) -> None:
+    """更换/清除 CPL 时立即让旧活动 CPL 与旧预检/一致性结果失效。"""
+    if not isinstance(entry, dict):
+        return
+    entry["activeCpl"] = None
+    entry["preflightResult"] = None
+    entry["consistencyResult"] = None
+
+
 def _invalidate_active_cpl(entry: Optional[Dict[str, Any]], reason: str) -> None:
     """把当前会话的活动 CPL 通过状态标记为 stale（不删除文件本身，重检时重新验证）。"""
     if not isinstance(entry, dict):
@@ -563,11 +575,11 @@ def _store_active_cpl(entry: Dict[str, Any], *, data: bytes, name: str,
         board_id = str(boards[0].get("boardId") or "")
         pcb_uuid = str((boards[0].get("pcb") or {}).get("uuid") or "")
     items = list(entry.get("items") or [])
+    from .cpl import classify_bom_item
     non_smt_refs = sorted({
         str(ref).upper() for it in items
         for ref in (getattr(it, "designators", None) or [])
-        if str(getattr(it, "assembly_status", "") or "").lower() in {"dnp", "optional"} or
-        (getattr(it, "quantity", None) == 0)
+        if classify_bom_item(it) != "smt"
     })
     assembly_policy_hash = hashlib.sha256(json.dumps({
         "nonSmtRefs": non_smt_refs,
@@ -1538,7 +1550,7 @@ def run_preflight_check(req: Dict[str, Any]) -> Dict[str, Any]:
     }
     delivery_task = str(req.get("deliveryTask") or req.get("delivery_task") or "").strip()
     assembly_scope = str(req.get("assemblyScope") or req.get("assembly_scope") or "").strip()
-    manual_review_approved = bool(req.get("manualReviewApproved") or req.get("manual_review_approved"))
+    manual_review_approved = parse_manual_review_approved(req)
     result = preflight_bom(
         items,
         snapshot=snapshot,
@@ -3747,22 +3759,32 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 # BOM 使用当前会话最近一次审计的物料；坐标文件是本次上传的原始字节。
                 name = unquote((query.get("name") or ["cpl.csv"])[0])
                 data = self._read_body()
-                if not data:
-                    self._error(400, "坐标文件内容为空")
-                    return
+                # v0.6.7 第六轮：新文件一到达就先清掉旧活动 CPL 与旧预检/一致性缓存。
+                # 后续无论解析失败、空文件还是格式不支持，都不能让旧 CPL 的 PASS 状态继续生效。
                 with _LOCK:
                     entry = _active_entry()
+                    _clear_active_cpl_state(entry)
                     items = list((entry or {}).get("items") or [])
                     bom_name = (entry or {}).get("name") or ""
                     # 任务 01：/api/cpl-check 也取当前会话的工程快照，走同一套快照↔CPL 核心比对
                     session_snapshot = (entry or {}).get("projectSnapshot")
                     captured_version_id = str(((entry or {}).get("workingVersion") or {}).get("versionId") or "")
+                if not data:
+                    self._json(400, {"error": "坐标文件内容为空", "cplCleared": True,
+                                     "activeCpl": {}, "cplFileName": name})
+                    return
                 if not items:
-                    self._error(400, "还没有审计结果，请先导入并审计 BOM，再上传坐标文件")
+                    self._json(400, {"error": "还没有审计结果，请先导入并审计 BOM，再上传坐标文件",
+                                     "cplCleared": True, "activeCpl": {}, "cplFileName": name})
                     return
                 suffix = Path(name).suffix.lower()
-                if suffix not in {".csv", ".xlsx", ".xls"}:
-                    suffix = ".csv"
+                if suffix not in _ALLOWED_SUFFIX:
+                    self._json(400, {
+                        "error": f"不支持的坐标文件格式：{suffix or '（无扩展名）'}；"
+                                 "请使用 CSV / XLSX / XLS / TXT / TSV",
+                        "cplCleared": True, "activeCpl": {}, "cplFileName": name,
+                    })
+                    return
                 from .cpl import (
                     COORDINATE_MISMATCH_SUGGESTION,
                     check_bom_cpl,
@@ -3856,11 +3878,15 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                             result_json["activeCpl"] = _active_cpl_public(entry)
                         else:
                             result_json["activeCpl"] = {}
+                        result_json.setdefault("cplCleared", False)
+                        result_json.setdefault("cplFileName", name)
                 except ValueError as exc:
-                    self._error(400, str(exc))
+                    self._json(400, {"error": str(exc), "cplCleared": True,
+                                     "activeCpl": {}, "cplFileName": name})
                     return
                 except Exception as exc:
-                    self._error(400, f"坐标文件解析失败：{exc}")
+                    self._json(400, {"error": f"坐标文件解析失败：{exc}", "cplCleared": True,
+                                     "activeCpl": {}, "cplFileName": name})
                     return
                 self._json(200, result_json)
                 return
@@ -3870,11 +3896,8 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
                 self._read_body()
                 with _LOCK:
                     entry = _active_entry()
-                    if entry is not None:
-                        entry["activeCpl"] = None
-                        entry["preflightResult"] = None
-                        entry["consistencyResult"] = None
-                    result = {"ok": True, "activeCpl": {}}
+                    _clear_active_cpl_state(entry)
+                    result = {"ok": True, "cplCleared": True, "activeCpl": {}}
                 self._json(200, result)
                 return
 

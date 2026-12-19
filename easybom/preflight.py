@@ -905,8 +905,12 @@ def preflight_bom(
     manual_review_approved: bool = False,
 ) -> Dict[str, Any]:
     """执行打样前一键检查，返回带交付状态与检查清单的结构化结果。"""
-    from .production_policy import resolve_delivery_task, evaluate_production_eligibility
+    from .production_policy import resolve_delivery_task, evaluate_production_eligibility, parse_manual_review_approved
 
+    if type(manual_review_approved) is not bool:
+        raise ValueError(
+            f"manual_review_approved 只接受布尔值，不接受 {type(manual_review_approved).__name__}"
+        )
     profile_key = _clean(profile).lower() or "personal"
     if profile_key not in PREFLIGHT_PROFILES:
         raise ValueError(
@@ -1353,9 +1357,10 @@ def preflight_bom(
         "profile": profile_key,
         "profileLabel": cfg["label"],
         "deliveryTask": task_info.get("deliveryTask") or "",
+        "deliveryTaskConflicts": list(task_info.get("conflicts") or []),
         "assemblyScope": task_info.get("assemblyScope") or "",
         "requiresCoordinateValidation": bool(task_info.get("requiresCoordinateValidation")),
-        "manualReviewApproved": bool(manual_review_approved),
+        "manualReviewApproved": (manual_review_approved is True),
         "profileConfig": {
             "label": cfg["label"],
             "description": cfg["description"],
@@ -1410,7 +1415,7 @@ def preflight_bom(
         snapshot_validation=cpl_sv,
         cpl_present=cpl_was_provided,
         cpl_validation_ok=True,
-        manual_review_approved=bool(manual_review_approved),
+        manual_review_approved=(manual_review_approved is True),
     )
     result["productionEligibility"] = eligibility
     result["productionEligible"] = bool(eligibility.get("eligible"))

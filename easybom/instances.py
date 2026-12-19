@@ -58,7 +58,9 @@ ASSEMBLY_METHODS = (ASSEMBLY_SMT, ASSEMBLY_THT, ASSEMBLY_HAND, ASSEMBLY_MECHANIC
 
 _THROUGH_HOLE_HINTS = (
     "dip", "through hole", "through-hole", "thru hole", "thru-hole", "tht", "pth",
-    "插件", "直插", "排针", "排母", "通孔",
+    "to-92", "to-220", "to-247", "to-126", "to-3p", "hc-49", "res_1/4w", "res_1/2w",
+    "axial", "轴向导", "径向引线", "radial",
+    "-th_", "_th_", "-th-", "-th ", "插件", "直插", "排针", "排母", "通孔",
 )
 _HAND_SOLDER_HINTS = ("手焊", "手工焊", "手工焊接", "hand solder", "hand-solder")
 _MECHANICAL_CATEGORIES = {"结构件", "机械件", "机械器件", "外壳", "螺丝", "螺母", "铜柱", "包装", "线材"}

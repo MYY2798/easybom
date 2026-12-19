@@ -1,0 +1,43 @@
+name: 🔍 误报 / 漏报反馈
+description: 报告 EasyBOM 错误判断（误报）或未检出的问题（漏报）
+title: "[误报/漏报] "
+labels: ["false-positive", "false-negative"]
+body:
+  - type: input
+    id: version
+    attributes: {label: EasyBOM 版本, placeholder: "v0.6.7 RC1"}
+    validations: {required: true}
+  - type: input
+    id: eda
+    attributes: {label: 嘉立创 EDA 版本与系统, placeholder: "EDA V4.1.128 / Windows 11"}
+    validations: {required: true}
+  - type: dropdown
+    id: kind
+    attributes: {label: 类型, options: ["误报（EasyBOM 报错但实际没问题）", "漏报（实际问题未报出）", "分类问题（SMT/插件/测试点等）"]}
+    validations: {required: true}
+  - type: input
+    id: ref
+    attributes: {label: 位号与封装, placeholder: "R1 / 0603；Q1 / TO-92；封装缺失等"}
+    validations: {required: true}
+  - type: textarea
+    id: input
+    attributes: {label: 原始输入（脱敏后）, description: "BOM 行、CPL 行、快照字段或装配方式列"}
+    validations: {required: true}
+  - type: textarea
+    id: actual
+    attributes: {label: 实际结果（规则名/文案/状态）}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: 预期结果与依据}
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: 复现方法, placeholder: "最小输入/命令/页面步骤；可附脱敏截图"}
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 已脱敏，不含客户机密、内部采购价格、API Key 或个人信息
+          required: true
