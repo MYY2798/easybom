@@ -268,7 +268,11 @@ def test_parameter_verification_invalidated_after_fix_undo_and_reusable_after_re
     assert old_vid not in json.dumps(pf_after_fix, ensure_ascii=False)
     assert _procurement_check(pf_after_fix)["details"].get("verificationId", "") == ""
 
-    pkg_fix, manifest_fix, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    # 第六轮保守政策：自动修复后仍有待确认事项时，REVIEW 只能导出内部审计包
+    assert pf_after_fix["productionEligible"] is False
+    with pytest.raises(ValueError, match="REVIEW|内部审计包"):
+        server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    pkg_fix, manifest_fix, _ = server.run_package_request({"mode": "internal"})
     assert _read_zip_json(pkg_fix, "06_证据/verification.json").get("verificationId", "") == ""
     assert _read_zip_json(pkg_fix, "00_交付说明/检查状态.json")["procurement"]["verificationId"] == ""
     assert old_vid not in (manifest_fix.get("cplValidation") or {})

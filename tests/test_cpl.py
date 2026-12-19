@@ -113,6 +113,7 @@ def test_clean_bom_matches_cpl_and_counts_skipped_reasons():
     assert result["matched"] == 3
     assert result["skippedReasons"] == {
         "dnp": 1, "optional": 0, "throughHole": 1, "testOrMechanical": 1, "zeroQty": 0,
+        "needsReview": 0,
     }
 
 

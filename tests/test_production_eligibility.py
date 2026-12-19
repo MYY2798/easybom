@@ -125,7 +125,7 @@ def test_resolve_delivery_task_matrix_and_conflicts():
     conflict = resolve_delivery_task("smt", "smt_assembly", "none")
     assert conflict["conflicts"]
     unknown = resolve_delivery_task("personal", "unknown_task")
-    assert unknown["conflicts"] and unknown["deliveryTask"] == "bom_procurement"
+    assert unknown["conflicts"] and unknown["deliveryTask"] == ""
     assert all(t in DELIVERY_TASKS for t in ("smt_assembly", "bom_procurement", "manual_assembly"))
 
 
@@ -135,7 +135,7 @@ def test_evaluate_production_eligibility_matrix():
                                         cpl_present=True, cpl_validation_ok=True)
     assert r["eligible"] is True and r["productionEligible"] is True
 
-    # REVIEW 必须显式审批；未审批阻断，审批后放行（可来自预检字段或参数）
+    # v0.6.7 第六轮保守政策：REVIEW 即使记录人工确认，也不能直接放行正式生产包
     unapproved = evaluate_production_eligibility(
         preflight=_pf("REVIEW"), snapshot_validation=_pass_val(), cpl_present=True)
     assert unapproved["eligible"] is False
@@ -143,7 +143,9 @@ def test_evaluate_production_eligibility_matrix():
     approved_pf = _pf("REVIEW", manual=True)
     approved = evaluate_production_eligibility(preflight=approved_pf, snapshot_validation=_pass_val(),
                                                cpl_present=True)
-    assert approved["eligible"] is True and approved["manualReviewApproved"] is True
+    assert approved["eligible"] is False
+    assert approved["manualReviewApproved"] is True
+    assert any(b["code"] == "preflight_review_not_production_ready" for b in approved["blockers"])
 
     # BLOCKED / INCOMPLETE / 缺失状态不得放行
     for status in ("BLOCKED", "INCOMPLETE", "", "WHATEVER"):
@@ -292,19 +294,23 @@ def test_delivery_build_and_check_production_vs_internal_matrix(tmp_path):
     int_nocpl_data, _ = build_delivery_zip(pf_nocpl, items, snapshot=snap, cpl=None, mode="internal")
     assert len(int_nocpl_data) > 1000
 
-    # REVIEW 未审批阻断、显式人工审批放行
+    # v0.6.7 第六轮：REVIEW 只能导出内部审计包；即使记录人工确认也不能直接转正式生产
     review_items = _items(with_procurement_keys=False)
     pf_review = preflight_bom(review_items, snapshot=snap, profile="personal")
     assert pf_review["status"] == "REVIEW", pf_review["summary"]
     assert pf_review["productionEligible"] is False
-    with pytest.raises(ValueError, match="人工审批"):
+    with pytest.raises(ValueError, match="REVIEW|内部审计包"):
         build_delivery_zip(pf_review, review_items, snapshot=snap, cpl=None, mode="production")
     pf_review_ok = preflight_bom(review_items, snapshot=snap, profile="personal",
                                  manual_review_approved=True)
     assert pf_review_ok["manualReviewApproved"] is True
+    assert pf_review_ok["productionEligible"] is False
+    with pytest.raises(ValueError, match="REVIEW|人工确认|内部审计包"):
+        build_delivery_zip(pf_review_ok, review_items, snapshot=snap, cpl=None, mode="production")
     r_data, r_manifest = build_delivery_zip(pf_review_ok, review_items, snapshot=snap,
-                                            cpl=None, mode="production")
-    assert r_manifest["productionEligible"] is True and len(r_data) > 1000
+                                            cpl=None, mode="internal")
+    assert r_manifest["productionEligible"] is False and r_manifest["packageMode"] == "internal"
+    assert len(r_data) > 1000
 
     # T10：独立 BOM 采购任务合法放行，不误阻断
     r_items = _items()

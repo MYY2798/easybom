@@ -376,8 +376,10 @@ def test_old_bom_text_with_same_source_hash_not_bound_after_quantity_fix():
     pf_default = server.run_preflight_check({})
     assert _procurement_check(pf_default)["details"].get("verificationId", "") == ""
 
-    # 生产包 06_证据/verification.json 与检查状态都不携带旧结果
-    data, manifest, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    # 第六轮保守政策：修复后存在 REVIEW 时仅内部审计包；验证 06_证据/检查状态都不携带旧结果
+    with pytest.raises(ValueError, match="REVIEW|内部审计包"):
+        server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    data, manifest, _ = server.run_package_request({"mode": "internal"})
     evidence = _read_zip_json(data, "06_证据/verification.json")
     status = _read_zip_json(data, "00_交付说明/检查状态.json")
     assert evidence.get("verificationId", "") == ""
@@ -393,7 +395,7 @@ def test_old_bom_text_with_same_source_hash_not_bound_after_quantity_fix():
     assert server.latest_verification()["verificationId"] == fresh["verificationId"]
     pf_new = server.run_preflight_check({"bomText": entry["text"]})
     assert _procurement_check(pf_new)["details"].get("verificationId") == fresh["verificationId"]
-    data2, manifest2, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    data2, manifest2, _ = server.run_package_request({"mode": "internal"})
     assert _read_zip_json(data2, "06_证据/verification.json")["verificationId"] == fresh["verificationId"]
 
 

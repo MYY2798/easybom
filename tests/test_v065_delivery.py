@@ -426,5 +426,5 @@ def test_page_contains_v065_package_controls(base_url):
     with urllib.request.urlopen(base_url + "/", timeout=10) as resp:
         html = resp.read().decode("utf-8")
     for marker in ("导出生产交付包", "导出内部完整包", "downloadDeliveryPackage", "/api/package",
-                   "preDlPkgProd", "preDlPkgInt", "v0.6.6", "preApproved", "preChangeRecord", "prePrevBom"):
+                   "preDlPkgProd", "preDlPkgInt", "v0.6.7", "preApproved", "preChangeRecord", "prePrevBom"):
         assert marker in html

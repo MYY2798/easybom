@@ -596,13 +596,14 @@ def test_bom_snapshot_mismatches_reject_unflagged_pcb_only_and_missing_footprint
 def test_production_package_scrubs_remark_price_and_check_scans_text(tmp_path):
     bom_with_remark = (
         "位号,值,封装,制造商,料号,供应商料号,数量,分类,备注\n"
-        "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,采购价 0.03，上次采购历史 0.02\n"
+        "R1,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,10k 采购价 0.03，上次采购历史 0.02\n"
         "R2,10k,0603,YAGEO,RC0603-10K,C25804,1,电阻,\n"
         "C1,100nF,0603,YAGEO,CC0603-100N,C14663,1,电容,\n"
     )
     items = _items(tmp_path, bom_with_remark)
-    pf = preflight_bom(items, snapshot=_snapshot(), profile="personal", manual_review_approved=True)
-    assert pf["status"] in {"PASS", "REVIEW"}, pf["summary"]
+    pf = preflight_bom(items, snapshot=_snapshot(), profile="personal")
+    assert pf["status"] == "PASS", pf["summary"]
+    assert pf["productionEligible"] is True
     data, _manifest = build_delivery_zip(pf, items, bom_text=bom_with_remark, bom_name="board.csv")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         names = zf.namelist()

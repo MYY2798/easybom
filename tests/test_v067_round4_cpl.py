@@ -459,14 +459,19 @@ def test_dnp_non_placed_row_without_coordinates_does_not_block(tmp_path):
         {"ref": "R1", "x": "0", "y": "0", "rot": 0},
         {"ref": "R9", "x": "", "y": "", "rot": 0},
     ])
-    # DNP 行会形成待确认装配提示（REVIEW），生产包按显式人工审批放行本体坐标校验回归
+    # DNP 行会形成待确认装配提示（REVIEW）；按第六轮保守政策仅允许内部审计包，
+    # 但 DNP 行的空坐标不应产生坐标 Error，坐标校验本身仍应为 PASSED。
     pre = preflight_bom(items, snapshot=snap, cpl=cpl, profile="personal", manual_review_approved=True)
-    data, manifest = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="production")
+    assert pre["cplSnapshotValidation"]["status"] == "PASSED", pre["cplSnapshotValidation"]
+    assert pre["status"] == "REVIEW" and pre["productionEligible"] is False
+    data, manifest = build_delivery_zip(pre, items, snapshot=snap, cpl=cpl, mode="internal")
     assert manifest["cplValidation"]["ok"] is True
+    assert manifest["productionEligible"] is False and manifest["packageMode"] == "internal"
     out = tmp_path / "dnp.zip"
     out.write_bytes(data)
     checked = check_delivery_package(out)
     assert checked["ok"] is True, checked["errors"]
+    assert checked["productionEligible"] is False
 
 
 def _tamper_package_cpl(src_zip: Path, dst_zip: Path, new_cpl_text: str) -> None:

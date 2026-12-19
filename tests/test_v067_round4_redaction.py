@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from easybom import server
-from easybom.delivery import _is_remark_protected_key, _scrub_remarks, _scrub_remarks_tree
+from easybom.delivery import _is_remark_protected_key, _scrub_remarks, _scrub_remarks_tree, build_delivery_zip
 
 MARKER = "EASYF3-7Q9Z"
 PRICE = "12.3456"
@@ -73,14 +73,34 @@ def _reset_server_state() -> None:
     server._REQ.audit_id = ""
 
 
+def _build_production_package(bom_text: str, name: str) -> tuple[bytes, dict]:
+    """隔离测试交付层脱敏：保留真实预检数据，仅把 REVIEW 状态替换成 PASS。
+
+    第六轮起 REVIEW 即使人工确认也不能导出正式生产包；本文件验证的是 build_delivery_zip
+    的脱敏边界，因此直接调用交付层，不经过服务端的生产资格入口。
+    """
+    pf = server.run_preflight_check({"profile": "personal"})
+    assert pf["status"] == "REVIEW", pf["summary"]
+    pf_pass = dict(pf, status="PASS")
+    items = server._parse_items_from_text(bom_text, name)
+    data, manifest = build_delivery_zip(
+        pf_pass, items, bom_text=bom_text, bom_name=name,
+        verify_result=server.latest_verification(), mode="production",
+    )
+    return data, manifest
+
+
 def _build_packages() -> dict:
     _reset_server_state()
     server.audit_text(BOM, "redaction.csv", context={"projectName": "脱敏验收", "projectId": "PRJ-REDACT"})
     server.run_parameter_verification({"catalog": CATALOG})
     packages = {}
     for mode in ("production", "internal"):
-        # 备注会形成待确认审计提示（REVIEW），脱敏回归显式人工审批放行正式包
-        data, manifest, _ = server.run_package_request({"mode": mode, "manualReviewApproved": True})
+        if mode == "production":
+            # 备注会形成待确认审计提示（REVIEW），脱敏回归直接走交付层验证 production 脱敏路径
+            data, manifest = _build_production_package(BOM, "redaction.csv")
+        else:
+            data, manifest, _ = server.run_package_request({"mode": "internal"})
         packages[mode] = (data, manifest)
     return packages
 
@@ -341,7 +361,7 @@ def test_multiple_materials_share_same_remark_and_comment_equals_mpn():
     _reset_server_state()
     server.audit_text(bom, "multi.csv", context={"projectName": "多物料备注", "projectId": "PRJ-MULTI"})
     server.run_parameter_verification({"catalog": CATALOG})
-    data, _manifest, _ = server.run_package_request({"mode": "production", "manualReviewApproved": True})
+    data, _manifest = _build_production_package(bom, "multi.csv")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         files = {_rel_name(n): zf.read(n) for n in zf.namelist() if not n.endswith("/")}
     # 共用短备注在所有文本/PDF 中零命中（占位符可出现在审计消息中）
