@@ -16,6 +16,10 @@ build_exts = sorted((ROOT / "build").glob("easybom_v*.eext"), key=lambda p: p.st
 release_exts = sorted((ROOT / "release").glob("easybom_v*.eext"), key=lambda p: p.stat().st_mtime, reverse=True)
 EXT = (build_exts or release_exts or [None])[0]
 DATAS = [(str(ROOT / "README.md"), ".")]
+# 包内 JSON（尤其是 eda_snapshot_basis.json）必须随冻结包复制到 _internal/easybom/；
+# 漏打会导致冻结版启动 EasyBOM-Server 时在 eda_basis.py 处 FileNotFoundError。
+for _json_file in sorted((ROOT / "easybom").glob("*.json")):
+    DATAS.append((str(_json_file), "easybom"))
 if EXT is not None:
     DATAS.append((str(EXT), "extensions"))
 if (ROOT / "QUICKSTART.md").exists():

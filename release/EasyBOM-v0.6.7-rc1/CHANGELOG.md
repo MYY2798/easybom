@@ -30,7 +30,7 @@
 - 新增发布文档、问题反馈模板与 `EasyBOM-Demo/` 合成演示数据。
 - 新增公开反馈渠道：GitHub Issues 模板与备用邮箱 `a124739760@foxmail.com`，同步写入 README、快速安装/常见问题与扩展“关于 / 技术信息”。
 - 修复读取 BOM 后 EDA 原生“元件不存在，上传失败！”弹窗阻塞审计页面的问题（不再自动调用配单链接上传接口）。
-- 未提供未经验证的 Windows EXE；Windows 用户可使用 Python wheel 安装流程或后续经真机验证的启动包。
+- 提供 Windows 一键安装包（`EasyBOM-Setup-v0.6.7-x64.exe`，内置 Python 运行时与本地服务）与便携版（`EasyBOM-Portable-v0.6.7-x64.zip`），普通用户无需自行安装 Python 或配置虚拟环境；同时修复冻结包漏打包 `eda_snapshot_basis.json` 的问题。
 
 ### 升级说明
 

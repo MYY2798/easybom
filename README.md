@@ -17,14 +17,22 @@
 
 ## 下载与安装（v0.6.7 RC1）
 
-本版发行资产位于仓库 `release/` / GitHub Release 草稿：
+**Windows 普通用户（推荐，无需安装或配置 Python）：**
 
-- `EasyBOM-v0.6.7.eext`：嘉立创 EDA 扩展包（重新构建并含 0.6.7 版本号）；
-- `easybom-0.6.7-py3-none-any.whl`：Python 包（已在**全新 venv + 仓库外目录**实测安装并跑通完整交付流程）；
+1. 下载并双击 `EasyBOM-Setup-v0.6.7-x64.exe`，按向导完成安装（默认装到当前用户目录，不需要管理员权限；安装包已内置 Python 运行时与本地服务）。
+2. 从开始菜单/桌面打开 **EasyBOM** 启动器，点击 **打开审计工作台**；本地服务会自动启动。
+3. 点击启动器的 **安装 EDA 扩展**，在嘉立创 EDA 专业版中进入 `高级 → 扩展管理器 → 导入`，选择随安装包附带的 `easybom_v0.6.7.eext`。
+
+也可以使用 `EasyBOM-Portable-v0.6.7-x64.zip` 便携版，解压后直接运行 `EasyBOM.exe`。
+
+其他发行资产：
+
+- `EasyBOM-v0.6.7.eext` / `easybom_v0.6.7.eext`：嘉立创 EDA 扩展包；
+- `easybom-0.6.7-py3-none-any.whl`：Python 包（面向开发者/高级用户、源码运行或命令行用户，已在全新 venv 仓库外验证）；
 - `EasyBOM-Demo.zip` / 仓库内 `EasyBOM-Demo/`：**合成演示数据**（标注，不是真实工程原始导出）；
 - 安装文档与已知问题。
 
-Windows 用户请按 [docs/快速安装.md](docs/快速安装.md) 在独立 venv 中安装 wheel；本 RC1 **不发布未经验证的 Windows EXE**。
+开发者或需要使用命令行/源码运行时，可按 [docs/快速安装.md](docs/快速安装.md) 在独立 venv 中安装 wheel：
 
 ```powershell
 py -3.12 -m venv easybom-venv
