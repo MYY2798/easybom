@@ -170,6 +170,7 @@ PAGE_HTML = """<!doctype html>
   <details class="meta" id="buildDetails" style="margin-left:auto">
     <summary style="cursor:pointer">关于 / 技术信息</summary>
     <span id="buildTech">本地服务 127.0.0.1 · 规则集 __RULESET__ · 启动后显示构建版本</span>
+    <div id="feedbackInfo" style="margin-top:4px">反馈与联系：<a href="https://github.com/MYY2798/easybom/issues/new/choose" onclick="return extOpen(this.href)">GitHub Issues</a>（推荐） · 备用邮箱：<a href="mailto:a124739760@foxmail.com?subject=%E3%80%90EasyBOM%20%E5%8F%8D%E9%A6%88%E3%80%91" onclick="return extOpen(this.href)">a124739760@foxmail.com</a></div>
   </details>
 </header>
 <main>
@@ -1277,6 +1278,11 @@ function openUrl(url){
   }
   try{ if(window.open(url, '_blank')) return true; }catch(e){}
   return false;
+}
+/* “关于 / 技术信息”中的 GitHub Issues / 邮箱链接：EDA 内用 sys_Window.open，普通浏览器保留默认链接行为 */
+function extOpen(url){
+  if(openUrl(url)) return false;
+  return true;
 }
 function csvCell(v){ const s = String(v==null?'':v); return /[",\\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s; }
 $('expCsv').onclick = () => {

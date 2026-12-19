@@ -59,6 +59,7 @@ py -3.12 -m venv easybom-venv
 - [支持的文件格式](docs/支持的文件格式.md)
 - [生产检查能力边界](docs/生产检查能力边界.md)
 - [更新日志](CHANGELOG.md)
+- [反馈与联系](#反馈与联系)
 
 三档模式都在这个页面里切换：
 
@@ -512,6 +513,17 @@ python -m easybom checklist cases/problem_board.csv -o output/checklist.csv
 - 适配器走 OpenAI 兼容 `/chat/completions`；已验证一家厂商：DeepSeek `deepseek-flash`。
 - 请求关闭深度思考（`thinking.type=disabled`），`max_tokens=1600`，超时默认 45 秒（`EASYBOM_AI_TIMEOUT` 可调）；提示词附带问题相关物料行字段，要求模型按固定八列表格输出，无法判断的写「无法判断／需工程师核对」，避免猜测。未配置密钥或调用失败时自动回退本地规则摘要，不阻断报告。
 - 密钥只放本地 `.env` 或环境变量，不写入仓库、日记与报告。
+
+## 反馈与联系
+
+遇到安装问题、疑似误报/漏报、嘉立创 EDA 兼容性问题或有功能建议，欢迎反馈：
+
+- **GitHub Issues（推荐）**：<https://github.com/MYY2798/easybom/issues/new/choose> ，按模板填写并附脱敏信息，便于公开追踪和后续回归；
+- **邮箱（备用）**：<a124739760@foxmail.com> ，主题建议写 `【EasyBOM 反馈】+ 问题简述`，适合没有 GitHub 账号的用户。
+
+反馈时请提供：EasyBOM 版本、EDA 版本、脱敏后的输入片段、实际结果/预期结果与复现步骤；**不要发送未脱敏的客户资料、采购价格或 API Key**。
+
+EasyBOM 不会自动把工程文件或审计结果发送给开发者；只有你主动通过上述任一渠道提交的内容才会被看到。
 
 ## 推进路线
 
