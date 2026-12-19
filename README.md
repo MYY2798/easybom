@@ -20,7 +20,7 @@
 本版发行资产位于仓库 `release/` / GitHub Release 草稿：
 
 - `EasyBOM-v0.6.7.eext`：嘉立创 EDA 扩展包（重新构建并含 0.6.7 版本号）；
-- `EasyBOM-Python.whl`：Python 包（已在**全新 venv + 仓库外目录**实测安装并跑通完整交付流程）；
+- `easybom-0.6.7-py3-none-any.whl`：Python 包（已在**全新 venv + 仓库外目录**实测安装并跑通完整交付流程）；
 - `EasyBOM-Demo.zip` / 仓库内 `EasyBOM-Demo/`：**合成演示数据**（标注，不是真实工程原始导出）；
 - 安装文档与已知问题。
 
@@ -28,7 +28,7 @@ Windows 用户请按 [docs/快速安装.md](docs/快速安装.md) 在独立 venv
 
 ```powershell
 py -3.12 -m venv easybom-venv
-.\easybom-venv\Scripts\python.exe -m pip install .\EasyBOM-Python.whl
+.\easybom-venv\Scripts\python.exe -m pip install .\easybom-0.6.7-py3-none-any.whl
 .\easybom-venv\Scripts\python.exe -m easybom serve
 # 浏览器打开 http://127.0.0.1:8787/
 ```

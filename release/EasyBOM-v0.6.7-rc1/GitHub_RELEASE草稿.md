@@ -11,11 +11,12 @@
 - **界面更清楚**：顶部摘要显示工程/板卡/PCB 器件/原理图器件/实例/当前 CPL/坐标/预检/生产资格；新手 5 步指引；页头简洁版本状态。
 - **支持格式扩展**：CPL 支持 CSV / XLSX / XLS / TXT / TSV。
 - **全新环境安装验证**：wheel 内含坐标基准 JSON；在仓库外全新 venv 安装并跑通审计→快照→CPL→预检→正式包→package-check。
+- **公开反馈渠道**：GitHub Issues 模板（推荐）与备用邮箱 `a124739760@foxmail.com`，同步写入 README、安装/常见问题文档与扩展“关于 / 技术信息”。
 
 ## 下载资产
 
 - `EasyBOM-v0.6.7.eext` — 嘉立创 EDA 扩展（版本 0.6.7）
-- `EasyBOM-Python.whl` — Python 包（0.6.7）
+- `easybom-0.6.7-py3-none-any.whl` — Python 包（0.6.7，标准 wheel 文件名，可直接 `pip install`）
 - `EasyBOM-Demo.zip` — 合成演示数据（明确标注，不是真实工程）
 - `快速安装指南.md`、`CHANGELOG.md`、`已知问题.md`、`SHA256SUMS.txt`
 
@@ -23,7 +24,8 @@
 
 ## 验证摘要
 
-- 自动化测试：506 passed（详见随附验收资料）
+- 自动化测试：508 passed（详见随附验收资料）
+- 真实嘉立创 EDA V4.1.128 扩展导入与读取 BOM：通过（工程读取无原生弹窗阻塞）
 - 真实浏览器页面冒烟：通过（摘要字段、5 步指引、CPL PASS、非法 CPL 失效、缺 CPL 阻断）
 - 全新 venv 仓库外安装：通过（生产包 `package-check`：ok=true、PASS、productionEligible=true、CPL 2/2）
 - 真实工程 26 器件调查：全部为插件/通孔（不进入 SMT 生产 CPL）
@@ -35,4 +37,4 @@
 ## 升级与反馈
 
 - 升级：`pip install -U` 新 wheel，重新导入新版 `.eext`，重启本地服务。
-- 反馈：请使用 GitHub Issue 模板，附脱敏输入；勿上传客户机密、采购价格、API Key 或完整个人信息。
+- 反馈：推荐到 GitHub Issues 按模板提交（<https://github.com/MYY2798/easybom/issues/new/choose>）；没有 GitHub 账号可发邮件到 `a124739760@foxmail.com`（主题建议 `【EasyBOM 反馈】+ 问题简述`）。请附脱敏输入；勿上传客户机密、采购价格、API Key 或完整个人信息。EasyBOM 不会自动上传工程文件或审计结果。

@@ -28,6 +28,8 @@
 - 版本统一到 `0.6.7`：Python 包、服务 health、扩展清单、页面版本、交付包 `manifest.toolVersion`。
 - 全新 venv（仓库外工作目录）安装 wheel 后完成启动、健康检查、审计、同步快照、CPL 核对、预检、正式/内部包及 `package-check` 验收。
 - 新增发布文档、问题反馈模板与 `EasyBOM-Demo/` 合成演示数据。
+- 新增公开反馈渠道：GitHub Issues 模板与备用邮箱 `a124739760@foxmail.com`，同步写入 README、快速安装/常见问题与扩展“关于 / 技术信息”。
+- 修复读取 BOM 后 EDA 原生“元件不存在，上传失败！”弹窗阻塞审计页面的问题（不再自动调用配单链接上传接口）。
 - 未提供未经验证的 Windows EXE；Windows 用户可使用 Python wheel 安装流程或后续经真机验证的启动包。
 
 ### 升级说明
