@@ -21,8 +21,9 @@ EXT_DIR = ROOT / "extension"
 OUT_DIR = ROOT / "build"
 
 # 打包时要跳过的开发期文件（对应官方 SDK 的 .edaignore 语义，这里只列必需的几个）
+# 注意：README.md / CHANGELOG.md / LICENSE 必须随扩展包携带，供扩展广场详情页和审核使用。
 SKIP_NAMES = {".edaignore", "package.json", "package-lock.json", "tsconfig.json",
-              "eslint.config.mjs", "README.md"}
+              "eslint.config.mjs"}
 SKIP_DIRS = {"node_modules", "src", "build", "config", "__pycache__"}
 
 

@@ -38,12 +38,10 @@
   <div id="connBadge" class="tip" style="display:none"></div>
 
   <div id="fail" style="display:none">
-    <p id="failMsg">没连上 <code>127.0.0.1:8787</code>（到 8791 都试过了）。在命令行里启动一次即可（窗口保持开着）：</p>
-    <span class="cmd">easybom serve</span>
-    <p>第一次用、还没装过命令的话：</p>
-    <span class="cmd">python -m venv .venv
-.venv\Scripts\activate
-pip install -e .</span>
+    <p id="failMsg">没连上 <code>127.0.0.1:8787</code>（到 8791 都试过了）。EasyBOM 扩展需要配合本机 EasyBOM 服务使用，请先安装并启动 EasyBOM：</p>
+    <span class="cmd">1. 下载并安装 EasyBOM-Setup-v0.6.7-x64.exe
+2. 从开始菜单或桌面启动 EasyBOM（内置本地服务）</span>
+    <p class="tip">下载地址：<code>https://github.com/MYY2798/easybom/releases</code>（无需自行安装 Python）。启动后点下方按钮重试。</p>
     <button class="primary" id="retry">重试连接</button>
     <div class="tip">工程数据只在本地流转：BOM 发给 127.0.0.1 的本地服务，不上传外网。</div>
   </div>
