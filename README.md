@@ -4,6 +4,12 @@
 >
 > **v0.6.7** · 本地运行 · 默认离线 · 可选 AI / 立创商城增强 · 主要验证环境：Windows + 嘉立创 EDA 专业版 V4.1.128
 
+**参赛项目：嘉立创EDA AI生态热身赛 · 工具生态赛道**
+
+**参赛话题：`#嘉立创EDA AI生态热身赛`**
+
+**演示视频：** [产品介绍视频（B站）](https://www.bilibili.com/video/BV1ccUWz6E4z) · [安装引导视频（B站）](https://www.bilibili.com/video/BV1fKUWzKE9A)
+
 ![审计台在嘉立创 EDA 中弹出](docs/shots/eda-audit.png)
 
 ## 它能帮你先拦住什么
@@ -53,6 +59,18 @@ py -3.12 -m venv easybom-venv
 4. 换 `EasyBOM-Demo/03_CPL/新CPL_正确.csv` → 2/2 匹配、预检 PASS、可导出正式生产包。
 
 > 演示数据为**合成数据**；详见 `EasyBOM-Demo/先看这里.md`。原“浇花”真实工程 26 个器件经调查全部为插件/通孔，不再作为 SMT 坐标演示对象，原始工程未被修改。
+
+### 三个可运行测试案例（快速复核）
+
+在按下方命令安装好环境后，以下 3 个案例可直接复现；预期结果已在 v0.6.7 本机实测：
+
+| 案例 | 运行命令 | 预期结果 |
+|---|---|---|
+| 1. 干净最小系统板 | `python -m easybom audit cases/clean_minimal_board.csv -o output/clean.md` | 正常生成报告：0 Error / 0 Warning（仅 Info 提示） |
+| 2. 问题板 | `python -m easybom audit cases/problem_board.csv -o output/problem.md` | 报告列出重复位号、缺采购信息、缺封装、缺参数值、数量异常、零数量未标注等问题（实测 Error 2 / Warning 5 / Info 6） |
+| 3. 两版 BOM 改版对比 | `python -m easybom diff cases/board_v1.csv cases/board_v2.csv -o output/diff.md` | 报告列出新增 2、删除 2、变更 1，并单列高风险变化（实测高风险 2、提示 2） |
+
+> 输入文件均随仓库提供，结果由本地规则引擎实时生成，不依赖模型或外部服务。
 
 ## 装进嘉立创 EDA
 
@@ -257,7 +275,7 @@ python -m easybom benchmark run --dataset benchmark/datasets -o benchmark/report
 python -m easybom benchmark compare --baseline benchmark/baselines/v0.5.0.json --current benchmark/reports/summary.json --fail-on-regression
 python -m easybom benchmark report --input benchmark/reports/summary.json -o benchmark/reports/summary.html
 
-# 跑离线回归测试，预期 293 passed
+# 跑离线回归测试，预期 517 passed
 pytest -q
 
 # 可视化审计台：本机起服务，浏览器拖入 BOM 直接看分级审计表（不上传外网）
@@ -484,7 +502,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 pytest -q
 ```
 
-预期结果：`293 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
+预期结果：`517 passed`。用例覆盖 BOM 解析、器件分类推断、重复位号、缺字段、汇总、改版对比、采购表、归并清单 CSV、Word 报告导出、HTML 报告导出、桥接路径匹配、跨页去重合并、多工程串行编排与失败隔离、`audit-project` 报告落盘与失败隔离、`audit-dir` 目录批量审计（隐藏文件/pages 跳过、坏文件不中断、单文件报告镜像落盘）、GBK 编码 CSV 读取、报告来源追踪（生成时间/规则集版本/模型状态）、改版风险分级（删除/封装/料号/数量突变/新增）、采购核对表待确认项、五板批量产物清单、平台表头兼容、XLSX 多工作表读取、数量列无法识别提示、被动器件参数单位/数码法等价归一、封装族与器件类别矛盾检查、问题清单分组聚合、缺陷注入器（五板方案覆盖全部 25 条离线规则、分级一致、扩展列按需补列）、模型离线回退与主备切换、供应链数据源接入（默认零影响 / 接入后 8 条规则逐条命中 / 缺失字段不误判 / 单料号异常不中断 / 封装兼容判定），以及立创商城实时数据源（真实报文形状字段映射 / 查无此料与 411 额度熔断区分 / 断点续查命中缓存 / 替代料接口降级 / 缓存过期与损坏容错）、审计台页面供应链开关（默认关闭不联网 / 勾选后状态行与供应链问题 / 关闭恢复纯离线 / 重开全走缓存不再联网 / 切规则不丢开关 / 导出报告带状态行），DNP/选装变体识别、零数量未标注、替代料缺条件、关键参数缺失、极性方向提示、系列名料号识别及其收窄边界（测试点/RJ45/变压器/跳线不误报），以及演示板 v1 命中演示规则集 / v2 清零的回归断言、BOM↔CPL 一致性检查（CSV/XLSX 解析、角色跳过、缺失/多余/重复/DNP/坐标字段/封装/数量规则、CLI 与页面 API）、AI 动态分批与输出校验重试、立创供应链覆盖率状态拆分。
 
 ## 复现说明
 
@@ -496,7 +514,7 @@ cd easybom
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -q                      # 预期 293 passed
+pytest -q                      # 预期 517 passed
 
 # 审计样例问题板，生成 Markdown 报告
 python -m easybom audit cases/problem_board.csv -o output/problem_audit.md
