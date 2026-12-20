@@ -411,8 +411,17 @@ def normalize_snapshot(raw: Any, *, source: str = "") -> Dict[str, Any]:
         "revision": revision,
         "generatedAt": _clean(data.get("generatedAt")) or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source": _clean(data.get("source") or source),
-        # 输入快照版本与 EDA 版本如实保留，便于识别历史缺基准快照；缺失不猜测
-        "inputSchemaVersion": _clean(data.get("schemaVersion")),
+        # 输入快照版本与 EDA 版本如实保留，便于识别历史缺基准快照；缺失不猜测。
+        # 真实 EDA 页面/CLI 导出的原始字段是 snapshotSchemaVersion，旧接口才叫 schemaVersion；
+        # 已归一化的快照自身一定带 inputSchemaVersion。必须优先保留该字段（哪怕为空），
+        # 否则二次 normalize 会把归一化结果里的 schemaVersion=2.0 误当“原始输入版本”，
+        # 导致同一快照第一次 digest 与第二次不同：CPL 校验绑定的是二次 digest，而预检附带
+        # 新鲜原始快照只归一化一次，会被误判为“工程已变化”并清掉刚通过的坐标验证。
+        "inputSchemaVersion": _clean(
+            data.get("inputSchemaVersion")
+            if "inputSchemaVersion" in data
+            else (data.get("snapshotSchemaVersion") or data.get("schemaVersion") or "")
+        ),
         "edaVersion": _clean(data.get("edaVersion") or data.get("eda_version") or ""),
         "boards": boards_out,
     }

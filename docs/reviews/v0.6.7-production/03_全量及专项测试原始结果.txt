@@ -1,0 +1,28 @@
+EasyBOM v0.6.7 第五轮 全量及专项测试原始结果
+提交: 4085e91f820c1f989d69dffd6d29ad1a50e35d0e (fix/v0.6.7-core-correctness)
+执行时间: 2026-12-19 (UTC+8)
+
+[1] 全量自动化测试
+命令: .\.venv\Scripts\python.exe -m pytest -q --color=no tests
+........................................................................ [ 14%]
+........................................................................ [ 29%]
+........................................................................ [ 43%]
+........................................................................ [ 58%]
+........................................................................ [ 72%]
+........................................................................ [ 87%]
+...............................................................          [100%]
+495 passed in 186.29s (0:03:06)
+
+[2] 关闭 color 的专项回归（CPL/坐标基准/生产资格/P1-01/历史 round4 等）
+命令: .\.venv\Scripts\python.exe -m pytest -q --color=no tests\test_cpl_snapshot_integration.py tests\test_production_eligibility.py tests\test_snapshot_coordinate_contract.py tests\test_eda_page_snapshot.py tests\test_p1_01_bom_value_mapping.py tests\test_v067_round4_cpl.py tests\test_v067_round4_session.py tests\test_v067_round4_redaction.py tests\test_v067_final_review.py tests\test_v067_core.py tests\test_v067_acceptance_fixes.py tests\test_v064_preflight.py tests\test_v065_delivery.py tests\test_v066_leftovers.py
+........................................................................ [ 51%]
+....................................................................     [100%]
+140 passed in 51.54s
+
+[3] 默认收集范围
+命令: .\.venv\Scripts\python.exe -m pytest --collect-only -q
+495 tests collected in 2.09s
+
+[4] 快照基准一致性
+命令: .\.venv\Scripts\python.exe tools\sync_snapshot_basis.py --check
+OK: EDA 快照坐标基准定义与权威 JSON 一致

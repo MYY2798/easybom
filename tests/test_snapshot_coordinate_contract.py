@@ -99,6 +99,30 @@ def test_normalize_preserves_schema_source_and_rejects_missing_basis_as_unverifi
     assert unverified["checked"] is False
 
 
+def test_normalize_snapshot_is_idempotent_for_gui_and_cli_schema_fields():
+    """真机回归：原始快照只带 snapshotSchemaVersion 时，重复归一化不得改变 digest。
+
+    曾出现：首次 normalize 记录 inputSchemaVersion=""，而把归一化结果再 normalize 时
+    又把它当成 schemaVersion=2.0，digest 由 cdad… 变成 7282…。CPL 校验绑定二次 digest，
+    后续预检附带新鲜原始快照只归一化一次，被误判工程变化并清掉已通过的坐标验证。
+    """
+    raw = {"snapshotSchemaVersion": "2.0", "source": "eda_page", "projectId": "P1",
+           "projectName": "幂等测试", "variant": "STANDARD", "edaVersion": "4.1.128",
+           "boards": [_pcb_board("B1", [_comp("R1", 2374, -1965, 180)])]}
+    first = normalize_snapshot(raw)
+    second = normalize_snapshot(first)
+    third = normalize_snapshot(second)
+    assert first["inputSchemaVersion"] == "2.0"
+    assert second["inputSchemaVersion"] == "2.0"
+    assert first["digest"] == second["digest"] == third["digest"]
+    assert first == second == third
+
+    # 缺少任何版本字段的历史输入，归一化后也保持""且不再漂变
+    bare = normalize_snapshot({"source": "legacy", "boards": []})
+    assert bare["inputSchemaVersion"] == ""
+    assert normalize_snapshot(bare)["digest"] == bare["digest"]
+
+
 def test_missing_origin_or_conflicting_axis_basis_is_never_passed():
     cpl = _cpl("Designator,Mid X (mm),Mid Y (mm),Layer,Rotation,Footprint\nR1,60.2996,-49.911,Top,180,0603\n")
 

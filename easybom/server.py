@@ -3304,7 +3304,7 @@ class EasyBOMHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
         # 默认日志太吵：只留一行简短访问记录，方便排查扩展调用是否打到服务上
-        print(f"[easybom] {self.address_string()} {fmt % args}", flush=True)
+        print(f"[easybom] {self.address_string()} {fmt % args} origin={self.headers.get('Origin')!r}", flush=True)
 
     # ---- 基础响应 ----
     def _send(self, code: int, body: bytes, content_type: str) -> None:

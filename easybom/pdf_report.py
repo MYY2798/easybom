@@ -9,13 +9,25 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 import os
 from xml.sax.saxutils import escape as _xml_escape
 
 PDF_REPORT_VERSION = "1.0"
 
 _FONT_NAME = "EasyBOMCJK"
+# 当前嵌入字体实际覆盖的 Unicode 码点；用于把缺字（如微软雅黑缺 U+2194“↔”）
+# 替换为 ASCII 等价写法，避免 reportlab 输出豆腐块方框。
+_FONT_CMAP: Optional[Set[int]] = None
+# 仅当字体确实缺少对应字形时才使用的安全替代；字体本身支持时保持原文。
+_PDF_CHAR_FALLBACKS = {
+    "↔": "-",
+    "↕": "|",
+    "⇄": "<->",
+    "⇆": "<->",
+    "✓": "√",
+    "✗": "×",
+}
 _FONT_CANDIDATES = [
     (r"C:\Windows\Fonts\msyh.ttc", 0),
     (r"C:\Windows\Fonts\msyhbd.ttc", 0),
@@ -29,6 +41,7 @@ _FONT_CANDIDATES = [
 
 
 def _ensure_font() -> str:
+    global _FONT_CMAP
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfbase.ttfonts import TTFont
@@ -39,11 +52,15 @@ def _ensure_font() -> str:
         try:
             if not Path(candidate).exists():
                 continue
-            pdfmetrics.registerFont(TTFont(_FONT_NAME, candidate, subfontIndex=sub_index))
+            font = TTFont(_FONT_NAME, candidate, subfontIndex=sub_index)
+            pdfmetrics.registerFont(font)
             pdfmetrics.registerFontFamily(
                 _FONT_NAME, normal=_FONT_NAME, bold=_FONT_NAME,
                 italic=_FONT_NAME, boldItalic=_FONT_NAME,
             )
+            # TTFontFace.charToGlyph 是 reportlab 解析出的码点→字形映射；
+            # 保留一份码点集合，文本渲染前据此替换字体缺字。
+            _FONT_CMAP = set(getattr(font.face, "charToGlyph", {}).keys())
             return _FONT_NAME
         except Exception:
             continue
@@ -53,11 +70,26 @@ def _ensure_font() -> str:
         "STSong-Light", normal="STSong-Light", bold="STSong-Light",
         italic="STSong-Light", boldItalic="STSong-Light",
     )
+    _FONT_CMAP = None
     return "STSong-Light"
 
 
+def _safe_text_with_cmap(text: str, cmap: Optional[Set[int]]) -> str:
+    """把当前字体不支持的字符替换为安全占位，避免 PDF 出现方框。"""
+    if not text or cmap is None:
+        return text
+    out: List[str] = []
+    for ch in text:
+        if ch in "\n\r\t" or ord(ch) in cmap:
+            out.append(ch)
+        else:
+            out.append(_PDF_CHAR_FALLBACKS.get(ch, "?"))
+    return "".join(out)
+
+
 def _esc(value: Any) -> str:
-    return _xml_escape(str(value if value is not None else ""))
+    text = str(value if value is not None else "")
+    return _xml_escape(_safe_text_with_cmap(text, _FONT_CMAP))
 
 
 def _num(value: Any, digits: int = 2) -> str:
@@ -185,7 +217,8 @@ def build_preflight_pdf(
             self.saveState()
             self.setFont(font, 7)
             self.setFillColor(colors.HexColor("#64748b"))
-            self.drawString(15 * mm, 9 * mm, "EasyBOM 综合审计报告 · " + meta_project[:60])
+            footer_project = _safe_text_with_cmap(meta_project[:60], _FONT_CMAP)
+            self.drawString(15 * mm, 9 * mm, "EasyBOM 综合审计报告 · " + footer_project)
             self.drawRightString(A4[0] - 15 * mm, 9 * mm, f"第 {self._pageNumber} / {total_pages} 页")
             self.setStrokeColor(colors.HexColor("#cbd5e1"))
             self.setLineWidth(0.4)

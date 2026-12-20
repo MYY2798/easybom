@@ -1789,14 +1789,71 @@ async function recheckProject(mode){
     if(S.tab === 'issues' && S.data) renderIssues();
   }
 }
+/* v0.6.7 人工复核闭环：豁免不能只是一个点击，必须留下“说明 + 批准人”。
+   旧实现只发送 findingId/status，后端规范化时会把这种记录判为缺少批准人（无效），
+   预检仍停留在 REVIEW。这里用页内模态框收集这两项，提交仍走原有 /api/issue-status，
+   由后端继续做作用域、有效期、批准状态等校验，不在前端绕过任何生产资格规则。 */
+function openWaiverDialog(fid){
+  const oldDlg = $('waiveDlg'); if(oldDlg) oldDlg.remove();
+  const st = (S.issueStatuses || {})[fid] || {};
+  const desTxt = (st.designators || []).join(', ') || '—';
+  const mask = document.createElement('div');
+  mask.id = 'waiveDlg';
+  mask.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px';
+  /* 注意：页面是普通 Python 字符串常量，这里不要写 \' 转义；CSS 多词字体名不加引号即可。 */
+  mask.innerHTML = '<div style="width:min(560px,96vw);background:#fff;border-radius:12px;padding:18px 20px;box-shadow:0 18px 50px rgba(0,0,0,.25);font:14px/1.6 -apple-system,Segoe UI,Microsoft YaHei,sans-serif">'
+    + '<h3 style="margin:0 0 6px">人工复核豁免</h3>'
+    + '<div style="color:#4b5563;margin-bottom:10px">问题位号：<b style="font-family:Consolas,monospace">' + esc(desTxt) + '</b> · 规则：<code>' + esc(st.rule || fid) + '</code></div>'
+    + '<div style="padding:8px 10px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:12px">' + esc(st.message || '') + '</div>'
+    + '<label style="display:block;margin-bottom:4px"><b>批准人</b>（必填）</label>'
+    + '<input id="waiveApprover" type="text" maxlength="80" placeholder="例如：张三（设计人/项目负责人）" style="width:100%;padding:8px 10px;border:1px solid #d0d7de;border-radius:8px;font:inherit;margin-bottom:10px">'
+    + '<label style="display:block;margin-bottom:4px"><b>豁免说明</b>（必填，写明确认依据）</label>'
+    + '<textarea id="waiveNote" maxlength="500" placeholder="例如：个人打样、按参数人工选型，暂无厂家料号；确认接受并自行核对规格" style="width:100%;min-height:82px;padding:8px 10px;border:1px solid #d0d7de;border-radius:8px;font:14px/1.6 inherit;resize:vertical"></textarea>'
+    + '<div id="waiveErr" style="display:none;color:#b91c1c;margin-top:8px"></div>'
+    + '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">'
+    + '<button type="button" id="waiveCancel">取消</button>'
+    + '<button type="button" class="primary" id="waiveConfirm">确认豁免并留痕</button></div></div>';
+  document.body.appendChild(mask);
+  const close = () => { try{ mask.remove(); }catch(e){} };
+  mask.addEventListener('click', (ev) => { if(ev.target === mask) close(); });
+  if($('waiveCancel')) $('waiveCancel').onclick = close;
+  if($('waiveConfirm')) $('waiveConfirm').onclick = async () => {
+    const approver = String(($('waiveApprover') && $('waiveApprover').value) || '').trim();
+    const note = String(($('waiveNote') && $('waiveNote').value) || '').trim();
+    const err = $('waiveErr');
+    if(!approver || !note){
+      if(err){ err.style.display = 'block'; err.textContent = '批准人与豁免说明都必须填写，否则后端不会把该豁免视为有效。'; }
+      return;
+    }
+    const btn = $('waiveConfirm'); if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
+    try{
+      const resp = await fetch('/api/issue-status', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({findingId:fid, status:'waived', note:note, approvedBy:approver})});
+      const d = await resp.json().catch(() => ({}));
+      if(!resp.ok || d.error){ throw new Error(d.error || ('HTTP ' + resp.status)); }
+      adoptProject(d.project, d.issueStatuses);
+      if(S.tab === 'issues' && S.data) renderIssues();
+      // 豁免记录写入后旧预检已不代表当前会话，清空结果并提示重新预检，避免页面继续展示过期 REVIEW
+      if(S.preflight){ S.preflight = null; renderPreflight(); renderProdSummary(); }
+      close();
+      toast('已记录人工豁免（批准人：' + approver + '），请点击「重新预检」确认最新状态');
+    }catch(e){
+      if(btn){ btn.disabled = false; btn.textContent = '确认豁免并留痕'; }
+      if(err){ err.style.display = 'block'; err.textContent = '保存失败：' + (e && e.message ? e.message : e); }
+    }
+  };
+  const ap = $('waiveApprover'); if(ap) ap.focus();
+}
 async function markIssueStatus(fid, waived){
+  // 标记豁免先收集“批准人 + 说明”，不再发送必然无效的裸豁免请求
+  if(waived){ openWaiverDialog(fid); return; }
   try{
-    const resp = await fetch('/api/issue-status', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({findingId:fid, status:waived ? 'waived' : 'open'})});
+    const resp = await fetch('/api/issue-status', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({findingId:fid, status:'open'})});
     const d = await resp.json().catch(() => ({}));
     if(!resp.ok || d.error){ toast('状态保存失败：' + (d.error || resp.status)); return; }
     adoptProject(d.project, d.issueStatuses);
     if(S.tab === 'issues' && S.data) renderIssues();
-    toast(waived ? '已标记豁免' : '已恢复待处理');
+    if(S.preflight){ S.preflight = null; renderPreflight(); renderProdSummary(); }
+    toast('已恢复待处理，旧预检结果已失效');
   }catch(e){ toast('状态保存失败：' + (e && e.message ? e.message : e)); }
 }
 if($('syncProjectBtn')) $('syncProjectBtn').onclick = () => syncProjectSnapshot(false);
