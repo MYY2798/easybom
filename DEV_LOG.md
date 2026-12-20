@@ -384,3 +384,17 @@
 - 测试结果：`tests/test_v065_delivery.py` 更新为新目录布局与边界断言（6 passed）；新增 `tests/test_v066_leftovers.py` 7 passed（企业批量四项检查、批准/禁用/变更/豁免边界、真实 PDF、版本对比、CLI batch、旧扁平包兼容、服务端批量与 PDF）；全量 pytest `354 passed in 111.84s`；`ui_v066_check.py` Playwright + Edge + mock EDA 实测 UI OK（SMT 模板 PASS，生产包 22 文件 / 内部包 24 文件均通过 `package-check`，生产包根目录 `EasyBOM_MockProj_STANDARD` 且含真实 PDF；企业批量模板页面传入批准清单/变更记录/上一版 BOM 后四项新检查均识别，导出包含 TX-UI-1 与版本对比，pageerrors []）；页面脚本 `node --check` 通过；Windows 冻结版 doctor v0.6.6 全部 PASS，冻结版 package / package-check 通过（21 个文件已核对，内含 118624 字节 `%PDF-1.4` 综合审计报告）。
 - 版本/文档：版本升到 0.6.6（`__init__.py` / `pyproject.toml` / `extension.json`），`pyproject.toml` 与 `requirements.txt` 新增 `reportlab>=4.0` 依赖；README / QUICKSTART / roadmap 增加 v0.6.6 说明并修复 QUICKSTART 尾部损坏内容。
 - 遗留问题：真实嘉立创 EDA 工程快照与真实工厂回传交付格式仍建议在实机项目验收；规划文档 v0.7.0 起的采购成本、本地标准物料库、ECO 等属于后续版本。
+
+## v0.6.7：生产正确性闭环与正式发布（2026-12-20）
+
+- 技术进度（CPL 与坐标）：CPL 坐标改为整串严格解析，非法数字进入行级错误并阻断交付；X/Y 跨轴混用单位报 `cpl_axis_unit_mismatch`；工程快照统一携带 `unit` 与完整 `coordinate` 基准，缺失基准返回 `UNVERIFIED` 而不是静默比较；活动 CPL 与当前 BOM 版本、快照摘要、文件哈希绑定，换 CPL 或换快照后旧 `PASS` 立即失效。
+- 技术进度（生产资格与交付）：统一 `productionEligible` 判定，只有预检 PASS 才能导出正式生产包；旧 CPL `FAILED`、缺失基准 `UNVERIFIED`、REVIEW 仅允许内部审计包；新增独立 `easybom package-check` 校验模式、清单、CPL 哈希、脱敏约束与文件完整性；人工豁免在页面填写批准人与说明并留痕；生产包备注自由文本脱敏；PDF 增加缺字回退。
+- 真实 EDA 验收（嘉立创 EDA 专业版 V4.1.128）：RC1 阶段在真实「浇花」工程验证 2 块板/26 器件快照；旧 CPL 的 R1 ΔX=2.0066 mm 超过 0.05 mm 容差 → `FAILED` → 预检 `BLOCKED`、正式生产包 HTTP 400 被拒；新 CPL 24/24 `PASSED`；缺失基准为 `UNVERIFIED`；换 CPL 后旧通过状态失效，重新预检恢复。
+- 真实 EDA 正式流程（「51单片机核心板」演示副本）：BOM 16 行、快照 40 实例、35 个 SMT 位号；BOM↔CPL 与 PCB↔CPL 均 35/35、容差 0.05 mm；首次预检 `REVIEW`（7 项 `purchase_key_missing`，必需检查 3/4）→ GUI 逐条填人工豁免（批准人「张三」，带 finding / 时间 / auditId 留痕）→ 重新预检 `PASS`（4/4）→ GUI 导出正式生产包 `51_production_v0.6.7.zip`（161,446 bytes，SHA256 `2515a4f447a91e3f1446db8118c8d3e11d4517cd047d19999321e4e92ada56c3`，manifest `status=PASS`、`toolVersion=0.6.7`，7 条豁免均有效）。
+- 测试结果：2026-12-20 全量 `pytest -q tests --color=no` → **517 passed in 122.67s**；全新 venv 仓库外安装 wheel 后完成 audit → 快照 → CPL 2/2 PASSED → 预检 PASS → 正式包 → `package-check` `ok=true`。
+- 安装与发布：v0.6.7 正式 Release 提供 Windows 一键安装包、便携版、标准 wheel、两个 `.eext` 与演示/文档资产，共 11 个资产；静默安装、内置服务 `/api/health`、卸载和便携版启动均通过。发布标签 `v0.6.7` 指向提交 `cb8d7f5`；扩展广场包处于审核中，安装包尚未做商业代码签名。
+- 决策与口径：`2.0066 mm` 旧 CPL 偏移及 `EasyBOM-Demo/` 为明确标注的合成演示数据；真实「浇花」工程 26 个器件全部为插件/通孔，不作为 SMT 坐标演示对象。
+- 供应链口径修正：`LcscProvider` 已在 v0.3.0 / v0.3.1 接入，CLI `--lcsc` 与审计台开关可用；依赖立创商城网页前端内部接口（非官方开放平台 API），匿名约 20 多个料号后触发 411，结果缓存 24 小时并支持断点续查。此前验收表中的“预留未接入”已更正。
+- 模型实测：2026-12-20 重新执行 `render cases/problem_board.csv --ai`，真实调用 DeepSeek `deepseek-flash` 成功，2 批、12 行八列表格、耗时 8.1 秒、估算约 ¥0.0039；离线定级保持 Error 2 / Warning 5 / Info 6。记录见 `docs/模型实测记录.md` 与 `docs/evidence/model_repro_deepseek_2026-12-20.json`；备选厂商仅有配置与切换代码，尚未实测。
+- 证据入口：新增 `docs/验收证据_v0.6.7.md`、`docs/模型实测记录.md` 与 `docs/reviews/v0.6.7-release/` 最终验收报告；README 首屏集中链接验收证据；`release/SHA256SUMS.txt` 补齐为覆盖 Release 中除自身外全部 10 个资产；A10 / A12 / A13 与 `docs/compliance.md` 已统一口径。
+- 遗留问题：备选模型厂商尚未做真实调用；扩展广场审核结果待定；外部真实用户试用与社区反馈仍在起步阶段；参赛报名/立项通过时间记录需参赛者自行留存并向主办方确认。

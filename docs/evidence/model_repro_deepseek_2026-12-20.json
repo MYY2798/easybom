@@ -1,0 +1,65 @@
+{
+  "runDate": "2026-12-20",
+  "provider": "deepseek",
+  "modelRequested": "deepseek-flash",
+  "providerReported": "deepseek/deepseek-flash",
+  "apiBase": "https://api.deepseek.com",
+  "requestMode": "api",
+  "requestModeLabel": "自带 Key 联网",
+  "command": ".\\.venv\\Scripts\\python.exe -m easybom render cases\\problem_board.csv -o output\\model_repro_20261220\\problem_board_ai.html --ai",
+  "input": "cases/problem_board.csv",
+  "inputRows": 5,
+  "expected": {
+    "exitCode": 0,
+    "offlineCounts": {
+      "Error": 2,
+      "Warning": 5,
+      "Info": 6
+    },
+    "aiAvailable": true,
+    "providerContains": "deepseek/deepseek-flash",
+    "tableColumns": [
+      "位号",
+      "类别",
+      "检查项",
+      "发现",
+      "证据",
+      "风险",
+      "建议动作",
+      "人工确认"
+    ],
+    "mustIncludeRuleIds": [
+      "duplicate_designator",
+      "missing_purchase_info",
+      "missing_footprint",
+      "param_spec_missing"
+    ]
+  },
+  "actual": {
+    "exitCode": 0,
+    "generatedAt": "2026-12-20 20:22:07",
+    "reportSizeBytes": 198441,
+    "reportSha256": "89b96e889f55c0fbeb32291a6835e2e7578556bf105f9024b3cdc4ad8afa2cc2",
+    "offlineCounts": {
+      "Error": 2,
+      "Warning": 5,
+      "Info": 6,
+      "items": 5
+    },
+    "ruleset": "v1.3.0（离线 25 条：Error 3、Warning 13、Info 9；供应链 8 条：Error 0、Warning 6、Info 2）",
+    "auditId": "A-9686B0187D",
+    "aiAvailable": true,
+    "provider": "deepseek/deepseek-flash",
+    "elapsedSeconds": 8.1,
+    "note": "共 2 批，按批合并输出。",
+    "cost": {
+      "tokensIn": 1591,
+      "tokensOut": 1175,
+      "yuan": 0.0039,
+      "baseline": "DeepSeek 官方价（输入¥1/M、输出¥2/M），估算值，以账单为准"
+    },
+    "tableRows": 12,
+    "summaryMarkdown": "### 第 1/2 批（本批 12 条规则命中）\n\n结论概览：明确错误 2 条，风险疑点 5 条，信息不足 4 条\n\n| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |\n|---|---|---|---|---|---|---|---|\n| R1 | 明确错误 | duplicate_designator | 位号 R1 重复出现，两行均使用 R1 | 两行位号均为 R1，值分别为 10k、20k，制造商料号分别为 RES-0603-10K、RES-0603-20K | 单板内重复位号会导致重复投料或贴装位号冲突 | 确认是否为多板合并导出；若为单板 BOM，需修正其中一行位号 | 需工程师核对 |\n| U1 | 明确错误 | missing_purchase_info | 缺少料号、供应商料号和参数值 | 制造商料号 —、供应商料号 —、值 — | 无法进行采购核对与下单 | 补充制造商料号、供应商料号或清晰参数值 | 需工程师核对 |\n| R3 | 风险疑点 | missing_footprint | 缺少封装信息 | 封装 — | 贴片焊接或装配核对可能出错 | 补充封装信息 | 需工程师核对 |\n| U1 | 风险疑点 | missing_value | 参数值为空 | 值 — | 无法识别物料参数，影响采购与核对 | 补充型号或其他可识别参数 | 需工程师核对 |\n| R3 | 风险疑点 | purchase_key_missing | 既无制造商料号也无供应商编号 | 制造商料号 —、供应商料号 — | 采购只能按参数人工选型，无法直接下单 | 补制造商完整料号或供应商编号 | 需工程师核对 |\n| C1 | 风险疑点 | quantity_ref_mismatch | 数量 0 与位号个数 1 不一致 | 数量 0.0，位号 C1 单行 | 采购数量与位号清单不符，可能漏料或多料 | 核对采购数量与位号清单，补齐位号或修正数量 | 需工程师核对 |\n| C1 | 风险疑点 | zero_qty_unmarked | 数量为 0 但未标注 DNP 或选装状态 | 数量 0.0，备注 — | 无法判断是漏贴、禁贴还是数量填错 | 核对该行是否应贴装，并在装配状态或备注列明确标注 | 需工程师核对 |\n| R2 | 信息不足 | designator_gap | R 系列位号存在跳号 R2 | 规则命中 designator_gap，位号 R2 | 可能为删件后未重排位号，也可能存在整行漏料 | 确认无整行漏料即可 | 需工程师核对 |\n| U1 | 信息不足 | missing_manufacturer_pn | 缺少制造商料号 | 制造商料号 — | 跨商城比价和替代料核对需人工补 | 补制造商料号 | 需工程师核对 |\n| R1 | 信息不足 | missing_supplier_pn | 缺少供应商料号（两行 R1 均命中） | 两行供应商料号均为 — | 采购下单前仍需核对商城编号 | 补充供应商料号或在采购清单中人工确认 | 需工程师核对 |\n| C1 | 信息不足 | missing_supplier_pn | 缺少供应商料号 | 供应商料号 — | 采购下单前仍需核对商城编号 | 补充供应商料号或在采购清单中人工确认 | 需工程师核对 |\n\n### 第 2/2 批（本批 1 条规则命中）\n\n结论概览：明确错误 0 条，风险疑点 0 条，信息不足 1 条\n\n| 位号 | 类别 | 检查项 | 发现 | 证据 | 风险 | 建议动作 | 人工确认 |\n|---|---|---|---|---|---|---|---|\n| R3 | 信息不足 | param_spec_missing | 电阻描述未见精度或功率参数，仅凭阻值难以唯一采购 | 规则命中：param_spec_missing；值：4.7k；封装：—；制造商料号：—；供应商料号：—；备注：— | 采购时无法唯一确定料号，可能造成选型偏差或下单歧义 | 补充精度（如 1%/5%）与功率（如 1/4W），或补制造商完整料号 | 需工程师核对 |"
+  },
+  "boundary": "未提交 API Key；报告不含密钥。模型输出用于辅助复核与整改建议，规则引擎定级不变；备选模型厂商本次未实测。"
+}

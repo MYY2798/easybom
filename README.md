@@ -10,6 +10,10 @@
 
 **演示视频：** [产品介绍视频（B站）](https://www.bilibili.com/video/BV1ccUWz6E4z) · [安装引导视频（B站）](https://www.bilibili.com/video/BV1fKUWzKE9A)
 
+**验收证据：** [v0.6.7 验收证据索引](docs/验收证据_v0.6.7.md) · [目标验收表](docs/acceptance.md) · [合规对照](docs/compliance.md) · [DeepSeek 模型实测记录](docs/模型实测记录.md) · [发布文件 SHA256](release/SHA256SUMS.txt)
+
+**当前复核结果：** 自动化测试 `517 passed`；嘉立创 EDA 专业版 V4.1.128 真实扩展验收（旧 CPL 阻断、新 CPL 放行、人工豁免→重新预检 PASS→正式生产包导出）；全新 venv 仓库外安装与 `package-check` 通过。
+
 ![审计台在嘉立创 EDA 中弹出](docs/shots/eda-audit.png)
 
 ## 它能帮你先拦住什么
@@ -72,6 +76,16 @@ py -3.12 -m venv easybom-venv
 
 > 输入文件均随仓库提供，结果由本地规则引擎实时生成，不依赖模型或外部服务。
 
+### 案例 4：EDA / CPL 交付闭环（页面操作，合成演示数据）
+
+这是最能体现 EasyBOM 差异化的 1 分钟闭环；使用仓库内已标注的**合成演示数据**，不需要真实工程：
+
+1. 启动 `python -m easybom serve`，打开 `http://127.0.0.1:8787/`；
+2. 同步 `EasyBOM-Demo/05_快照/演示工程快照.json`，导入 `EasyBOM-Demo/02_BOM/演示板_BOM_已整理.csv`；
+3. 上传 `EasyBOM-Demo/03_CPL/旧CPL_R1偏移2.0066mm.csv`：预期 R1 ΔX=2.0066 mm，PCB↔CPL 坐标 `FAILED`，正式生产包被阻断；
+4. 换 `EasyBOM-Demo/03_CPL/新CPL_正确.csv`：预期坐标 2/2 匹配，预检 `PASS`，可导出正式生产包；
+5. 通过 `easybom package-check <导出的ZIP>` 独立校验：预期 `ok=true` 且 `productionEligible=true`；更完整步骤见 [docs/一分钟体验.md](docs/一分钟体验.md)。
+
 ## 装进嘉立创 EDA
 
 1. 先启动本地服务：`easybom serve --no-open`（保持窗口开启）。
@@ -81,6 +95,10 @@ py -3.12 -m venv easybom-venv
 
 ## 文档
 
+- [v0.6.7 验收证据索引](docs/验收证据_v0.6.7.md)
+- [目标验收表](docs/acceptance.md)
+- [合规对照](docs/compliance.md)
+- [DeepSeek 模型实测记录](docs/模型实测记录.md)
 - [快速安装（含 15 个常见问题）](docs/快速安装.md)
 - [一分钟体验](docs/一分钟体验.md)
 - [常见问题](docs/常见问题.md)
@@ -489,6 +507,7 @@ $env:EASYBOM_AI_BACKUP_MODEL = "glm-4-flash"
 ```
 
 - 模型名填平台提供的模型标识（如 `deepseek-flash`、`glm-4-flash`），不要填成项目名称。
+- **当前实测记录**：仅 DeepSeek `deepseek-flash` 于 2026-12-20 完成真实调用（2 批、12 行八列表，约 8.1 秒），命令、预期结构、输出摘录与脱敏 JSON 见 [docs/模型实测记录.md](docs/模型实测记录.md)；备选厂商只完成了配置兼容与自动切换代码，尚未实测。
 - **主备自动切换**：按 主用 → 备选 顺序尝试，主用超时/报错/额度用尽时自动切备选，两家都失败才回退本地规则摘要。报告「AI 整改建议」段会写明这段文字出自哪家模型；发生切换时附一句切换原因。
 - 两家都走 OpenAI 兼容的 `/chat/completions`，换厂商只需改地址/密钥/模型名，不改代码。
 - **思考开关** `EASYBOM_AI_THINKING` / `EASYBOM_AI_BACKUP_THINKING` 取 `auto`（默认）、`off`、`on`：`auto` 只对 DeepSeek 端点关思考（其 `thinking` 是专有字段，别家不认识会报 400）；GLM 的 `glm-4.5-flash`/`glm-4.7-flash` 默认开思考会挤占正文额度，需要设 `off`；`glm-5.4` 这类“始终思考”的模型不支持关闭，必须留 `auto` 或填 `on`。
